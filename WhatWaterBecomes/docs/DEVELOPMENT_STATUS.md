@@ -1,6 +1,14 @@
 # 개발 상태
 
-## 2026-12-11 에셋 폴더 정리
+## 2026-12-11 Game 폴더 통합
+
+기존 에셋 폴더 14개를 `Assets/Game` 아래로 옮겼다. 프로젝트 에셋은 `Assets/Game`의 유형별 폴더에 추가하고, 별도로 구분할 외부 에셋은 `Assets` 아래에 배치할 수 있다. 파일 54개를 대조해 폴더와 에셋의 기존 GUID, `.gitkeep`을 보존했음을 확인했다.
+
+빌드 설정과 프로젝트 템플릿의 기본 씬을 `Assets/Game/Scenes/SampleScene.unity`로 변경했다. URP 안내 스크립트의 레이아웃 로드 및 정리 경로도 `Assets/Game/TutorialInfo`를 가리킨다. 설정을 저장하는 동안 추가된 App UI 기본값은 이전 값으로 복원했다.
+
+도메인 리로드 이후 Unity 에디터에서 활성 씬과 빌드 씬, 전역 입력, 품질 등급별 URP 에셋, 볼륨 프로필, URP 안내 에셋의 참조를 확인했다. 최종 컴파일이 완료됐고 Console의 오류와 경고는 각각 0건이었다. 작업 중 기존 유형의 Unity AI 계정 API 지연 경고가 한 차례 기록됐다. Play Mode와 플레이어 빌드는 실행하지 않았다.
+
+## 2026-12-11 에셋 유형별 폴더 정리 (Game 폴더 통합 전)
 
 프로젝트 전역 입력 액션은 `Assets/Input`에, URP 템플릿 안내 에셋은 `Assets/Documentation`에 둔다. 템플릿 편집기의 레이아웃 및 정리 경로는 `Assets/TutorialInfo`를 사용한다. 씬은 `Assets/Scenes`, 렌더링 설정과 볼륨 프로필은 `Assets/Settings`에 둔다.
 

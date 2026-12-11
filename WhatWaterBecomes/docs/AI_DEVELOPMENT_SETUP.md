@@ -8,7 +8,7 @@
 | Unity CLI | macOS에서 검증한 `1.0.1` |
 | Unity Pipeline | `com.unity.pipeline` `1.0.1`, Unity 패키지 레지스트리 |
 | Unity Codex 플러그인 | `unity@unity-agent-plugin` `0.1.10-beta`, 사용자 범위 |
-| 렌더 파이프라인 | URP `17.3.0`, 기본 에셋 `Assets/Settings/PC_RPAsset.asset`, 품질 등급별 설정은 `ProjectSettings/QualitySettings.asset` |
+| 렌더 파이프라인 | URP `17.3.0`, 기본 에셋 `Assets/Game/Settings/PC_RPAsset.asset`, 품질 등급별 설정은 `ProjectSettings/QualitySettings.asset` |
 | 입력 | Input System `1.20.1`, `activeInputHandler: 1` |
 
 이미 설정된 Pipeline이 현재 에디터에서 응답하므로 이 패키지와 CLI 버전을 유지한다. Codex는 명시적 프로젝트 경로로 연결하는 CLI를 기본으로 사용한다. Unity 플러그인은 에디터 작업에 관한 스킬을 제공하고 에디터 제어 명령은 CLI에서 호출한다. 기존 사용자 MCP 등록은 보존한다. 이 프로젝트의 공통 연결에는 MCP 등록이 필요하지 않다.
