@@ -1,5 +1,13 @@
 # 개발 상태
 
+## 2026-12-11 에셋 폴더 정리
+
+프로젝트 전역 입력 액션은 `Assets/Input`에, URP 템플릿 안내 에셋은 `Assets/Documentation`에 둔다. 템플릿 편집기의 레이아웃 및 정리 경로는 `Assets/TutorialInfo`를 사용한다. 씬은 `Assets/Scenes`, 렌더링 설정과 볼륨 프로필은 `Assets/Settings`에 둔다.
+
+새 게임 에셋의 경로는 `Assets/Prefabs`, `Assets/Models`, `Assets/Textures`, `Assets/Materials`, `Assets/Shaders`, `Assets/Scripts`, `Assets/Animations`, `Assets/Audio`, `Assets/UI`로 나눈다. 비어 있는 폴더는 내부의 `.gitkeep`과 Unity가 생성한 폴더 `.meta`로 Git에서 유지한다.
+
+Unity 에디터의 에셋 이동 기능으로 에셋 2개를 옮겼다. 기존 에셋과 메타데이터 파일 34개가 이동 전과 바이트 단위로 일치했고, `ProjectSettings`와 `Packages`에 Git 변경이 없었다. 열린 에디터에서 입력 액션의 프로젝트 참조, 안내 에셋의 스크립트와 아이콘 참조, 빌드 씬, 기본 URP 에셋과 볼륨 프로필을 확인했다. 활성 `SampleScene`에 미저장 변경이 없었고 Console 오류 0건과 기존 Unity AI 계정 API 경고 1건을 확인했다. Play Mode와 플레이어 빌드는 실행하지 않았다.
+
 ## 2026-12-11 AI 개발 환경
 
 WhatWaterBecomes 프로젝트는 Unity `6000.3.30f1 (2fdaaa454674)`와 공식 Unity CLI/Pipeline `1.0.1` 조합을 사용한다. 패키지 레지스트리에서 복원되는 기존 Pipeline 고정을 유지했다. 작업 범위와 연결 방법은 [AI 개발 환경 설정](AI_DEVELOPMENT_SETUP.md)을 참고한다.
