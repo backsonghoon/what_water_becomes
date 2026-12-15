@@ -8,7 +8,7 @@ namespace WhatWaterBecomes
     internal sealed class LiquidSurface
     {
         const int Rings = 256;
-        const int Sides = 128;
+        public const int Sides = 128;
         const int Top = (Rings - 1) * Sides + 1;
         const float BallVolume = 4f * Mathf.PI / 3f;
 
@@ -25,15 +25,10 @@ namespace WhatWaterBecomes
         readonly Vector4[] angular = new Vector4[Sides];
 
         public Mesh Mesh { get; }
-        public WaterSplash Splash { get; private set; }
-        public void EnableSplash() => Splash = new WaterSplash(Sides);
+        public Vector3[] Vertices => vertices;
         public float Agitation { get; set; } = 1;
         public WaterWaves Flow { get; } = new WaterWaves(Top+1,Sides);
-        public void BeginWave(float time)
-        {
-            Splash?.Begin();
-            Flow.Begin(vertices,time);
-        }
+        public void BeginWave(float time) => Flow.Begin(vertices,time);
 
         public LiquidSurface()
         {
@@ -138,7 +133,6 @@ namespace WhatWaterBecomes
                 PreserveVolume(0);
                 Mesh.uv2 = Flow.Surf;
             }
-            Splash?.Update(Flow,vertices);
             Mesh.vertices = vertices;
             Mesh.RecalculateNormals();
             Mesh.RecalculateBounds();

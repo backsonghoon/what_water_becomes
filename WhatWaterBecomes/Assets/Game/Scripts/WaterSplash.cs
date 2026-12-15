@@ -1,16 +1,21 @@
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace WhatWaterBecomes
 {
-    // Follow an actual breaking rim until the neck tears. From that instant
-    // the sheet and its droplets have independent world-space trajectories.
-    internal sealed class WaterSplash
+    // Age existing particles before WaterMorph emits this frame's particles.
+    // Newly released particles already carry their fractional frame age.
+    [DefaultExecutionOrder(-100), AddComponentMenu("")]
+    internal sealed class WaterSplash : MonoBehaviour
     {
-        const int Jets = 32, Drops = 16, Sides = 8;
-        // Bound the cost of overlapping bursts on rapid input. Even with
-        // every slot full, the shared mesh stays below 65,535 vertices.
-        const int MaxSheets = 96, MaxDrops = 1500;
+        const int Jets = 48, Drops = 26, LargeDrops = 6, Sides = 8;
+        // Each large bead sheds one more drop. Reserve the small mesh for
+        // every bead first, then spend spare 16-bit indices on bigger ones.
+        const int MaxSheets = 88, MaxDrops = 2400;
+        const int SmallSides = 6, LargeSides = 12;
+        const int SmallVerts = 2+2*SmallSides, LargeVerts = 2+3*LargeSides;
+        const int MaxVertices = 65534;
         struct Sheet
         {
             public Vector3 root, velocity, along, across, normal;
@@ -28,40 +33,84 @@ namespace WhatWaterBecomes
         struct Drop
         {
             public Vector3 origin, velocity;
-            public float age, life, radius;
+            public float age, life, radius, stretch;
         }
         struct Spray
         {
-            public float at, speed, lateral, lift, size, life;
+            public float at, speed, lateral, lift, size, life, stretch, split;
         }
 
-        readonly int sides;
+        const int RingSize = LiquidSurface.Sides;
         readonly System.Random random = new System.Random();
         readonly Jet[] jets = new Jet[Jets];
         readonly Spray[] spray = new Spray[Jets*Drops];
         readonly Sheet[] sheets = new Sheet[MaxSheets];
         readonly Drop[] drops = new Drop[MaxDrops];
-        readonly Vector2[] circle = new Vector2[Sides];
-        readonly List<Vector3> points = new List<Vector3>(26000);
-        readonly List<Vector2> uv = new List<Vector2>(26000);
-        readonly List<int> faces = new List<int>(150000);
+        static readonly Vector2[] circle = Circle(Sides), thread = Circle(4);
+        static readonly Vector2[] smallRing = Circle(SmallSides), largeRing = Circle(LargeSides);
+        readonly List<Vector3> points = new List<Vector3>(MaxVertices);
+        readonly List<Vector2> uv = new List<Vector2>(MaxVertices);
+        readonly List<int> faces = new List<int>(MaxVertices*6);
         int sheetCount, dropCount;
         float previousPhase = 1;
 
-        public Mesh Mesh { get; }
-        public Matrix4x4 World { get; set; } = Matrix4x4.identity;
-        public bool Visible => points.Count>0;
+        Mesh mesh;
+        MeshRenderer display;
+        MaterialPropertyBlock properties;
+        float clock;
+        bool draining;
 
-        public WaterSplash(int ringSize)
+        public static WaterSplash Create(MeshRenderer emitter)
         {
-            sides = ringSize;
-            Mesh = new Mesh { name="Crests and spray", hideFlags=HideFlags.DontSave };
-            Mesh.MarkDynamic();
-            for (int i=0; i<Sides; i++)
+            // Identity scene root. Neither the renderer nor any live particle
+            // retains a reference to the emitter or its transform hierarchy.
+            var root = new GameObject("Breaking water") { layer = emitter.gameObject.layer };
+            if (root.scene!=emitter.gameObject.scene)
+                SceneManager.MoveGameObjectToScene(root,emitter.gameObject.scene);
+            var system = root.AddComponent<WaterSplash>();
+            system.mesh = new Mesh { name="Crests and spray", hideFlags=HideFlags.DontSave };
+            system.mesh.MarkDynamic();
+            root.AddComponent<MeshFilter>().sharedMesh = system.mesh;
+            system.display = root.AddComponent<MeshRenderer>();
+            system.display.enabled = false;
+            system.display.sharedMaterial = emitter.sharedMaterial;
+            system.display.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            system.properties = new MaterialPropertyBlock();
+            system.properties.SetFloat("_Spray",1);
+            return system;
+        }
+
+        void OnDestroy()
+        {
+            if (mesh) Destroy(mesh);
+        }
+
+        public void StopEmitting()
+        {
+            CutJets();
+            draining = true;
+        }
+
+        void CutJets()
+        {
+            for (int i=0; i<Jets; i++)
             {
-                float a = (2*Mathf.PI/Sides)*i;
-                circle[i] = new Vector2(Mathf.Cos(a),Mathf.Sin(a));
+                if (!jets[i].attached) continue;
+                if (sheetCount<MaxSheets) sheets[sheetCount++] = jets[i].lip;
+                jets[i].attached = false;
             }
+            previousPhase = 1;
+        }
+
+        static Vector2[] Circle(int count)
+        {
+            var ring = new Vector2[count];
+            for (int i=0; i<count; i++)
+            {
+                float a = (2*Mathf.PI/count)*i;
+                ring[i] = new Vector2(Mathf.Cos(a),Mathf.Sin(a));
+            }
+            return ring;
         }
 
         float Range(float a, float b) => Mathf.Lerp(a,b,(float)random.NextDouble());
@@ -71,50 +120,60 @@ namespace WhatWaterBecomes
         {
             // A new input cuts the remaining necks. Never redirect an
             // earlier burst or clear particles which are still in flight.
+            CutJets();
             previousPhase = 0;
-            float offset = Range(0,1), wind = Range(-1,1);
-            int count = random.Next(10,17);
+            float offset = Range(0,1), wind = Range(-1.8f,1.8f);
+            float cross = Range(0,2*Mathf.PI);
+            int count = random.Next(18,24);
+            int remaining = Jets*3/4;
             for (int i=0; i<Jets; i++)
             {
-                if (jets[i].attached && sheetCount<MaxSheets)
-                    sheets[sheetCount++] = jets[i].lip;
-
-                // Pick the wide sections without replacement. Neighbours
-                // can break together, leaving quieter gaps on other flanks.
-                bool wide = random.Next(Jets-i)<count;
+                // Thin jets outrun the folding sheets. A second, lower
+                // front breaks just as the new silhouette pulls together.
+                bool early = i%4==0, late = i%4==2;
+                bool wide = !early && random.Next(remaining)<count;
+                if (!early) remaining--;
                 if (wide) count--;
                 int row = random.Next(2);
                 float angle = offset + (i+Range(-.87f,.87f))/Jets;
-                int j = Mathf.RoundToInt(Mathf.Repeat(angle,1)*sides)%sides;
-                float yaw = j*2f*Mathf.PI/sides;
+                int j = Mathf.RoundToInt(Mathf.Repeat(angle,1)*RingSize)%RingSize;
+                float yaw = j*2f*Mathf.PI/RingSize;
                 Vector3 radial = new Vector3(Mathf.Cos(yaw),0,Mathf.Sin(yaw));
-                float pitch = Range(-.47f,.47f)+(row==0 ? -.38f : .38f);
-                float start = Range(.17f,.38f)+(i%5==0 ? .085f : 0);
-                float power = Range(.72f,1.31f);
+                float pitch = Range(-.47f,.47f)+(row==0 ? -.47f : .47f);
+                float swell = Mathf.Sin(3*yaw+cross);
+                float start = early ? Range(.105f,.17f) : late ? Range(.41f,.52f) :
+                              Range(.205f,.325f)-.035f*swell;
+                float power = Range(.89f,1.18f)+.17f*swell;
                 float sign = random.Next(2)==1 ? 1 : -1;
                 jets[i] = new Jet {
-                    rim = j+row*sides, axis = radial*Mathf.Cos(pitch)+Vector3.up*Mathf.Sin(pitch),
+                    rim = j+row*RingSize, axis = radial*Mathf.Cos(pitch)+Vector3.up*Mathf.Sin(pitch),
                     tangent = new Vector3(-radial.z,0,radial.x),
-                    start = start, release = start+Range(.155f,.282f),
-                    length = power*(wide ? Range(1.04f,1.47f) : .87f), speed = power*Range(3.2f,5.7f),
-                    fan = wind+Range(-1.65f,1.65f), lift = Range(-.82f,2.95f),
+                    start = start, release = start+(early ? Range(.12f,.175f) : Range(.16f,.25f)),
+                    length = power*(wide ? Range(1.4f,1.93f) : Range(1.06f,1.83f))*(late ? .82f : 1),
+                    speed = power*(early ? Range(6.7f,8.8f) : Range(4.1f,6.9f)),
+                    fan = wind+Range(-2.7f,2.7f), lift = Range(-1.1f,late ? 2.1f : 4.4f),
                     lip = new Sheet {
-                        wide = wide, width = wide ? Range(.237f,.619f) : Range(.054f,.116f),
-                        bend = sign*Range(.26f,.82f), curl = Range(-.56f,.56f),
-                        roll = Range(-.85f,.85f), seed = Range(0,6.28f),
-                        spin = sign*Range(1.8f,5.4f), life = wide ? Range(.38f,.67f) : Range(.21f,.45f)
+                        wide = wide, width = wide ? Range(.38f,.78f) : Range(.083f,.16f),
+                        bend = sign*Range(.32f,.87f), curl = Range(-.72f,.72f),
+                        roll = Range(-1.22f,1.22f), seed = Range(0,6.28f),
+                        spin = sign*Range(2.3f,5.85f), life = wide ? Range(.38f,.61f) : Range(.22f,.39f)
                     }
                 };
                 for (int k=0; k<Drops; k++)
                 {
-                    float mass = k==0 ? 1 : Mathf.Pow(Range(0,1),2);
-                    float spread = 1-mass*.58f;
+                    bool large = k<LargeDrops, fine = k>=16;
+                    float spread = large ? .52f : fine ? 1 : .77f;
+                    // Stagger the release of each size class. The fastest
+                    // spray escapes first, heavy globs tear off the lip.
+                    float at = k%3==2 ? 1+Range(.04f,.58f) :
+                               large ? Range(.66f,1) : Range(.26f,1);
                     spray[i*Drops+k] = new Spray {
-                        // The last few beads peel off the sheet in mid-air.
-                        at = k<11 ? Range(.32f,1) : 1+Range(.06f,.61f),
-                        speed = Range(.88f,4.15f), lateral = spread*Range(-3.9f,3.9f),
-                        lift = spread*Range(-3.2f,3.4f),
-                        size = (.012f+.047f*mass)*Range(.72f,1.24f), life = Range(.48f,.94f)
+                        at = at, speed = spread*Range(.6f,6.6f),
+                        lateral = spread*Range(-5.9f,5.9f), lift = spread*Range(-5.2f,5.7f),
+                        size = large ? Range(.051f,.094f) : fine ? Range(.012f,.025f) : Range(.025f,.049f),
+                        stretch = Range(.65f,large ? 2.6f : 1.68f),
+                        split = large ? Range(.055f,.16f) : 0,
+                        life = fine ? Range(.38f,.72f) : Range(.58f,.97f)
                     };
                 }
             }
@@ -129,13 +188,26 @@ namespace WhatWaterBecomes
         static Vector3 Velocity(Vector3 v, float t) =>
             terminal + (v-terminal)*Mathf.Exp(-Drag*t);
 
-        public void Update(WaterWaves flow, Vector3[] body)
+        public void Emit(WaterWaves flow, Vector3[] body, Matrix4x4 world, float dt)
         {
-            float dt = flow.StepSeconds, p = flow.Phase;
-            if (dt<=0 || (!flow.Active && !Visible && dropCount==0 && sheetCount==0)) return;
-            points.Clear();
-            uv.Clear();
-            faces.Clear();
+            if (draining || previousPhase>=1) return;
+            if (!flow.Active)
+            {
+                // Coarse steps can skip the release event on a short morph.
+                CutJets();
+                return;
+            }
+            for (int i=0; i<Jets; i++) Break(i,flow.Phase,dt,flow.Rim,body,world);
+            previousPhase = flow.Phase;
+        }
+
+        void Update() => Simulate(Time.deltaTime);
+
+        // Flight has no dependency on a mesh, a parent transform or morph
+        // progress. Negative ages are delayed emissions from airborne water.
+        void Simulate(float dt)
+        {
+            clock += dt;
             int n = 0;
             for (int i=0; i<sheetCount; i++)
             {
@@ -152,24 +224,27 @@ namespace WhatWaterBecomes
                 if (d.age<d.life) drops[n++] = d;
             }
             dropCount = n;
+        }
 
-            if (flow.Active)
-                for (int i=0; i<Jets; i++) Break(i,p,dt,flow.Rim,body);
-            else if (previousPhase<1)
+        void LateUpdate()
+        {
+            if (previousPhase>=1 && dropCount==0 && sheetCount==0)
             {
-                // A coarse step can skip over release at short durations.
-                // Cut any attached lips once, never on a later input.
-                for (int i=0; i<Jets; i++)
-                {
-                    if (!jets[i].attached) continue;
-                    Sheet f = jets[i].lip;
-                    f.age = dt;
-                    if (sheetCount<MaxSheets && f.age<f.life) sheets[sheetCount++] = f;
-                    jets[i].attached = false;
-                }
+                if (display.enabled) display.enabled = false;
+                if (mesh.vertexCount!=0) mesh.Clear();
+                if (draining) Destroy(gameObject);
+                return;
             }
-            previousPhase = p;
+
+            points.Clear();
+            uv.Clear();
+            faces.Clear();
+            for (int i=0; i<Jets; i++)
+                if (jets[i].attached) DrawSheet(jets[i].lip);
             for (int i=0; i<sheetCount; i++) DrawSheet(sheets[i]);
+            // Even 136 full sheets (198 vertices each) and 2,400 small
+            // drops fit in one mesh. Use extra rings on larger beads.
+            int detail = (MaxVertices-points.Count-dropCount*SmallVerts)/(LargeVerts-SmallVerts);
             for (int i=0; i<dropCount; i++)
             {
                 Drop d = drops[i];
@@ -177,24 +252,27 @@ namespace WhatWaterBecomes
                 float r = d.radius*Ease(0,.021f,d.age)*(1-Ease(.63f,1,d.age/d.life));
                 if (r<.0006f) continue;
                 Vector3 v = Velocity(d.velocity,d.age);
-                float ratio = 1+.82f*Mathf.Exp(-9*d.age)+.055f*v.magnitude;
-                Bead(d.origin+Offset(d.velocity,d.age),v.sqrMagnitude>.0001f ? v.normalized : Vector3.down,r,ratio);
+                float speed = v.magnitude;
+                float pull = d.stretch*Mathf.Exp(-10*d.age);
+                float ratio = 1+pull+.045f*speed+.14f*Mathf.Sin(34*d.age+50*d.radius)*Mathf.Exp(-4*d.age);
+                bool full = d.radius>.04f && detail>0;
+                if (full) detail--;
+                Bead(d.origin+Offset(d.velocity,d.age),speed>.01f ? v/speed : Vector3.down,r,ratio,full);
             }
 
-            // The renderer is a child of the morph, but the airborne
-            // positions must not rotate, bob or drift with that parent.
-            Matrix4x4 local = World.inverse;
-            for (int i=0; i<points.Count; i++) points[i] = local.MultiplyPoint3x4(points[i]);
-            Mesh.Clear();
-            if (!Visible) return;
-            Mesh.SetVertices(points);
-            Mesh.SetUVs(0,uv);
-            Mesh.SetTriangles(faces,0,false);
-            Mesh.RecalculateNormals();
-            Mesh.RecalculateBounds();
+            mesh.Clear();
+            display.enabled = points.Count>0;
+            if (!display.enabled) return;
+            mesh.SetVertices(points);
+            mesh.SetUVs(0,uv);
+            mesh.SetTriangles(faces,0,false);
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            properties.SetFloat("_Clock",clock);
+            display.SetPropertyBlock(properties);
         }
 
-        void Break(int index, float p, float dt, float[] rim, Vector3[] body)
+        void Break(int index, float p, float dt, float[] rim, Vector3[] body, in Matrix4x4 world)
         {
             ref Jet jet = ref jets[index];
             if (p<=jet.start || previousPhase>=jet.release) return;
@@ -203,22 +281,21 @@ namespace WhatWaterBecomes
             float last = (previousPhase-jet.start)/duration;
             float step = Mathf.Max(1e-6f,t-last);
             int ring = Mathf.FloorToInt(rim[jet.rim]);
-            int anchor = 1+(ring-1)*sides+jet.rim%sides;
-            Vector3 root = Vector3.Lerp(body[anchor],body[anchor+sides],rim[jet.rim]-ring);
-            Vector3 position = World.MultiplyPoint3x4(root);
+            int anchor = 1+(ring-1)*RingSize+jet.rim%RingSize;
+            Vector3 root = Vector3.Lerp(body[anchor],body[anchor+RingSize],rim[jet.rim]-ring);
+            Vector3 position = world.MultiplyPoint3x4(root);
             Sheet lip = jet.lip;
             Vector3 old = jet.attached ? lip.root : position;
-            Vector3 impulse = Vector3.ClampMagnitude((position-old)/dt,7);
+            Vector3 impulse = Vector3.ClampMagnitude((position-old)/dt,8);
             lip.root = Vector3.Lerp(old,position,(1-last)/step);
-            lip.along = World.MultiplyVector(jet.axis).normalized;
-            lip.across = World.MultiplyVector(jet.tangent).normalized;
+            lip.along = world.MultiplyVector(jet.axis).normalized;
+            lip.across = world.MultiplyVector(jet.tangent).normalized;
             lip.normal = Vector3.Cross(lip.across,lip.along);
-            lip.velocity = lip.along*jet.speed + lip.across*jet.fan + Vector3.up*jet.lift + .28f*impulse;
-            lip.length = jet.length*Ease(0,1.12f,t);
+            lip.velocity = lip.along*jet.speed + lip.across*jet.fan + Vector3.up*jet.lift + .37f*impulse;
+            lip.length = jet.length*Ease(0,1,t);
             lip.age = Mathf.Max(0,t-1)*dt/step;
             jet.lip = lip;
             jet.attached = t<1 && lip.length>.008f;
-            if (jet.attached) DrawSheet(lip);
             if (t>=1 && sheetCount<MaxSheets) sheets[sheetCount++] = lip;
 
             for (int k=0; k<Drops && dropCount<MaxDrops; k++)
@@ -230,16 +307,40 @@ namespace WhatWaterBecomes
                 float age = (t-eventTime)*dt/step - delay;
                 Vector3 start = Vector3.Lerp(old,position,(eventTime-last)/step);
                 lip.root = start;
-                lip.length = jet.length*Ease(0,1.12f,eventTime);
+                lip.length = jet.length*Ease(0,1,eventTime);
                 lip.age = delay;
-                float u = .76f+.2f*Mathf.Sin(lip.seed+k*3.71f);
-                Section(lip,u,out Vector3 center,out Vector3 side,out _);
+                float edge = k%2==0 ? 1 : -1;
+                Vector3 origin;
                 Vector3 launch = Velocity(lip.velocity,delay)+lip.along*s.speed+
                                  lip.across*s.lateral+lip.normal*s.lift;
+                if (lip.wide && k<LargeDrops)
+                {
+                    // Launch from the same moving filament we draw below.
+                    Fork(lip,edge,out var basePoint,out var reach,out var bow);
+                    origin = basePoint+reach+bow;
+                    launch += reach+2*bow;
+                }
+                else
+                {
+                    float u = .76f+.2f*Mathf.Sin(lip.seed+k*3.71f);
+                    Section(lip,u,out var center,out var side,out var depth);
+                    origin = Edge(lip,u,edge,center,side,depth);
+                }
                 drops[dropCount++] = new Drop {
-                    origin = center + side*(k%2==0 ? .86f : -.86f),
-                    velocity = launch, radius = s.size, life = s.life, age = age
+                    origin = origin, velocity = launch, radius = s.size, life = s.life,
+                    age = age, stretch = s.stretch
                 };
+                // A fine satellite pinches off behind a stretched glob.
+                // Schedule it once from the parent's exact ballistic path.
+                if (s.split>0 && dropCount<MaxDrops)
+                {
+                    Vector3 v = Velocity(launch,s.split);
+                    drops[dropCount++] = new Drop {
+                        origin = origin+Offset(launch,s.split)-v.normalized*s.size,
+                        velocity = v*.79f+lip.across*(edge*1.35f)+lip.normal*(.4f*s.lift),
+                        radius = .38f*s.size, life = .68f*s.life, age = age-s.split, stretch = 1.7f
+                    };
+                }
             }
         }
 
@@ -258,19 +359,63 @@ namespace WhatWaterBecomes
             float fold = s.seed+.87f*Mathf.Sin(7*u+s.seed)+s.age*11;
             float ripple = Mathf.Sin(16*u-fold);
             float arc = u*u*(1.43f-.68f*u);
-            float scale = s.length*(1-.32f*t)*shrink;
+            float scale = s.length*(1-.37f*t)*shrink;
+            float chop = s.wide ? .047f : .016f;
             center = s.root + Offset(s.velocity,s.age) + scale*(
-                axis*(u+.52f*t*(u-.45f)) + span*(s.curl*arc+.051f*u*ripple)
-                + up*(s.bend*(arc-.34f*Mathf.Sin(4.5f*u))+.041f*u*Mathf.Sin(24*u+fold)));
+                axis*(u+.52f*t*(u-.45f)) + span*(s.curl*arc+chop*u*ripple)
+                + up*(s.bend*(arc-.29f*Mathf.Sin(4.5f*u))+chop*u*Mathf.Sin(21*u+fold)));
             float growth = Mathf.Min(1,s.length*2.2f);
             float width = growth*shrink*s.width;
-            float flare = s.wide ? .18f+.82f*Mathf.Sin(2.97f*u) : .19f+.97f*(1-u)*(1-u);
+            float flare = s.wide ? .16f+.88f*Mathf.Sin(2.84f*u) :
+                                   .21f+.96f*(1-u)*(1-u)+.25f*Ease(.71f,.92f,u);
             // As the sheet stretches, uneven thinning forms narrow necks
             // between lobes. Keep the two sides deliberately asymmetric.
             float neck = .5f+.5f*Mathf.Cos(11*u+s.seed-3*t);
-            flare *= 1-(.32f+.61f*t)*neck*neck;
+            flare *= 1-(.46f+.51f*t)*neck*neck;
             side = span*(width*flare*(1+.24f*ripple+.14f*Mathf.Cos(31*u+fold))*(1-.55f*t));
             depth = normal*(width*(s.wide ? .126f : .45f)*(.78f+.24f*Mathf.Sin(21*u+fold)));
+        }
+
+        // Same scalloped, cupped edge for the sheet, forks and launch sites.
+        static Vector3 Edge(Sheet s, float u, float sign, Vector3 center, Vector3 side, Vector3 depth)
+        {
+            if (!s.wide) return center+sign*side;
+            float scallop = .42f*Mathf.Sin(21*u-14*s.age+s.seed);
+            float fold = 1.46f*Mathf.Sin(10*u+s.seed+7*s.age)+.76f*sign;
+            return center+side*(sign+scallop)+depth*fold;
+        }
+
+        static void Fork(Sheet s, float sign, out Vector3 start, out Vector3 reach, out Vector3 bow)
+        {
+            // Two staggered fingers grow out of opposite edges of a fold.
+            float u = sign>0 ? .65f : .8f;
+            Section(s,u,out var center,out var side,out var depth);
+            start = Edge(s,u,sign,center,side,depth);
+            float scale = s.length*(.31f+.11f*Mathf.Sin(s.seed+sign))*(1-Ease(.24f,.79f,s.age/s.life));
+            float angle = s.spin*s.age*(.57f+.83f*u);
+            Vector3 along = s.along*Mathf.Cos(angle)+s.normal*Mathf.Sin(angle);
+            reach = scale*(.74f*along+sign*.94f*side.normalized);
+            bow = scale*(depth.normalized*(1.12f*s.bend+.28f*sign)-sign*.5f*side.normalized);
+        }
+
+        void DrawFork(Sheet s, float sign)
+        {
+            Fork(s,sign,out var start,out var reach,out var bow);
+            float length = reach.magnitude;
+            if (length<.035f) return;
+            Vector3 a = Vector3.Cross(reach,s.across).normalized;
+            Vector3 b = Vector3.Cross(a,reach).normalized;
+            float radius = Mathf.Min(.091f*s.width,length*.103f);
+            int first = points.Count;
+            points.Add(start-.025f*reach);
+            for (int i=1; i<=5; i++)
+            {
+                float u = (i-1)*.23f;
+                float r = radius*(i==5 ? 1.09f : .49f+1.5f*(1-u)*(1-u));
+                Ring(start+u*(reach+u*bow),a*r,b*r,thread);
+            }
+            points.Add(start+reach+bow);
+            Connect(first,5,thread.Length);
         }
 
         void DrawSheet(Sheet s)
@@ -284,23 +429,28 @@ namespace WhatWaterBecomes
             {
                 float u = i/(rows+1f);
                 Section(s,u,out var center,out var side,out var depth);
-                float wave = Mathf.Sin(10*u+s.seed+7*s.age);
-                float scallop = s.wide ? .35f*Mathf.Sin(21*u-14*s.age+s.seed) : 0;
+                Vector3 right = Edge(s,u,1,center,side,depth)-center-side;
+                Vector3 left = Edge(s,u,-1,center,side,depth)-center+side;
                 for (int j=0; j<Sides; j++)
                 {
                     Vector2 c = circle[j];
                     // Cup the thin face and scallop the edge.
-                    float fold = s.wide ? c.x*c.x*(1.42f*wave+.66f*c.x) : 0;
-                    points.Add(center+side*(c.x+scallop*c.x*c.x)+depth*(c.y+fold));
+                    Vector3 fold = Vector3.LerpUnclamped(left,right,.5f+.5f*c.x);
+                    points.Add(center+side*c.x+depth*c.y+fold*(c.x*c.x));
                 }
             }
             Section(s,1,out var tip,out _,out _);
             points.Add(tip);
-            Connect(first,rows);
+            Connect(first,rows,Sides);
+            if (s.wide)
+            {
+                DrawFork(s,1);
+                DrawFork(s,-1);
+            }
             for (int i=first; i<points.Count; i++) uv.Add(Vector2.one);
         }
 
-        void Bead(Vector3 center, Vector3 direction, float r, float ratio)
+        void Bead(Vector3 center, Vector3 direction, float r, float ratio, bool full)
         {
             Vector3 a = Vector3.Cross(direction,Mathf.Abs(direction.y)<.93f ? Vector3.up : Vector3.right).normalized;
             Vector3 b = Vector3.Cross(a,direction);
@@ -308,31 +458,42 @@ namespace WhatWaterBecomes
             r /= Mathf.Sqrt(ratio);
             int first = points.Count;
             points.Add(center-axis);
-            Ring(center-.7071f*axis,a*(.63f*r),b*(.63f*r));
-            Ring(center,a*r,b*r);
-            Ring(center+.7071f*axis,a*(.76f*r),b*(.76f*r));
+            if (full)
+            {
+                // The tail narrows on ejection and rounds out under tension.
+                float taper = Mathf.Min(.32f,.15f*(ratio-1));
+                float rear = r*(.71f-taper), front = r*(.71f+.39f*taper);
+                Ring(center-.7071f*axis,a*rear,b*rear,largeRing);
+                Ring(center+axis*(.48f*taper),a*r,b*r,largeRing);
+                Ring(center+.7071f*axis,a*front,b*front,largeRing);
+            }
+            else
+            {
+                Ring(center-.5f*axis,a*(.79f*r),b*(.79f*r),smallRing);
+                Ring(center+.5f*axis,a*(.91f*r),b*(.91f*r),smallRing);
+            }
             points.Add(center+axis);
-            Connect(first,3);
+            Connect(first,full ? 3 : 2,full ? LargeSides : SmallSides);
             for (int i=first; i<points.Count; i++) uv.Add(Vector2.zero);
         }
 
-        void Ring(Vector3 center, Vector3 a, Vector3 b)
+        void Ring(Vector3 center, Vector3 a, Vector3 b, Vector2[] ring)
         {
-            for (int i=0; i<Sides; i++)
-                points.Add(center+circle[i].x*a+circle[i].y*b);
+            for (int i=0; i<ring.Length; i++)
+                points.Add(center+ring[i].x*a+ring[i].y*b);
         }
 
-        void Connect(int first, int rows)
+        void Connect(int first, int rows, int count)
         {
-            int last = first+1+rows*Sides;
+            int last = first+1+rows*count;
             for (int i=0; i<rows; i++)
             {
-                int start = first+1+i*Sides;
-                for (int j=0; j<Sides; j++)
+                int start = first+1+i*count;
+                for (int j=0; j<count; j++)
                 {
-                    int a = start+j, b = start+(j+1)%Sides;
-                    faces.Add(a); faces.Add(i+1==rows ? last : a+Sides); faces.Add(b);
-                    faces.Add(a); faces.Add(b); faces.Add(i==0 ? first : b-Sides);
+                    int a = start+j, b = start+(j+1)%count;
+                    faces.Add(a); faces.Add(i+1==rows ? last : a+count); faces.Add(b);
+                    faces.Add(a); faces.Add(b); faces.Add(i==0 ? first : b-count);
                 }
             }
         }

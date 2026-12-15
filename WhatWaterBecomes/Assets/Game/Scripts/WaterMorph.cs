@@ -25,7 +25,8 @@ namespace WhatWaterBecomes
         readonly float[] weights = new float[Count+1];
         LiquidSurface surface;
         LakeAudio sound;
-        MeshRenderer water, spray;
+        MeshRenderer water;
+        WaterSplash spray;
         LineRenderer filament;
         MaterialPropertyBlock properties;
         Vector3 anchor;
@@ -50,13 +51,7 @@ namespace WhatWaterBecomes
             Form = Ball;
             for (int i=1; i<=Count; i++) weights[i] = i==Ball ? 1 : 0;
             sound = new LakeAudio(gameObject);
-            surface.EnableSplash();
-            var droplets = new GameObject("Breaking water");
-            droplets.transform.SetParent(transform,false);
-            droplets.AddComponent<MeshFilter>().sharedMesh = surface.Splash.Mesh;
-            spray = droplets.AddComponent<MeshRenderer>();
-            spray.sharedMaterial = water.sharedMaterial;
-            spray.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            spray = WaterSplash.Create(water);
             // A thin meniscus stretched between the two moving poles of the bow.
             var child = new GameObject("Water filament");
             child.transform.SetParent(transform,false);
@@ -74,9 +69,10 @@ namespace WhatWaterBecomes
             sound?.Dispose();
             sound = null;
             if (filament) Destroy(filament.gameObject);
-            if (spray) Destroy(spray.gameObject);
+            // The scene-root particle system outlives its emitter.
+            if (spray) spray.StopEmitting();
+            spray = null;
             if (surface == null) return;
-            if (surface.Splash != null) Destroy(surface.Splash.Mesh);
             GetComponent<MeshFilter>().sharedMesh = null;
             if (Application.IsPlaying(gameObject)) Destroy(surface.Mesh);
             else DestroyImmediate(surface.Mesh);
@@ -88,6 +84,7 @@ namespace WhatWaterBecomes
             if (number < 1 || number > Count || number == Form) return;
             Form = number;
             if (surface == null) return;
+            if (spray) spray.Begin();
             surface.BeginWave(simulationTime);
             System.Array.Copy(weights,previous,weights.Length);
             sound?.Shift(number != Ball);
@@ -209,17 +206,11 @@ namespace WhatWaterBecomes
                                  Quaternion.Euler(0,free*3.5f*Mathf.Sin(t*.91f)+Blend*8,0);
             transform.position = anchor + Vector3.up*(.0065f*lift*fullHeight);
             surface.Agitation = motion;
-            surface.Splash.World = transform.localToWorldMatrix;
             surface.Update(Form,t);
+            if (spray && dt>0) spray.Emit(flow,surface.Vertices,transform.localToWorldMatrix,dt);
             FrameView(dt,fullHeight);
 
-            spray.enabled = surface.Splash.Visible;
             properties.SetFloat("_Clock",t);
-            if (spray.enabled)
-            {
-                properties.SetFloat("_Spray",1);
-                spray.SetPropertyBlock(properties);
-            }
             properties.SetFloat("_Spray",0);
             properties.SetFloat("_Phase",Blend);
             properties.SetFloat("_Filament",0);
@@ -255,9 +246,9 @@ namespace WhatWaterBecomes
             // Frame the breaking wave, then stay with the body. Detached
             // fragments are free to fly past the edges of the view.
             float p = surface.Flow.Phase;
-            float burst = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.24f,.56f,p)) *
-                          (1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.68f,1,p)));
-            float span = Mathf.Max(height,Mathf.Lerp(height,10.25f,burst));
+            float burst = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.095f,.49f,p)) *
+                          (1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.67f,1,p)));
+            float span = Mathf.Max(height,Mathf.Lerp(height,11.3f,burst));
             float target = Mathf.Max(span*.5f/tan,fit);
             framing = framing>0 ? Mathf.Lerp(framing,target,1-Mathf.Exp(-dt*22)) : target;
             framing = Mathf.Max(framing,.925f*fit);

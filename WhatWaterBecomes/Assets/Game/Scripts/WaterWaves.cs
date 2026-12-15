@@ -21,8 +21,6 @@ namespace WhatWaterBecomes
         public float Reach { get; private set; } = 1;
         public bool Active => phase < 1;
         public float Phase => phase;
-        // Flight continues in real seconds after the morph clock stops.
-        public float StepSeconds { get; private set; }
         // Fractional ring coordinates of the two breaking wave fronts.
         public float[] Rim { get; }
         readonly float[] previousRow;
@@ -100,7 +98,6 @@ namespace WhatWaterBecomes
 
         public void Advance(float dt, float duration, AnimationCurve progress)
         {
-            StepSeconds = dt;
             if (!Active) return;
             phase += dt/Mathf.Max(duration,.01f);
             // Round accumulated frame time at exact 30/60/120 Hz boundaries.

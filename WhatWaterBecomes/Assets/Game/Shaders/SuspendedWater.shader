@@ -127,16 +127,18 @@ Shader "What Water Becomes/Suspended Water"
                 float3 enter = refract(-v,n,1./1.333);
                 float3 exitN = reflect(n,enter);
                 float3 transmitted = refract(enter,-exitN,1.333);
-                float3 light = skyBackdrop(transmitted)*float3(.73,.90,1.);
-                light = lerp(light, lightField(r),.14+.82*pow(1-nv,4));
+                float3 light = skyBackdrop(transmitted)*float3(.49,.78,.98);
+                light = lerp(light, lightField(r),.21+.76*pow(1-nv,4));
                 float3 sun = skySun();
                 float flash = saturate(dot(r,sun));
                 float focus = saturate(dot(transmitted,sun));
-                light *= 1-.63*bell((nv-.32)*7.);
-                float rim = bell((nv-.48)*7.)+.36*bell((nv-.14)*14.);
-                light += _MainLightColor.rgb*(.028+.22*rim+.19*pow(saturate(dot(n,sun)),4));
-                light += _MainLightColor.rgb*(7.4*pow(flash,68)+.87*pow(flash,12)
-                                            +1.7*pow(focus,18)+.19*bell((nv-.15)*14.));
+                // A blue band inside the sunlit edge keeps small drops
+                // legible against clouds as well as clear sky.
+                light *= 1.-float3(.94,.84,.67)*bell((nv-.39)*5.);
+                float rim = bell((nv-.62)*12.)+.64*bell((nv-.11)*16.);
+                light += _MainLightColor.rgb*(.009+.18*rim+.12*pow(saturate(dot(n,sun)),4));
+                light += _MainLightColor.rgb*(10.*pow(flash,82)+.62*pow(flash,15)
+                                            +2.2*pow(focus,22)+.31*bell((nv-.12)*15.));
                 return light;
             }
 
@@ -151,11 +153,11 @@ Shader "What Water Becomes/Suspended Water"
                     if (i.label.x>.5)
                     {
                         float3 w = capillary(i.pos,_Clock);
-                        float3 n = normalize(smoothN+.12*w);
+                        float3 n = normalize(smoothN+.17*w);
                         float3 c = sprayLight(n,v);
                         float rim = 1.-saturate(dot(smoothN,v));
                         float lace = smoothstep(.14,1.1,w.y-.36*w.x+.41*w.z);
-                        c += float3(.76,.94,1.)*(.036+.26*rim*lace);
+                        c += float3(.76,.94,1.)*(.01+.54*rim*rim*lace);
                         return half4(c,1);
                     }
                     return half4(sprayLight(smoothN,v),1);
