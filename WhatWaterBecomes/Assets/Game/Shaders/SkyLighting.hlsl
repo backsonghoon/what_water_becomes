@@ -26,15 +26,22 @@ float skyNoise(float3 p)
     return lerp(lerp(c.x,c.y,f.x),lerp(c.z,c.w,f.x),f.y);
 }
 
-static const float3 SunDir = float3(-.585,.525,.618);
+// URP supplies the direction towards the scene's directional light in
+// world space. Sky probes without a main light still need a horizon.
+float3 skySun()
+{
+    return dot(_MainLightColor.rgb,_MainLightColor.rgb) > .0001
+        ? _MainLightPosition.xyz : float3(0,1,0);
+}
 float3 airLight(float3 d)
 {
     float altitude = smoothstep(-.45,.305,d.y);
     float3 base = lerp(float3(.59,.817,1.),float3(.018,.164,.536),altitude);
     base = lerp(base,float3(.009,.066,.26),smoothstep(.4,1.,d.y));
     base = lerp(base,float3(.107,.385,.81),smoothstep(.45,1.,-d.y));
-    float sun = saturate(dot(d,SunDir));
-    return base + float3(1.,.84,.64)*(.137*pow(sun,7)+.48*pow(sun,58)+5*pow(sun,2200));
+    float sun = saturate(dot(d,skySun()));
+    float energy = saturate(.5*max(_MainLightColor.r,max(_MainLightColor.g,_MainLightColor.b)));
+    return base + energy*float3(1.,.98,.94)*(.12*pow(sun,7)+.42*pow(sun,58)+2*pow(sun,2100));
 }
 
 // General sky illumination shared by refracted and reflected rays. A lower
@@ -54,18 +61,18 @@ float3 cloudColor(float3 d, float n, float light)
     float thickness = smoothstep(.46,.69,n);
     float brightness = saturate(.57+light*4.5-thickness*.37);
     float3 lit = lerp(float3(.278,.42,.626),float3(1.37,1.33,1.22),brightness);
-    lit += float3(.17,.12,.09)*pow(saturate(dot(d,SunDir)),9);
+    lit += float3(.17,.12,.09)*pow(saturate(dot(d,skySun())),9);
     return lerp(air,lit,smoothstep(.49,.599,n)*.89);
 }
 float3 skyBackdrop(float3 d)
 {
     float3 p = cloudCoord(d);
     float n = cloudBase(d,p);
-    float l = cloudBase(d,p+.28*SunDir);
+    float l = cloudBase(d,p+.28*skySun());
     float3 q = 4.25*p+17.7;
     n += .129*skyNoise(q) + .065*skyNoise(2.04*q)
        + .035*skyNoise(4.11*q) + .017*skyNoise(8.29*q);
-    l += .129*skyNoise(q+.65*SunDir)+.065*skyNoise(2.04*q+SunDir);
+    l += .129*skyNoise(q+.65*skySun())+.065*skyNoise(2.04*q+skySun());
     return cloudColor(d,n,n-l-.017);
 }
 
@@ -77,11 +84,6 @@ float3 lightField(float3 d)
     float light = smoothstep(-.075,.336,d.y);
     // Contrast from the deep blue, shaded side of the water and the illuminated sky.
     c *= lerp(float3(.012,.033,.065),float3(1.2,1.48,1.77),light);
-    float glint = saturate(dot(d,SunDir));
-    float rim = saturate(dot(d,normalize(float3(.71,.23,.67))));
-    float back = saturate(dot(d,normalize(float3(-.74,.59,-.32))));
-    c += float3(1,.9,.76)*(pow(glint,280)*75+pow(back,550)*52);
-    c += float3(.62,.94,1)*(pow(rim,78)*2.5+pow(rim,680)*18);
     return c;
 }
 #endif

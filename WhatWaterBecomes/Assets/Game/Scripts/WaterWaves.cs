@@ -8,28 +8,48 @@ namespace WhatWaterBecomes
     {
         readonly Vector3[] source;
         readonly Vector2[] oldSurf;
-        readonly Vector4[] fine;
+        readonly Vector4[] fine, ripples;
+        // One private sequence per body. Sample it only when the player
+        // chooses a new shape so the flow stays coherent at any frame rate.
+        readonly System.Random random = new System.Random();
+        readonly Vector4[] currents;
+        float swellAngle, chopAngle, twist, peak = .42f, meeting, backwash;
         float phase = 1;
-        float turn, carried;
+        float turn, carried, lastTravel, energy, curlRate, breaker;
 
-        // The silhouette responds immediately. The rest of the transition is
-        // spent moving the displaced water into the two ends of the form.
-        public float Reach => 1 - Mathf.Pow(1-phase,3)*(1-.8f*phase);
-        public float Phase => phase;
+        // One clock drives the silhouette, thickness, ripples and framing.
+        public float Reach { get; private set; } = 1;
         public bool Active => phase < 1;
+        public float Phase => phase;
+        // Flight continues in real seconds after the morph clock stops.
+        public float StepSeconds { get; private set; }
+        // Fractional ring coordinates of the two breaking wave fronts.
+        public float[] Rim { get; }
+        readonly float[] previousRow;
         public Vector2[] Surf { get; }
         public float Surge => carried*(1-Reach) + Pulse*(1-carried*(1-Reach));
-        float Pulse => Ease(0,.23f,phase)*(1-Ease(.36f,1,phase));
+        float Pulse => Ease(0,peak,Reach)*(1-Ease(peak,1,Reach));
+
+        // Separate the journey of a thin crest from the full morph distance.
+        // Otherwise a crest can cross several rows of vertices in one frame.
+        float Front => Mathf.Lerp(.125f,.585f,Reach);
+        public float Travel => carried>0 ? Mathf.Lerp(lastTravel,Front,Ease(0,peak,Reach)) : Front;
 
         public WaterWaves(int vertices, int sides)
         {
+            Rim = new float[2*sides];
+            previousRow = new float[sides];
             source = new Vector3[vertices];
             Surf = new Vector2[vertices];
             oldSurf = new Vector2[vertices];
+            currents = new Vector4[sides];
+            ripples = new Vector4[sides];
             fine = new Vector4[sides];
             for (int j=0; j<sides; j++)
             {
                 float a = 2*Mathf.PI*j/sides;
+                ripples[j] = new Vector4(Mathf.Sin(14*a),Mathf.Cos(14*a),
+                                         Mathf.Sin(19*a),Mathf.Cos(19*a));
                 fine[j] = new Vector4(Mathf.Sin(7*a),Mathf.Cos(7*a),
                                       Mathf.Sin(11*a),Mathf.Cos(11*a));
             }
@@ -40,25 +60,61 @@ namespace WhatWaterBecomes
             // Capture even a half-built crest. No reset to a rest mesh when
             // the player selects another form during a wave.
             System.Array.Copy(points,source,points.Length);
+            lastTravel = Travel;
             carried = Surge;
             if (carried>0) System.Array.Copy(Surf,oldSurf,Surf.Length);
             else System.Array.Clear(oldSurf,0,oldSurf.Length);
-            phase = 0;
-            turn = time*1.47f;
+            phase = Reach = 0;
+            turn = Mathf.Repeat(time*1.47f + Range(0,2*Mathf.PI),2*Mathf.PI);
+            swellAngle = Range(0,2*Mathf.PI);
+            chopAngle = Range(0,2*Mathf.PI);
+            twist = (random.Next(2)==0 ? -1 : 1)*Range(.78f,1.33f);
+            peak = Range(.37f,.48f);
+            meeting = Range(.52f,.71f);
+            backwash = Range(.79f,1.25f);
+            energy = Range(.99f,1.26f);
+            curlRate = Range(2.65f,4.42f);
+            breaker = Range(0,2*Mathf.PI);
         }
 
-        public void Advance(float dt, float response)
+        float Range(float lo, float hi) => Mathf.Lerp(lo,hi,(float)random.NextDouble());
+
+        // A returning front moves down the sheet towards the outgoing lip.
+        // Adjacent arcs share timing and momentum. A curved seam of white
+        // water travels around the body as the two fronts coalesce.
+        void SampleCurrents()
         {
-            phase = Mathf.Min(1,phase+dt/(1.9f*response));
+            float drift = twist*(Reach-.4f);
+            for (int j=0; j<currents.Length; j++)
+            {
+                float a = j*(2*Mathf.PI/currents.Length);
+                float eddy = Mathf.Sin(2*a+swellAngle+2.1f*drift);
+                float chop = Mathf.Cos(5*a+chopAngle-3.2f*drift);
+                float join = meeting + .068f*eddy + .036f*chop;
+                float gap = (.32f+.045f*eddy)*(1-Ease(.11f,join,Reach));
+                float force = backwash*(.74f+.39f*eddy+.22f*chop);
+                float impact = force*Ridge(4.2f*(Reach-join+.053f));
+                currents[j] = new Vector4(gap,force,impact,Mathf.Sin(3*a+breaker-curlRate*drift));
+            }
+        }
+
+        public void Advance(float dt, float duration, AnimationCurve progress)
+        {
+            StepSeconds = dt;
+            if (!Active) return;
+            phase += dt/Mathf.Max(duration,.01f);
+            // Round accumulated frame time at exact 30/60/120 Hz boundaries.
+            if (phase >= 1-1e-6f) phase = 1;
+            Reach = phase==1 ? 1 : Mathf.Clamp01(progress.Evaluate(phase));
         }
 
         static float Ease(float a, float b, float x) => Mathf.SmoothStep(0,1,(x-a)/(b-a));
 
-        // Compact crest with a flat tangent at both edges.
+        // The crest joins the sheet with zero slope and curvature.
         static float Ridge(float d)
         {
             float k = Mathf.Max(0,1-d*d);
-            return k*k;
+            return k*k*k;
         }
 
         static Vector4 Harmonics(float a, float b, float first, float second)
@@ -69,61 +125,106 @@ namespace WhatWaterBecomes
 
         public void Deform(Vector3[] points, Vector2[] circle, Vector4[] angular, Vector2[] sphere)
         {
-            float p = phase, reach = Reach;
-            float carry = carried*(1-reach);
+            SampleCurrents();
+            float p = Front;
+            float carry = carried*(1-Reach);
             float wave = Pulse*(1-carry);
-            float front = 1.35f*p - .037f;
+            float lift = .22f*Mathf.Cos(5*p-.91f);
             int last = points.Length-1;
-            points[0] = Vector3.LerpUnclamped(source[0],points[0],reach);
-            points[last] = Vector3.LerpUnclamped(source[last],points[last],reach);
+            points[0] = Vector3.Lerp(source[0],points[0],Reach);
+            points[last] = Vector3.Lerp(source[last],points[last],Reach);
             var axis = new Vector2(Mathf.Cos(turn),Mathf.Sin(turn));
             int index = 1;
+            for (int j=0; j<circle.Length; j++) previousRow[j] = -1;
             for (int i=1; i<sphere.Length; i++)
             {
                 float u = 2f*i/sphere.Length-1;
                 float cap = sphere[i].x;
+                // Compress along the axis as the water spreads, then release
+                // the same volume into the silhouette. Both poles stay free.
+                float squeeze = .62f*wave*u*(1-u*u);
                 float bend = 2.2f*u + turn;
-                float roll = 2.7f*p + 5.4f*u + .81f*Mathf.Sin(bend);
-                var swell = Harmonics(turn+roll,.81f*turn-.63f*roll,.72f,.39f);
-                var chop = Harmonics(1.63f*roll+turn,turn*2.1f-1.9f*roll,.66f,.34f);
-                var warp = Harmonics(bend-1.54f*p,2.3f*bend+2*p,.086f,.051f);
+                float roll = curlRate*p*twist + 5.4f*u + .81f*Mathf.Sin(bend);
+                var swell = Harmonics(swellAngle+roll,turn-.63f*roll,.65f,.40f);
+                var chop = Harmonics(1.63f*roll+chopAngle,turn-1.9f*roll,.63f,.37f);
+                var riffle = Harmonics(24*u-8*p+swellAngle,39*u+9*p+chopAngle,.61f,.39f);
+                var warp = Harmonics(bend-1.54f*p,2.3f*bend+2*p,.061f,.027f);
                 float skew = .084f*Mathf.Sin(bend+1.7f*p);
-                float sway = .06f*cap*wave;
+                float sway = .084f*cap*wave;
                 Vector3 curl = new Vector3(sway*Mathf.Sin(14*u-8*p+turn),0,
                                             sway*Mathf.Cos(17*u-9*p-turn));
 
-                // Hold back a fraction of the thickness ahead of the crest.
-                // Width fills in from the middle out as its water returns.
-                var center = .5f*(points[index]+points[index+circle.Length/2]);
+                // Draw water out of the whole cross section, including the
+                // old shape. Work around each ring's own centre so bent
+                // profiles can spread in every direction without drifting.
+                int opposite = index+circle.Length/2;
+                var start = source[index]+source[opposite];
+                var end = points[index]+points[opposite];
+                var center = .5f*Vector3.Lerp(start,end,Reach);
                 for (int j=0; j<circle.Length; j++,index++)
                 {
+                    var current = currents[j];
                     float broad = Vector4.Dot(angular[j],swell);
                     float fineWave = Vector4.Dot(fine[j],chop);
+                    float ripple = Vector4.Dot(ripples[j],riffle);
                     float offset = cap*(skew + Vector4.Dot(angular[j],warp)
-                                      + .114f*Vector2.Dot(circle[j],axis)+.034f*fineWave);
-                    float d = Mathf.Abs(u+offset)-front;
-                    float lip = Ridge(9.65f*d);
-                    float sheet = Ridge(3.9f*(d+.036f));
-                    float wake = Ridge(6.8f*(d+.234f));
-                    float fingers = Mathf.Max(0,.46f+.69f*broad+.31f*fineWave);
-                    float height = .33f+.38f*fingers+.58f*fingers*fingers;
-                    float ripple = .074f*broad+.043f*fineWave;
-                    // A broad, thin sheet feeds a taller curled edge. Its
-                    // trailing ripple collapses back onto the new profile.
-                    float radius = ((.29f*sheet+1.02f*lip)*height
-                                  + .205f*wake*(1-.66f*broad) + ripple)*wave*cap;
-                    Vector3 target = points[index];
-                    float thin = .46f*wave*Ease(-.12f,.09f,d);
-                    target.x += (center.x-target.x)*thin;
-                    target.z += (center.z-target.z)*thin;
-                    Vector3 v = Vector3.LerpUnclamped(source[index],target,reach);
-                    v.x += circle[j].x*radius + curl.x;
-                    v.z += circle[j].y*radius + curl.z;
-                    v.y += radius*(.16f*broad+.19f*u);
+                                      + .122f*Vector2.Dot(circle[j],axis)+.014f*fineWave+.006f*ripple);
+                    float d = Mathf.Abs(u+offset)-p;
+                    // Follow the same warped lip as the surface, interpolating
+                    // across rows instead of jumping to a nearest vertex.
+                    float before = previousRow[j], now = u+offset;
+                    if (before < -p && now >= -p)
+                        Rim[j] = i-1 + (-p-before)/(now-before);
+                    if (before < p && now >= p)
+                        Rim[j+circle.Length] = i-1 + (p-before)/(now-before);
+                    previousRow[j] = now;
+                    float lip = Ridge(9.2f*d);
+                    float sheet = Ridge(4.0f*(d+.048f));
+                    float wake = Ridge(6.4f*(d+.246f));
+                    float returning = Ridge(8.6f*(d-current.x))*current.y;
+                    float collision = current.z*Ridge(6.5f*(d-.015f));
+                    float fingers = Mathf.Max(0,.46f+.64f*broad+.37f*fineWave);
+                    // A cross-current hits one flank before the other. Its
+                    // crest overtakes the lip and lifts alternate sections.
+                    float breakerLift = current.w*u + .45f*current.z;
+                    float height = .41f+.52f*fingers+.37f*fingers*fingers;
+                    height *= energy*(1+.29f*breakerLift);
+                    // A thinner sheet lets the lip travel farther without
+                    // adding water. Its wake fills from the centre outwards,
+                    // with the tips thickening last as the crest folds back.
+                    float crest = (.37f*sheet+2.08f*lip)*height;
+                    crest += returning*(.57f-.21f*broad+.16f*fineWave);
+                    crest += collision*(.27f+.20f*current.w+.14f*fineWave);
+                    // Short corrugations break up the raised edge but remain
+                    // attached to it. Keep a broad lip as the fingers rise.
+                    crest += (.30f*lip+.19f*returning+.24f*collision)*ripple;
+                    float high = Mathf.Max(0,crest-2.53f);
+                    crest -= high*high/(high+1.63f);
+                    float radius = (crest + .23f*wake*(1-.56f*broad)
+                                 + .048f*broad+.033f*fineWave)*wave*cap;
+                    float thin = wave*(.36f+.37f*Ease(-.17f,.07f,d));
+                    Vector3 v = Vector3.Lerp(source[index],points[index],Reach);
+                    // Sweep the rim tangentially and turn the far edge over
+                    // as the swell breaks. The root stays with its material ring.
+                    float sweep = twist*(.092f*radius + wave*(.056f*current.w*sheet
+                                      - .093f*returning + .06f*collision*current.w));
+                    float radial = 1-.5f*sweep*sweep;
+                    var dir = circle[j];
+                    v.x += (center.x-v.x)*thin + (dir.x*radial-dir.y*sweep)*radius + curl.x;
+                    v.z += (center.z-v.z)*thin + (dir.y*radial+dir.x*sweep)*radius + curl.z;
+                    float rollUp = .10f*Vector2.Dot(dir,axis)+.089f*broad+.083f*breakerLift;
+                    float rise = radius*(lift+.17f*u-.11f*broad + radius*rollUp);
+                    // Let the crest turn over before it can yank the camera.
+                    v.y += rise/Mathf.Sqrt(1+1.45f*rise*rise) - squeeze;
+                    // Pull the two streams together and lift just the mixing
+                    // region. The signed curl reverses on the opposite flank.
+                    v.y += wave*cap*(.18f*collision*current.w - .16f*u*returning
+                                     + .055f*ripple*(lip+returning));
                     points[index] = v;
                     // x marks the breaking rim, y the retreating, aerated water.
-                    Surf[index] = oldSurf[index]*(1-reach) + wave*cap*new Vector2(
-                        lip*Mathf.Min(1,height), .57f*sheet+.43f*wake);
+                    Surf[index] = oldSurf[index]*(1-Reach) + wave*cap*new Vector2(
+                        lip*Mathf.Min(1,height)+.48f*returning,
+                        .53f*sheet+.42f*wake+.32f*returning+.93f*collision);
                 }
             }
         }

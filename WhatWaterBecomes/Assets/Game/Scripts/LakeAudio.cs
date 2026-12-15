@@ -57,7 +57,7 @@ namespace WhatWaterBecomes
         {
             bool loop = direction == 0;
             int channels = loop ? 2 : 1;
-            int frames = loop ? Rate * 12 : Rate * 23 / 50;
+            int frames = loop ? Rate * 12 : Rate * 4 / 5;
             int overlap = loop ? Rate / 2 : 0;
             float[] data = new float[(frames + overlap) * channels];
             var random = new System.Random(2468 + direction);
@@ -80,12 +80,12 @@ namespace WhatWaterBecomes
                     }
                     else
                     {
-                        // The crest breaks near 0.115 s. The quieter wake trails the refill.
-                        float sheet = (256f/27) * t * (1 - t) * (1 - t) * (1 - t);
-                        float fold = Bell(t, .57f, .15f);
-                        float close = Bell(t, .79f, .18f);
-                        swell = sheet * sheet + .36f * fold + .20f * close;
-                        lift = .19f + .46f * sheet + .1f * direction + .23f * close;
+                        // The wave spreads at mid-transition. A tighter wash
+                        // follows when the rim rushes back into the profile.
+                        float spread = Bell(t,.435f,.435f);
+                        float fold = Bell(t,.77f,.229f);
+                        swell = .89f*spread + .81f*fold;
+                        lift = .19f + .36f*spread + .1f*direction + .45f*fold;
                     }
 
                     // Successive low-pass stages provide separate bands for air, wash and foam.
