@@ -4,13 +4,13 @@
 
 ## 프로젝트 설정 확인
 
-- 에디터 버전과 리비전은 `ProjectSettings/ProjectVersion.txt`에서 확인한다. 현재 기준은 `6000.3.30f1 (2fdaaa454674)`이다. 열린 에디터가 같은 버전과 경로를 보고하는지 `unity status`로 확인한다.
-- 렌더 파이프라인은 `Packages/manifest.json`과 `Packages/packages-lock.json`의 URP 버전, `ProjectSettings/GraphicsSettings.asset`의 기본 렌더 파이프라인 에셋, `ProjectSettings/QualitySettings.asset`의 품질 등급별 재정의를 함께 확인한다. 현재 URP 버전은 `17.3.0`이다.
-- 입력 방식은 `ProjectSettings/ProjectSettings.asset`의 `activeInputHandler`와 `Packages/manifest.json`의 `com.unity.inputsystem`을 확인한다. 현재 `activeInputHandler: 1`이며 Input System `1.20.1`을 사용한다.
+- 에디터 버전과 리비전은 `ProjectSettings/ProjectVersion.txt`에서 확인한다. 열린 에디터가 같은 버전과 실제 경로를 보고하는지 `unity status`로 확인한다.
+- 렌더 파이프라인은 `Packages/manifest.json`과 `Packages/packages-lock.json`의 URP 버전, `ProjectSettings/GraphicsSettings.asset`의 기본 렌더 파이프라인 에셋, `ProjectSettings/QualitySettings.asset`의 품질 등급별 재정의를 함께 확인한다.
+- 입력 방식은 `ProjectSettings/ProjectSettings.asset`의 `activeInputHandler`와 `Packages/manifest.json`의 `com.unity.inputsystem`을 확인한다.
 
 ## 에디터 작업
 
-Unity CLI와 프로젝트에 고정된 Unity Pipeline을 사용한다. 아래 명령의 `"$PWD"`는 프로젝트 루트에서 실행한 macOS 셸의 현재 경로다. PowerShell에서는 `"$($PWD.Path)"`를 사용한다. 사용자별 준비와 실패 진단은 [AI 개발 환경 설정](docs/AI_DEVELOPMENT_SETUP.md)을 참고한다.
+Unity CLI와 프로젝트에 고정된 Unity Pipeline을 사용한다. macOS에서는 Unity 프로젝트 루트에서 `cd -P .`을 실행해 아래 `"$PWD"`가 실제 경로를 가리키게 한다. PowerShell에서는 `"$($PWD.Path)"`를 사용한다. 사용자별 준비와 실패 진단은 [AI 개발 환경 설정](docs/AI_DEVELOPMENT_SETUP.md)을 참고한다.
 
 ```sh
 unity status --project-path "$PWD" --json
@@ -18,6 +18,12 @@ unity command --project-path "$PWD" --detail compact
 unity command --project-path "$PWD" --json editor status
 unity command --project-path "$PWD" --json scene list_open
 unity command --project-path "$PWD" --json console status
+```
+
+에디터가 백그라운드에 있으면 자동 새로고침이 켜져 있어도 임포트가 늦어질 수 있다. 디스크에서 수정한 에셋이 아직 반영되지 않았으면 대상 에디터의 편집 모드와 미저장 상태를 확인한 뒤 다음 명령으로 새로고침한다. 사용자 작업과 충돌할 경우 현재 상태를 유지하고 확인하지 못한 항목을 알린다.
+
+```sh
+unity command --project-path "$PWD" --caller plugin --skill unity-pipeline script eval 'UnityEditor.AssetDatabase.Refresh();'
 ```
 
 구현 후 `editor status`로 컴파일과 도메인 리로드가 끝났는지 확인한다. 필요하면 `script recompile`을 호출하고 `script recompile_status`가 `completed` 또는 `up_to_date`가 될 때까지 확인한다. `console status`와 `console get --level warn --tail 20`으로 에러와 경고를 확인하고 작업 전부터 있던 항목을 기록한다. 실행 동작을 확인할 때는 열려 있는 씬과 활성 씬, 미저장 상태, Play Mode 상태를 먼저 확인한다. 임시 검증은 별도 씬이나 에셋에서 진행하고 종료 후 이번 작업에서 만든 항목을 정리한다. 깨끗한 상태에서 전환한 씬 구성과 활성 씬을 복원한다.
