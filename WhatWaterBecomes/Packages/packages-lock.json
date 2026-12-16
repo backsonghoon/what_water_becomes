@@ -1,7 +1,7 @@
 {
   "dependencies": {
-    "com.releasecore.utilities": {
-      "version": "file:../../ReleaseCore",
+    "com.gamedevelopmentkit.utilities": {
+      "version": "file:../../GameDevelopmentKit",
       "depth": 0,
       "source": "local",
       "dependencies": {
