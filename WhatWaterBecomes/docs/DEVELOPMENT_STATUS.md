@@ -1,5 +1,19 @@
 # 개발 상태
 
+## 2026-12-16 ReleaseCore 독립 패키지
+
+- [ReleaseCore](../../ReleaseCore/README.md)는 게임의 Unity 프로젝트 밖에 있으며 저장소 최상위의 Git 서브모듈이다. 게임은 [패키지 목록](../Packages/manifest.json)에서 `com.releasecore.utilities`를 `file:../../ReleaseCore`로 참조한다. ReleaseCore 자체는 게임 코드, 씬, 에셋을 참조하지 않는다.
+- 독립 저장소의 커밋 `b2bf255`를 게임에서 고정했다. 서브모듈을 포함해 새로 복제하면 최상위에 `ReleaseCore`가 복원된다. 다른 프로젝트에서는 ReleaseCore 저장소만 복제해 패키지로 설치할 수 있다.
+- SourceTree에서 **SUBMODULES → ReleaseCore**를 확인했다. 게임 에디터에서는 F3으로 FPS를 켜고 끄는 동작을 확인했고 새 콘솔 오류·경고는 없었다. 게임 에셋이 없는 별도 Unity 6000.7.0f1 프로젝트에서도 모듈만 복제해 설치하고 FPS 어셈블리 컴파일과 런타임 초기화 메서드를 확인했다. 이번 이동으로 플레이어 빌드는 다시 실행하지 않았다.
+
+## 2026-12-15 ReleaseCore 서브모듈 (이전 구성)
+
+- [ReleaseCore](../../ReleaseCore/README.md)를 당시 임베디드 Unity 패키지이자 Git 서브모듈로 등록했다. FPS 표시는 기본적으로 숨겨져 있고, Game 뷰 또는 데스크톱 플레이어에서 F3으로 켜고 끈다. 기존 씬과 게임 입력 매핑은 바꾸지 않았다.
+- SourceTree에서 **SUBMODULES → WhatWaterBecomes → Packages → ReleaseCore** 항목을 직접 확인했다. 이 Mac의 모듈 원본은 게임 저장소 옆의 `release-core.git`이다. 영문 이름 변경 커밋 `85ac3d0`은 최초 커밋 `86ddfe7`부터의 이력을 유지한다. 임시 상위 저장소의 재귀 클론으로 `85ac3d0`과 FPS 소스가 복원되는 것을 확인했다. 다른 PC에서 GitHub로 복제하려면 먼저 모듈 커밋을 공유 원격에 게시하고 [서브모듈 URL](../../.gitmodules)을 그 위치에 맞춰야 한다.
+- Unity 6000.7.0f1에서 임포트와 컴파일을 확인했다. 임시 씬에서 F3 입력으로 표시·숨김을 확인했고, 시간 배율 0에서도 측정값이 갱신됐다. 게임 씬으로 전환한 뒤에도 동일한 오버레이 하나만 남았고 화면 왼쪽 위에 표시됐다.
+- 영문 이름은 `ReleaseCore`이고 당시 Unity 패키지 ID에는 게임 이름이 포함돼 있었다. 표시명과 물리 폴더명만 영문으로 맞췄고 어셈블리, 에셋 GUID, F3 입력과 측정 로직은 그대로다. Unity에서 새 경로와 표시명을 확인했고 컴파일 오류는 없었다. 폴더명과 패키지 ID가 달라 당시 UPM은 이름 일치를 권고했다. 이번 표기 수정 후 Play 모드와 빌드는 재실행하지 않았다.
+- 이름 변경 전 Windows x86-64 비개발 빌드는 오류 0건으로 성공했다. 플레이어에 모듈 DLL과 시작 시 호출되는 FPS 초기화 메서드가 모두 포함됐다. 빌드 경고 218건은 모두 기존 Unity AI Inference 패키지에서 나왔다. Windows 기기 실행과 Steam 배포는 하지 않았다.
+
 ## 2026-12-15 로컬 채팅과 Unity, SourceTree 연결
 
 - 이 Mac의 Codex 프로젝트 경로를 SourceTree가 여는 Git 저장소에 심볼릭 링크로 연결했다. 새 로컬 채팅은 저장소 안의 `WhatWaterBecomes/`를 사용한다. 별도 워크트리는 독립된 작업 폴더다.

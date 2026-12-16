@@ -1,0 +1,3 @@
+[submodule "ReleaseCore"]
+	path = ReleaseCore
+	url = ../release-core.git

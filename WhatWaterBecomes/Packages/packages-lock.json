@@ -1,5 +1,14 @@
 {
   "dependencies": {
+    "com.releasecore.utilities": {
+      "version": "file:../../ReleaseCore",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {
+        "com.unity.inputsystem": "6.7.0",
+        "com.unity.modules.imgui": "1.0.0"
+      }
+    },
     "com.unity.2d.sprite": {
       "version": "1.0.0",
       "depth": 1,
