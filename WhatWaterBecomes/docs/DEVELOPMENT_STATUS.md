@@ -1,5 +1,11 @@
 # 개발 상태
 
+## 2026-12-17 Unity Recorder 16:9 촬영
+
+- Recorder 5.1.8에 설정돼 있던 Movie 녹화 구성을 [Movie_1080p60](../Assets/Game/Settings/Movie_1080p60.asset)으로 저장했다. Game 뷰도 1920×1080으로 맞췄다. 고정 60fps, Cap FPS 켜짐, 매 프레임 캡처, H.264 MP4 고화질, 게임 오디오 포함이다.
+- Recorder 창에서 **Start Recording**과 **Stop Recording**으로 촬영하면 프로젝트의 `Recordings` 폴더에 `Movie_001.mp4`부터 저장된다. 다른 환경에서는 **Load Recorder List → Movie_1080p60**으로 불러온다. 프리셋을 다시 불러오면 Take가 1로 돌아가므로 기존 파일이 있으면 번호를 확인한다.
+- Unity 6000.7.0f1에서 임시 씬과 프리셋 사본으로 120프레임을 녹화했다. `avmediainfo`와 AVFoundation으로 1920×1080 영상의 2초 구간에서 서로 다른 120프레임과 1/60초 간격을 확인했다. 백그라운드 녹화에는 약 4.7초가 걸렸다. 임시 파일을 정리하고 원래 씬의 편집 모드로 복귀했다. 새 콘솔 오류와 경고는 없었다. 플레이어 빌드는 실행하지 않았다.
+
 ## 2026-12-17 0번 물 캐릭터
 
 - [SampleScene](../Assets/Game/Scenes/SampleScene.unity)에서 키보드 상단 0, 숫자패드 0, 하단 맨 오른쪽 캐릭터 아이콘으로 RollIce를 선택한다. 시작 형태는 1번 구체이고 기존 1~9번 조작은 그대로다. [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)와 [KeyHints](../Assets/Game/Shaders/KeyHints.hlsl)에서 버튼 위치와 포인터 판정을 맞췄다.
