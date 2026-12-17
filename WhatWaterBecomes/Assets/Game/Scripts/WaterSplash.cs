@@ -185,9 +185,9 @@ namespace WhatWaterBecomes
         // Both functions use time in seconds, independent of morph progress.
         const float Drag = .86f, FanRise = .125f;
         static readonly Vector3 terminal = Vector3.down*(18f/Drag);
-        static Vector3 Offset(Vector3 v, float t) =>
+        internal static Vector3 Offset(Vector3 v, float t) =>
             terminal*t + (v-terminal)*((1-Mathf.Exp(-Drag*t))/Drag);
-        static Vector3 Velocity(Vector3 v, float t) =>
+        internal static Vector3 Velocity(Vector3 v, float t) =>
             terminal + (v-terminal)*Mathf.Exp(-Drag*t);
 
         // Invert Offset so each low arc lands at its own point on the floor.

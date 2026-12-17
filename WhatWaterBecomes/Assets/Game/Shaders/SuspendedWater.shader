@@ -73,15 +73,21 @@ Shader "What Water Becomes/Suspended Water"
                 // release. The curl has more freedom than the planted feet.
                 q.y += (stretch-1)*(p.y+1.29*(1-_Current.w));
                 q.xz *= rsqrt(stretch);
-                q.xz += _Current.xy*(.123*dot(p.xz,_Current.xy)-.33*h*h);
+                // Draw material out of the rear of the rig into the streams.
+                // The leading cheek and eyes ride on the denser front.
+                float rear = smoothstep(-.12,.83,-dot(p.xz,_Current.xy));
+                float draw = (.48*rear+.37*h*h+.14*dot(p.xz,p.xz))*(1-.84*face);
+                q.xz += _Current.xy*(.115*dot(p.xz,_Current.xy)-.17*h*h
+                                  - draw*smoothstep(.015,.29,h)*(1-_Current.w));
+                q.y += .085*moving*rear*roll.x*smoothstep(.04,.36,h);
                 q.xz += _Slosh.xy*(.18+1.19*h*h);
                 q.xz += roll*(.027+.061*h*h+.032*rush)*(1-.67*face);
                 q.y += dot(p.xz,roll)*(.024+.016*rush)*smoothstep(0,.17,h)*(1-.74*face);
                 float3 flow = sin(5.7*p.yzx+2.9*t+sin(3.6*p.zxy-2.1*t))+
                                .41*sin(12.5*p.zxy-4.1*t);
                 q += flow*(.019+.015*rush+.062*_Surge)*(1-.78*face)*smoothstep(0,.12,h);
-                q.xz *= 1+.48*_Contraction;
-                q.y *= 1-.56*_Contraction;
+                q.xz *= 1+(.48-.57*_Current.w)*_Contraction;
+                q.y *= 1-(.56-.51*_Current.w)*_Contraction;
                 return q;
             }
 
@@ -284,6 +290,19 @@ Shader "What Water Becomes/Suspended Water"
                 float2 uv = GetNormalizedScreenSpaceUV(i.clip.xy);
                 if (_Spray>.5)
                 {
+                    if (_Spray>2.5)
+                    {
+                        // Backlit folds in the trailing water. The thicker
+                        // centre bends the floor more than the silver edges.
+                        float3 w = capillary(i.pos,_Clock);
+                        float3 n = normalize(smoothN+.098*w);
+                        float view = saturate(dot(n,v));
+                        float3 scene = behindWater(uv,-(.09+.21*view)*n);
+                        float3 c = lerp(sprayLight(n,v)*float3(.62,.91,1.),
+                                       scene*float3(.62,.89,1.06),_Clarity*(.22+.59*view));
+                        float gleam = bell(12*(view-.43+.085*w.z));
+                        return half4(c+float3(.44,.84,1.)*(gleam*.20+.16*pow(1-view,3)),1);
+                    }
                     if (_Spray>1.5)
                     {
                         // The shallow film transmits the tiles and casts thin

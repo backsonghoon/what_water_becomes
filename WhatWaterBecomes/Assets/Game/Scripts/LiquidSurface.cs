@@ -122,13 +122,22 @@ namespace WhatWaterBecomes
                 PreserveVolume(0);
                 Mesh.uv2 = Flow.Surf;
             }
-            if (pour>0) Cascade(time,pour,foot,landed,lag);
+            if (pour>0) Cascade(time,pour,foot,landed,lag,LeadingHeight(flight));
             Mesh.vertices = pour>0 ? waterfall : vertices;
             Mesh.RecalculateNormals();
             Mesh.RecalculateBounds();
         }
 
-        public const float RecoveryTime = .52f;
+        public const float RecoveryTime = .345f;
+        // Accelerate the leading edge down from the apex. On a quick
+        // re-launch the previous pool is still anchored to the ground.
+        public static float LeadingHeight(float flight)
+        {
+            if (flight<.5f) return 0;
+            float falling = 2*flight-1;
+            return 1.96f*(1-falling*falling);
+        }
+
         public static float StreamBend(float h) => h*(.53f+.47f*h);
         public static float StreamRadius(float h)
         {
@@ -139,13 +148,16 @@ namespace WhatWaterBecomes
 
         // From the bottom pole the rings run out under the splash, curl
         // over the rim and turn upwards into the tapered, rounded column.
-        void Cascade(float time, float pour, Vector3 foot, float age, Vector3 lag)
+        void Cascade(float time, float pour, Vector3 foot, float age, Vector3 lag, float noseHeight)
         {
-            float spread = 1-Mathf.Pow(1-Mathf.Clamp01(age/.18f),2);
-            float drain = 1-Ease(.22f,RecoveryTime,age);
-            float column = 1-Ease(.055f,.30f,age);
-            float crown = Ease(.02f,.14f,age)*(1-Ease(.17f,.34f,age));
-            float height = .21f + 4.04f*column;
+            float spread = 1-Mathf.Pow(1-Mathf.Clamp01(age/.145f),2);
+            float drain = 1-Ease(.16f,RecoveryTime,age);
+            float column = 1-Ease(0,.208f,age);
+            float crown = Ease(.012f,.105f,age)*(1-Ease(.13f,.26f,age));
+            // Stretch downwards from the apex. The shrinking column flows
+            // into a low mound, overlapping the returning character.
+            float mound = Ease(.07f,.17f,age)*(1-Ease(.19f,.295f,age));
+            float height = .21f+(3.76f-noseHeight)*column+.36f*mound;
             foot.y += .012f;
             waterfall[0] = Vector3.Lerp(vertices[0],foot,pour);
             waterfall[Top] = Vector3.Lerp(vertices[Top],foot+(Vector3.up*height+lag)*drain,pour);
@@ -160,7 +172,8 @@ namespace WhatWaterBecomes
                 // Round the leading drop in flight, then flatten it on impact.
                 float nose = .15f*(1-Mathf.Cos(angle)) + .04f*Mathf.Min(1,s/.32f);
                 float y = Mathf.Lerp(nose,.19f*Ease(0,.32f,s),spread) + (height-.19f)*h;
-                float radius = StreamRadius(h)*under + 1.475f*spread*rim;
+                float radius = StreamRadius(h)*under + 1.475f*spread*rim
+                             + .28f*mound*Mathf.Sin(Mathf.PI*h);
 
                 // Move folds down the stream, with smaller rolling creases
                 // tearing off its silhouette. Keep a smooth rounded tip.
@@ -273,8 +286,8 @@ namespace WhatWaterBecomes
             float half = length*.5f;
             // Stretch the trailing pole upon release, then flatten briefly at
             // the apex. Reverse the taper before feeding the falling column.
-            float pull = flight<0 ? 0 : .55f*(1-Ease(.13f,.49f,flight))
-                         -.115f*Ease(.26f,.48f,flight)+.65f*Ease(.5f,.79f,flight);
+            float pull = flight<0 ? 0 : .41f*Ease(0,.18f,flight)*(1-Ease(.19f,.47f,flight))
+                         -.071f*Ease(.28f,.47f,flight)+.44f*Ease(.5f,.8f,flight);
             float taper = pull*(.36f-.72f*Ease(.4f,.66f,flight));
             vertices[0] = new Vector3(form==Bow ? BowArc(1) : 0,-half,0);
             vertices[Top] = new Vector3(form==Bow ? BowArc(1) : 0,half,0);

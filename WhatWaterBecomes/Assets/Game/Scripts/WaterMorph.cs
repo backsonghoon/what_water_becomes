@@ -40,6 +40,7 @@ namespace WhatWaterBecomes
         float targetHeight, initialSize;
         float simulationTime, zoom, goalZoom;
         float lastFlight = -1, takeoff, poolAge = -1;
+        const float PourStart = .54f;
         const int NoHit = -1;
         int hover = NoHit;
         bool viewInitialized, dragging, hidden;
@@ -241,6 +242,9 @@ namespace WhatWaterBecomes
             }
         }
 
+        static float CharacterScale(float weight) =>
+            Mathf.SmoothStep(0,1,Mathf.InverseLerp(.27f,.98f,weight));
+
         void Advance(float dt)
         {
             simulationTime += dt;
@@ -250,9 +254,9 @@ namespace WhatWaterBecomes
             bool jumping = flight>=0 && landed<LiquidSurface.RecoveryTime;
             // A second jump may start while the water is still gathering.
             bool launched = jumping && flight<1 && (lastFlight<0 || flight<lastFlight);
-            if (launched) takeoff = weights[Character];
+            if (launched) takeoff = lastFlight<0 ? CharacterScale(weights[Character]) : weights[Character];
             if (!jumping) poolAge = -1;
-            if (jumping && lastFlight<.53f && flight>=.53f && flight<1)
+            if (jumping && lastFlight<PourStart && flight>=PourStart && flight<1)
                 spray.Shed(player.GroundPoint,transform.position.y-player.GroundPoint.y,player.Velocity);
             lastFlight = jumping ? flight : -1;
             var flow = surface.Flow;
@@ -285,13 +289,15 @@ namespace WhatWaterBecomes
             {
                 // Keep the input slot on the player. Only the visible weights
                 // change, so a manual selection can still interrupt the jump.
-                float form = landed<0 ? takeoff*(1-Mathf.SmoothStep(0,1,flight/.26f)) :
-                    Mathf.SmoothStep(0,1,Mathf.InverseLerp(.13f,LiquidSurface.RecoveryTime,landed));
+                // One easing per transition. The core fills while the arms
+                // retract, and the returning body rises through the column.
+                float form = landed<0 ? takeoff*(1-Mathf.SmoothStep(0,1,(flight-.015f)/.23f)) :
+                    Mathf.SmoothStep(0,1,Mathf.InverseLerp(.062f,LiquidSurface.RecoveryTime,landed));
                 weights[Character] = form;
                 weights[Ball] = 1-form;
-                pour = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.53f,.87f,flight));
+                pour = Mathf.SmoothStep(0,1,Mathf.InverseLerp(PourStart,.875f,flight));
                 Vector3 point = player.GroundPoint;
-                point.y += 2.1f*(1-flight);
+                point.y += LiquidSurface.LeadingHeight(flight);
                 if (landed>=0)
                 {
                     if (landed==0 && dt>0)
@@ -303,7 +309,7 @@ namespace WhatWaterBecomes
                     // feet as they emerge, including during a running jump.
                     footHeight = transform.position.y-point.y;
                     var feet = transform.position - Vector3.up*footHeight;
-                    point = Vector3.Lerp(point,feet,Mathf.SmoothStep(0,1,(landed-.08f)/.27f));
+                    point = Vector3.Lerp(point,feet,Mathf.SmoothStep(0,1,(landed-.038f)/.19f));
                     poolPoint = point;
                     poolAge = landed;
                 }
@@ -318,16 +324,17 @@ namespace WhatWaterBecomes
                 }
                 foot = transform.InverseTransformPoint(point);
             }
-            float gather = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.27f,.98f,weights[Character]));
+            float gather = jumping ? weights[Character] : CharacterScale(weights[Character]);
             if (player && contact!=null)
                 contact.Update(player,spray,properties,t,dt,Form==Character,gather,jumping,launched);
-            float collapse = gather*gather*(1-pour);
+            float collapse = gather*gather;
+            if (jumping) collapse = (1-Mathf.Sqrt(1-collapse*collapse))*(1-pour);
             if (jumping || water.enabled || flow.Active)
             {
                 surface.Agitation = motion;
                 // Let the tail trail behind a running jump. The core and its
                 // peeling side streams share this curve in their own spaces.
-                Vector3 lag = pour>0 ? -.91f*contact.Current*(1-Mathf.SmoothStep(0,1,cascadeAge/.26f)) : default;
+                Vector3 lag = pour>0 ? -.91f*contact.Current*(1-Mathf.SmoothStep(0,1,cascadeAge/.19f)) : default;
                 surface.Update(Form==Character ? Ball : Form,t,pour,foot,cascadeAge,jumping ? flight : -1,
                                transform.InverseTransformVector(lag));
                 if (pour>0 && spray)

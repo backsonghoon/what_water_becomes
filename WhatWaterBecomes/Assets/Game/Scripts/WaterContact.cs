@@ -7,6 +7,7 @@ namespace WhatWaterBecomes
     internal sealed class WaterContact : System.IDisposable
     {
         readonly MeshRenderer pool;
+        readonly BodyCurrents currents;
         readonly Mesh mesh;
         readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
         readonly Transform left, right, tip;
@@ -29,6 +30,7 @@ namespace WhatWaterBecomes
 
         public WaterContact(MeshRenderer source, SkinnedMeshRenderer body)
         {
+            currents = new BodyCurrents(source);
             if (body)
             {
                 foreach (Transform bone in body.bones)
@@ -68,6 +70,7 @@ namespace WhatWaterBecomes
 
         public void Dispose()
         {
+            currents.Dispose();
             if (pool) Object.Destroy(pool.gameObject);
             if (mesh) Object.Destroy(mesh);
         }
@@ -91,6 +94,7 @@ namespace WhatWaterBecomes
         {
             if (!player.isActiveAndEnabled)
             {
+                currents.Clear();
                 pool.enabled = false;
                 velocity = current = offset = rate = default;
                 skin.SetVector("_Current",Vector4.zero);
@@ -106,15 +110,21 @@ namespace WhatWaterBecomes
             float run = current.magnitude;
             float heave = Mathf.Clamp01(3.2f*offset.magnitude+.052f*rate.magnitude);
             float flight = jumping ? player.JumpProgress : -1;
-            float lift = flight<0 ? 0 : 1-Mathf.SmoothStep(0,1,flight/.22f);
+            float lift = flight<0 ? 0 : Mathf.SmoothStep(0,1,flight/.11f)*(1-Mathf.SmoothStep(0,1,(flight-.11f)/.17f));
             float age = player.LandingAge;
-            float rebound = age<.29f ? 0 : Mathf.Sin(19*(age-.29f))*Mathf.Exp(-6.8f*(age-.29f));
+            float rebound = age<.22f ? 0 : Mathf.Sin(22*(age-.22f))*Mathf.Exp(-8*(age-.22f));
             skin.SetVector("_Current",new Vector4(current.x,current.z,run,lift));
             skin.SetVector("_Slosh",new Vector4(offset.x,offset.z,heave,rebound));
             skin.SetVector("_Facing",player.transform.forward);
 
             float touch = player.Grounded ? gather : 0;
             player.DrawGround(t,dt,playable,touch,run);
+            var travel = player.RunVelocity;
+            // Wait until the shoulders have risen out of the landing pool
+            // before drawing fresh water from the full-height anchors.
+            float emerged = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.78f,1,touch));
+            float feed = playable ? emerged*travel.magnitude*Mathf.Min(1,1.6f*run) : 0;
+            currents.Update(ground,travel,offset,feed,spray,t,dt);
             if (launched)
             {
                 release = t;
@@ -131,7 +141,7 @@ namespace WhatWaterBecomes
                     spray.Slosh(ground,impulse/kick,touch*Mathf.Clamp01(kick/4.7f));
                     nextBurst = t+.105f;
                 }
-                spray.Wake(ground,velocity,touch*player.RunVelocity.magnitude,dt);
+                spray.Wake(ground,velocity,touch*travel.magnitude,dt);
                 if (t>=nextDrip && touch>.98f) Drip(spray,ground,t,run);
             }
 
