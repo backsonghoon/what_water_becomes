@@ -5,18 +5,17 @@ namespace WhatWaterBecomes
     // Form indices match the number keys. Only weapons use sampled profiles.
     internal static class WaterForms
     {
-        public const int Character = 0, Count = 10;
-        public const int Ball = 1, Sword = 2, Spear = 3, Axe = 4, Hammer = 5;
+        public const int Count = 10;
+        public const int Ball = 0, Character = 1, Sword = 2, Spear = 3, Axe = 4, Hammer = 5;
         public const int Scythe = 6, Mace = 7, Bow = 8, Trident = 9;
 
-        public static readonly float[] Height = { 0, 2, 7.6f, 8.5f, 6.4f, 5.8f, 7.2f, 6.5f, 7, 7.7f };
-        public static readonly float[] Tilt = { 0, 48, 48, 51, 35, 33, 30, 41, 15, 37 };
-        public static readonly float[] Frame = { 4.05f, 4.72f, 7.15f, 7.65f, 7.45f, 7.3f, 7.86f, 7.42f, 8.7f, 8.45f };
+        public static readonly float[] Height = { 2, 0, 7.6f, 8.5f, 6.4f, 5.8f, 7.2f, 6.5f, 7, 7.7f };
+        public static readonly float[] Tilt = { 0, 0, 48, 51, 35, 33, 30, 41, 15, 37 };
 
         // s, half width, half depth before final volume normalization.
         static readonly Vector3[][] Profile =
         {
-            null, null, // skinned character and analytic ball
+            null, null, // analytic ball and skinned character
             new Vector3[] {
                 new(0,0,0),new(.006f,.116f,.136f),new(.023f,.21f,.228f),new(.042f,.19f,.214f),
                 new(.061f,.124f,.155f),new(.069f,.148f,.175f),new(.081f,.126f,.16f),

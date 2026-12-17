@@ -20,7 +20,7 @@ namespace WhatWaterBecomes
         {
             public Vector3 root, velocity, along, across, normal;
             public float length, width, bend, curl, roll, seed, spin, age, life;
-            public bool wide;
+            public bool wide, impact, airborne;
         }
         struct Jet
         {
@@ -57,8 +57,10 @@ namespace WhatWaterBecomes
         Mesh mesh;
         MeshRenderer display;
         MaterialPropertyBlock properties;
-        float clock;
+        float clock, wakeDistance, wakeSide = 1;
         bool draining;
+        Vector3 streamBase, streamLag;
+        float streamHeight, streamAmount;
 
         public static WaterSplash Create(MeshRenderer emitter)
         {
@@ -181,12 +183,290 @@ namespace WhatWaterBecomes
 
         // Analytic flight with linear drag and downward acceleration.
         // Both functions use time in seconds, independent of morph progress.
-        const float Drag = .86f;
+        const float Drag = .86f, FanRise = .125f;
         static readonly Vector3 terminal = Vector3.down*(18f/Drag);
         static Vector3 Offset(Vector3 v, float t) =>
             terminal*t + (v-terminal)*((1-Mathf.Exp(-Drag*t))/Drag);
         static Vector3 Velocity(Vector3 v, float t) =>
             terminal + (v-terminal)*Mathf.Exp(-Drag*t);
+
+        // Invert Offset so each low arc lands at its own point on the floor.
+        static Vector3 Launch(Vector3 displacement, float life)
+        {
+            float travel = (1-Mathf.Exp(-Drag*life))/Drag;
+            return terminal + (displacement-terminal*life)/travel;
+        }
+
+        // A transverse split keeps both drops on the same vertical arc.
+        void Satellite(Drop parent, Vector3 scatter)
+        {
+            if (dropCount>=MaxDrops) return;
+            float split = parent.life*Range(.16f,.37f);
+            drops[dropCount++] = new Drop {
+                origin = parent.origin+Offset(parent.velocity,split), radius = .43f*parent.radius,
+                velocity = Velocity(parent.velocity,split)+scatter,
+                age = parent.age-split, life = parent.life-split, stretch = 1.34f
+            };
+        }
+
+        public void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius)
+        {
+            float height = origin.y-floorY;
+            if (draining || dropCount>=MaxDrops || height<=0 || radius<=0) return;
+            // Bound the exponential term in Offset by its asymptote, then
+            // bisect the descending crossing, even when the drop starts upward.
+            float low = 0, high = (height+Mathf.Max(0,velocity.y-terminal.y)/Drag)/(-terminal.y);
+            for (int i=0; i<12; i++)
+            {
+                float t = .5f*(low+high);
+                if (height+Offset(velocity,t).y>0) low = t;
+                else high = t;
+            }
+            var drop = new Drop {
+                origin = origin, velocity = velocity, radius = radius, life = high, stretch = .74f
+            };
+            drops[dropCount++] = drop;
+            float angle = Range(0,2*Mathf.PI);
+            Satellite(drop,new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle))*Range(.48f,.86f));
+        }
+
+        // Sample the same growing sheet we render, including its scalloped lip.
+        static Vector3 Lip(Sheet fan, float age, float u, float edge)
+        {
+            fan.age = age;
+            fan.length *= Ease(0,FanRise,age);
+            Section(fan,u,out var center,out var side,out var depth);
+            var origin = Edge(fan,u,edge,center,side,depth);
+            if (fan.impact) origin.y = Mathf.Max(fan.root.y,origin.y);
+            return origin;
+        }
+
+        // The root either slides over the floor or falls from an airborne
+        // starting height. Droplets leave the moving edge at different times.
+        void Crest(Vector3 ground, Vector3 reach, Vector3 drift, float width, float life,
+                   int beads, float age=0, float height=0)
+        {
+            if (sheetCount>=MaxSheets) return;
+            var across = Vector3.Cross(reach,Vector3.up).normalized;
+            var along = reach.normalized;
+            var fan = new Sheet {
+                wide = width>.14f, impact = height==0, airborne = height>0,
+                root = ground+Vector3.up*(height+.025f),
+                length = reach.magnitude, width = width, age = age, life = life,
+                along = along, across = across, normal = Vector3.Cross(across,along),
+                velocity = Launch(drift-Vector3.up*height,life),
+                bend = Range(.04f,.25f), curl = Range(-.33f,.33f),
+                roll = Range(-.64f,.64f), spin = Range(.48f,1.78f), seed = Range(0,2*Mathf.PI)
+            };
+            sheets[sheetCount++] = fan;
+            reach.y = 0;
+            for (int i=0; i<beads && dropCount<MaxDrops; i++)
+            {
+                float edge = i%2==0 ? 1 : -1;
+                float release = Range(.052f,.44f*life);
+                var origin = Lip(fan,release,Range(.58f,1),edge);
+                var end = ground+drift+reach*Range(.81f,1.78f)+across*(edge*Range(.1f,2.2f)*width);
+                float flight = fan.airborne ? life-release+Range(.02f,.16f) :
+                               Mathf.Sqrt((origin.y-ground.y)/9)+Range(.07f,.22f);
+                bool large = i%4==0;
+                float radius = large ? Range(.044f,.078f) : Range(.014f,.038f);
+                var drop = new Drop {
+                    origin = origin, velocity = Launch(end-origin,flight), radius = Mathf.Min(radius,.5f*width),
+                    age = age-release, life = flight, stretch = Range(.78f,2.13f)
+                };
+                drops[dropCount++] = drop;
+                if (large) Satellite(drop,across*(edge*Range(.64f,1.62f)));
+            }
+        }
+
+        // Emit at fixed distances along the actual path. Backdate each crest
+        // within this frame so the two sides stay staggered even at low FPS.
+        public void Wake(Vector3 ground, Vector3 velocity, float strength, float dt)
+        {
+            const float spacing = .23f;
+            float speed = velocity.magnitude;
+            if (draining || strength<=0 || speed<.01f || dt<=0) return;
+            var forward = velocity/speed;
+            wakeDistance += speed*dt;
+            while (wakeDistance>=spacing)
+            {
+                wakeDistance -= spacing;
+                float age = wakeDistance/speed;
+                var at = ground-velocity*age;
+                wakeSide = -wakeSide;
+                var side = Vector3.Cross(forward,Vector3.up)*wakeSide;
+                var back = (side*Range(.66f,1.28f)-forward).normalized;
+                var foot = at+side*.5f-forward*.13f;
+                var reach = back*Range(.83f,1.32f)+Vector3.up*Range(.18f,.72f);
+                Crest(foot,reach*strength,back*(.94f*strength),Range(.15f,.31f)*strength,
+                      Range(.29f,.37f),8,age);
+
+                // A heavier drop rolls off the flank with some forward momentum.
+                if (dropCount>=MaxDrops) continue;
+                var origin = at+side*Range(1.02f,1.27f)+Vector3.up*Range(.72f,1.18f);
+                var end = at+side*Range(1.39f,1.92f)+velocity*Range(.04f,.17f);
+                float flight = Range(.36f,.52f);
+                drops[dropCount++] = new Drop {
+                    origin = origin, velocity = Launch(end-origin,flight), radius = Range(.038f,.072f)*strength,
+                    age = age, life = flight, stretch = 1.45f
+                };
+            }
+        }
+
+        public void Slosh(Vector3 ground, Vector3 impulse, float strength)
+        {
+            if (draining || strength<=0) return;
+            var side = Vector3.Cross(impulse,Vector3.up);
+            int count = 3+Mathf.RoundToInt(6*strength);
+            for (int i=0; i<count; i++)
+            {
+                float angle = 2.28f*((i+Range(.08f,.92f))/count-.5f);
+                var outward = impulse*Mathf.Cos(angle)+side*Mathf.Sin(angle);
+                // Every third tongue tears away higher up the flank.
+                float h = i%3==1 ? Range(.72f,1.17f)*strength : 0;
+                var reach = outward*Range(.89f,1.56f)+Vector3.up*Range(.33f,1.16f);
+                Crest(ground+outward*.58f,reach*strength,outward*(1.32f*strength),
+                      Range(.14f,.39f)*strength,Range(.31f,.44f),12,-Range(0,.042f),h);
+            }
+        }
+
+        // At the apex the outer skin keeps travelling while the core pours
+        // down. The exposed lips curl upward and separate into falling beads.
+        public void Shed(Vector3 ground, float height, Vector3 velocity)
+        {
+            const int count = 9;
+            float offset = Range(0,2*Mathf.PI);
+            for (int i=0; i<count; i++)
+            {
+                float a = offset+(i+Range(-.27f,.27f))*2*Mathf.PI/count;
+                var radial = new Vector3(Mathf.Cos(a),0,Mathf.Sin(a));
+                var reach = radial*Range(.14f,.53f)+Vector3.up*Range(.49f,1.17f);
+                float life = Range(.26f,.39f);
+                var drift = radial*Range(.21f,.68f)+velocity*(life*.68f);
+                Crest(ground+radial*.69f,reach,drift,Range(.075f,.235f),life,8,
+                      height:Mathf.Max(.1f,height+Range(-.46f,.13f)));
+            }
+        }
+
+        public void Takeoff(Vector3 ground, Vector3 velocity)
+        {
+            if (draining) return;
+            const int count = 15;
+            float offset = Range(0,2*Mathf.PI);
+            for (int i=0; i<count; i++)
+            {
+                float angle = offset+(i+Range(-.33f,.33f))*2*Mathf.PI/count;
+                var radial = new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle));
+                // Tall tongues follow the rising core, shorter ones peel away.
+                bool tall = i%3==0;
+                var reach = tall ? radial*.48f+Vector3.up*Range(1.52f,2.14f) :
+                                   radial*Range(.61f,1.14f)+Vector3.up*Range(.36f,.95f);
+                var drift = tall ? velocity*.19f+radial*.25f : velocity*.04f+radial*.69f;
+                Crest(ground+radial*.41f,reach,drift,Range(.1f,.29f),
+                      tall ? Range(.36f,.46f) : Range(.27f,.36f),12);
+            }
+        }
+
+        public void Impact(Vector3 floorPoint)
+        {
+            if (draining) return;
+            // The base runs along the floor as the edge rolls up and fragments.
+            // At .18 seconds the tips reach the puddle's 1.9 m rim.
+            const int fans = 20;
+            float offset = Range(0,2*Mathf.PI);
+            for (int i=0; i<fans && sheetCount<MaxSheets; i++)
+            {
+                float yaw = offset + (i+Range(-.32f,.32f))*2*Mathf.PI/fans;
+                var radial = new Vector3(Mathf.Cos(yaw),0,Mathf.Sin(yaw));
+                var tangent = new Vector3(-radial.z,0,radial.x);
+                var axis = (radial+Vector3.up*Range(.04f,.18f)).normalized;
+                var root = floorPoint+radial*Range(.32f,.4f)+Vector3.up*.025f;
+                float life = Range(.27f,.35f);
+                var fan = new Sheet {
+                    wide = true, impact = true, root = root, life = life,
+                    along = axis, across = tangent, normal = Vector3.Cross(tangent,axis),
+                    velocity = Launch(radial*Range(1.18f,1.48f),life),
+                    length = Range(.70f,.97f), width = Range(.24f,.46f),
+                    bend = Range(.05f,.22f), curl = Range(-.22f,.22f),
+                    roll = Range(-.2f,.2f), spin = Range(-.95f,-.36f), seed = Range(0,2*Mathf.PI)
+                };
+                sheets[sheetCount++] = fan;
+
+                // Shed beads from the moving scalloped edges. Negative ages
+                // defer their release without retaining a link to the player.
+                for (int k=0; k<18 && dropCount<MaxDrops; k++)
+                {
+                    // Fine mist breaks free on contact, ahead of the rim.
+                    bool mist = k>=13;
+                    float release = mist ? Range(0,.012f) : Range(.035f,.16f);
+                    float edge = k%2==0 ? 1 : -1;
+                    var origin = Lip(fan,release,Range(.44f,.98f),edge);
+                    if (mist) origin.y += Range(.055f,.14f);
+                    var end = floorPoint+radial*Range(1.93f,2.98f)+tangent*(edge*Range(.08f,.65f));
+                    float flight = mist ? Range(.125f,.19f) : Range(.22f,.425f);
+                    drops[dropCount++] = new Drop {
+                        origin = origin, velocity = Launch(end-origin,flight),
+                        age = -release, life = flight, stretch = Range(.45f,1.35f),
+                        radius = k<4 ? Range(.034f,.057f) : Range(.014f,.032f)
+                    };
+                }
+                // A second, taller front overturns in the gaps between low fans.
+                if (i%3==1)
+                {
+                    var reach = radial*Range(1.05f,1.71f)+Vector3.up*Range(.79f,1.72f);
+                    Crest(floorPoint+radial*.36f+tangent*.17f,reach,radial*Range(1.65f,2.26f),
+                          Range(.24f,.4f),Range(.37f,.47f),19,-Range(.024f,.068f));
+                }
+            }
+        }
+
+        // Small, sagging films peel away from the stream and meet it again
+        // farther down. Use the actual falling height, including the collapse.
+        public void Pour(Vector3 foot, float height, float amount, Vector3 lag)
+        {
+            streamBase = foot;
+            streamLag = lag;
+            streamHeight = height;
+            streamAmount = Ease(.65f,1,amount)*Ease(1.1f,3.2f,height);
+        }
+
+        void DrawStreams()
+        {
+            const int rows = 14;
+            for (int i=0; i<13; i++)
+            {
+                float seed = i*2.39996f;
+                float phase = Mathf.Repeat(.61f*i-clock*(1.24f+.12f*Mathf.Cos(seed)),1);
+                float strength = Ease(0,.13f,phase)*(1-Ease(.81f,1,phase))*streamAmount;
+                if (strength<.01f) continue;
+                Vector3 outward = new Vector3(Mathf.Cos(seed),0,Mathf.Sin(seed));
+                Vector3 side = Vector3.Cross(outward,Vector3.up);
+                float length = .16f+.06f*Mathf.Sin(seed*3);
+                int first = points.Count;
+                for (int k=0; k<=rows+1; k++)
+                {
+                    float u = k/(rows+1f);
+                    float h = .02f+(.96f-length)*phase+length*u;
+                    float bow = Mathf.Sin(u*Mathf.PI);
+                    float fold = 8*u+seed+phase*9;
+                    float r = LiquidSurface.StreamRadius(h);
+                    float offset = strength*bow*(.185f+.069f*Mathf.Sin(fold))-.085f*(1-bow);
+                    Vector3 p = streamBase + Vector3.up*(h*streamHeight) +
+                        LiquidSurface.StreamBend(h)*streamLag + outward*(r+offset) + side*(.06f*Mathf.Cos(fold));
+                    if (k==0 || k==rows+1) points.Add(p);
+                    else
+                    {
+                        float width = strength*bow*(.052f+.029f*Mathf.Cos(fold*1.8f));
+                        Ring(p,outward*width*.42f,side*width,smallRing);
+                    }
+                }
+                Connect(first,rows,smallRing.Length);
+                for (int j=first; j<points.Count; j++) uv.Add(Vector2.one);
+                var bead = streamBase + Vector3.up*(phase*streamHeight) +
+                    LiquidSurface.StreamBend(phase)*streamLag+outward*(LiquidSurface.StreamRadius(phase)+.21f);
+                Bead(bead,Vector3.down,.021f*strength,1.7f,false);
+            }
+        }
 
         public void Emit(WaterWaves flow, Vector3[] body, Matrix4x4 world, float dt)
         {
@@ -228,7 +508,7 @@ namespace WhatWaterBecomes
 
         void LateUpdate()
         {
-            if (previousPhase>=1 && dropCount==0 && sheetCount==0)
+            if (previousPhase>=1 && dropCount==0 && sheetCount==0 && streamAmount<=0)
             {
                 if (display.enabled) display.enabled = false;
                 if (mesh.vertexCount!=0) mesh.Clear();
@@ -239,11 +519,16 @@ namespace WhatWaterBecomes
             points.Clear();
             uv.Clear();
             faces.Clear();
+            if (streamAmount>0)
+            {
+                DrawStreams();
+                streamAmount = 0;
+            }
             for (int i=0; i<Jets; i++)
                 if (jets[i].attached) DrawSheet(jets[i].lip);
             for (int i=0; i<sheetCount; i++) DrawSheet(sheets[i]);
-            // Even 136 full sheets (198 vertices each) and 2,400 small
-            // drops fit in one mesh. Use extra rings on larger beads.
+            // Even 136 full sheets, 13 streams and 2,400 small drops fit
+            // in one mesh. Use extra rings on larger beads.
             int detail = (MaxVertices-points.Count-dropCount*SmallVerts)/(LargeVerts-SmallVerts);
             for (int i=0; i<dropCount; i++)
             {
@@ -364,6 +649,7 @@ namespace WhatWaterBecomes
             center = s.root + Offset(s.velocity,s.age) + scale*(
                 axis*(u+.52f*t*(u-.45f)) + span*(s.curl*arc+chop*u*ripple)
                 + up*(s.bend*(arc-.29f*Mathf.Sin(4.5f*u))+chop*u*Mathf.Sin(21*u+fold)));
+            if (s.impact) center.y = Mathf.Lerp(s.root.y,center.y,Ease(0,.68f,u));
             float growth = Mathf.Min(1,s.length*2.2f);
             float width = growth*shrink*s.width;
             float flare = s.wide ? .16f+.88f*Mathf.Sin(2.84f*u) :
@@ -421,6 +707,11 @@ namespace WhatWaterBecomes
         void DrawSheet(Sheet s)
         {
             if (s.age>.984f*s.life) return;
+            if (s.impact || s.airborne)
+            {
+                s.length *= Ease(0,FanRise,s.age);
+                if (s.length<.008f) return;
+            }
             int first = points.Count;
             int rows = s.wide ? 19 : 11;
             Section(s,0,out var root,out _,out _);

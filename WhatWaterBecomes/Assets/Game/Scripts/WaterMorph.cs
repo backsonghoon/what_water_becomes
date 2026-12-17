@@ -10,6 +10,7 @@ namespace WhatWaterBecomes
         [SerializeField] Camera view;
         [UnityEngine.Serialization.FormerlySerializedAs("lake")]
         [SerializeField] MeshRenderer controls;
+        [SerializeField] WaterPlayer player;
         [SerializeField] GameObject character;
         [SerializeField] SkinnedMeshRenderer characterBody;
         [UnityEngine.Serialization.FormerlySerializedAs("response")]
@@ -20,7 +21,7 @@ namespace WhatWaterBecomes
             new Keyframe(0,0,0,0), new Keyframe(.55f,.5f,1.53f,1.53f), new Keyframe(1,1,0,0));
         [SerializeField, Range(0,2)] float motion = 1;
 
-        public int Form { get; private set; } = Ball;
+        public int Form { get; private set; } = Character;
         public float Blend => 1 - weights[Ball];
 
         readonly float[] previous = new float[Count];
@@ -29,11 +30,14 @@ namespace WhatWaterBecomes
         LakeAudio sound;
         MeshRenderer water;
         WaterSplash spray;
+        WaterContact contact;
         LineRenderer filament;
         MaterialPropertyBlock properties;
-        Vector3 anchor;
+        Vector3 anchor, cameraTarget, poolPoint;
         Vector2 orbit, goalOrbit, lastPointer;
-        float simulationTime, zoom, goalZoom, framing;
+        float simulationTime, zoom, goalZoom;
+        float lastFlight = -1, takeoff, poolAge = -1;
+        const float Pitch = 36, Yaw = 45;
         const int NoHit = -1;
         int hover = NoHit;
         bool dragging, hidden;
@@ -45,16 +49,28 @@ namespace WhatWaterBecomes
             GetComponent<MeshFilter>().sharedMesh = surface.Mesh;
             water = GetComponent<MeshRenderer>();
             properties = new MaterialPropertyBlock();
-            if (!Application.IsPlaying(gameObject)) return;
+            if (!Application.IsPlaying(gameObject))
+            {
+                if (character && character.activeSelf && characterBody)
+                {
+                    properties.SetFloat("_Phase",1);
+                    ShowCharacter(1);
+                }
+                return;
+            }
 
-            anchor = transform.position;
-            simulationTime = framing = 0;
+            anchor = transform.localPosition;
+            cameraTarget = transform.position - Vector3.up*.32f;
+            simulationTime = 0;
+            lastFlight = poolAge = -1;
             orbit = goalOrbit = Vector2.zero;
             zoom = goalZoom = 1;
-            Form = Ball;
-            for (int i=0; i<Count; i++) weights[i] = i==Ball ? 1 : 0;
+            Form = character && characterBody ? Character : Ball;
+            for (int i=0; i<Count; i++) weights[i] = i==Form ? 1 : 0;
+            water.enabled = Form!=Character;
             sound = new LakeAudio(gameObject);
             spray = WaterSplash.Create(water);
+            if (player) contact = new WaterContact(water,characterBody);
             // A thin meniscus stretched between the two moving poles of the bow.
             var child = new GameObject("Water filament");
             child.transform.SetParent(transform,false);
@@ -69,13 +85,21 @@ namespace WhatWaterBecomes
 
         void OnDisable()
         {
-            if (Application.IsPlaying(gameObject))
+            if (Application.IsPlaying(gameObject) && sound!=null)
             {
+                transform.localPosition = anchor;
+                transform.localRotation = Quaternion.identity;
                 if (character) character.SetActive(false);
-                if (water) water.enabled = true;
+                if (water)
+                {
+                    water.SetPropertyBlock(null);
+                    water.enabled = true;
+                }
             }
             sound?.Dispose();
             sound = null;
+            contact?.Dispose();
+            contact = null;
             if (filament) Destroy(filament.gameObject);
             // The scene-root particle system outlives its emitter.
             if (spray) spray.StopEmitting();
@@ -102,7 +126,7 @@ namespace WhatWaterBecomes
         public void Orbit(float horizontalDegrees, float verticalDegrees)
         {
             goalOrbit.x = Mathf.DeltaAngle(0,goalOrbit.x + horizontalDegrees);
-            goalOrbit.y = Mathf.Clamp(goalOrbit.y + verticalDegrees,-86,86);
+            goalOrbit.y = Mathf.Clamp(goalOrbit.y + verticalDegrees,25-Pitch,65-Pitch);
         }
 
         public void ResetView()
@@ -116,7 +140,9 @@ namespace WhatWaterBecomes
         {
             if (!Application.IsPlaying(gameObject) || surface == null) return;
             ReadControls();
-            Advance(Mathf.Min(Time.deltaTime,.08f));
+            float dt = Mathf.Min(Time.deltaTime,.08f);
+            if (player && player.isActiveAndEnabled && dt>0) player.Step(view,Form==Character,dt);
+            Advance(dt);
         }
 
         // Keep the pointer bounds in sync with the vector shapes in KeyHints.hlsl.
@@ -149,7 +175,7 @@ namespace WhatWaterBecomes
                     if (keys[Key.Digit1+i].wasPressedThisFrame || keys[Key.Numpad1+i].wasPressedThisFrame)
                         SelectForm(i+1);
                 if (keys.digit0Key.wasPressedThisFrame || keys.numpad0Key.wasPressedThisFrame)
-                    SelectForm(Character);
+                    SelectForm(Ball);
                 if (keys.mKey.wasPressedThisFrame) sound.Muted = !sound.Muted;
                 if (keys.hKey.wasPressedThisFrame) hidden = !hidden;
                 if (keys.rKey.wasPressedThisFrame) ResetView();
@@ -197,34 +223,93 @@ namespace WhatWaterBecomes
         {
             simulationTime += dt;
             float t = simulationTime;
+            float flight = Form==Character && player && player.isActiveAndEnabled ? player.JumpProgress : -1;
+            float landed = flight>=0 ? player.LandingAge : -1;
+            bool jumping = flight>=0 && landed<LiquidSurface.RecoveryTime;
+            // A second jump may start while the water is still gathering.
+            bool launched = jumping && flight<1 && (lastFlight<0 || flight<lastFlight);
+            if (launched) takeoff = weights[Character];
+            if (!jumping) poolAge = -1;
+            if (jumping && lastFlight<.53f && flight>=.53f && flight<1)
+                spray.Shed(player.GroundPoint,transform.position.y-player.GroundPoint.y,player.Velocity);
+            lastFlight = jumping ? flight : -1;
             var flow = surface.Flow;
-            flow.Advance(dt,duration,progress);
+            flow.Advance(jumping ? duration : dt,duration,progress);
             float reach = flow.Reach;
             for (int i=0; i<Count; i++)
                 weights[i] = Mathf.Lerp(previous[i],i==Form ? 1 : 0,reach);
 
             float free = motion*weights[Ball];
             float lift = free*(.84f*Mathf.Sin(t*1.48f)+.16f*Mathf.Sin(t*2.47f));
-            float tilt = 0, fullHeight = 0;
-            for (int i=0; i<Count; i++)
+            float tilt = 0, elevation = 0;
+            for (int i=Sword; i<Count; i++)
             {
-                if (i!=Ball) tilt += weights[i]*Tilt[i];
-                fullHeight += weights[i]*Frame[i];
+                tilt += weights[i]*Tilt[i];
+                elevation += weights[i]*(Height[i]*.5f + .18f - anchor.y);
             }
             tilt *= Mathf.Lerp(.39f,1,Mathf.InverseLerp(.55f,1.28f,view.aspect));
             float lean = .36f*free*Mathf.Sin(t*.85f);
-            transform.rotation = Quaternion.Euler(0,0,-tilt+lean) *
-                                 Quaternion.Euler(0,free*3.5f*Mathf.Sin(t*.91f)+Blend*8,0);
-            transform.position = anchor + Vector3.up*(.0065f*lift*fullHeight);
+            transform.localRotation = Quaternion.Euler(0,0,tilt+lean) *
+                                      Quaternion.Euler(0,free*3.5f*Mathf.Sin(t*.91f)+(Blend-weights[Character])*8,0);
+            float stride = player ? player.WalkLift*weights[Character] : 0;
+            transform.localPosition = anchor + Vector3.up*(elevation+.031f*lift+stride);
 
             // The rig has different topology. Draw it out of the wave's core
             // while retaining the unscaled surface for an interrupted morph.
+            float pour = 0, footHeight = 0;
+            float cascadeAge = landed;
+            Vector3 foot = default;
+            if (jumping)
+            {
+                // Keep the input slot on the player. Only the visible weights
+                // change, so a manual selection can still interrupt the jump.
+                float form = landed<0 ? takeoff*(1-Mathf.SmoothStep(0,1,flight/.26f)) :
+                    Mathf.SmoothStep(0,1,Mathf.InverseLerp(.13f,LiquidSurface.RecoveryTime,landed));
+                weights[Character] = form;
+                weights[Ball] = 1-form;
+                pour = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.53f,.87f,flight));
+                Vector3 point = player.GroundPoint;
+                point.y += 2.1f*(1-flight);
+                if (landed>=0)
+                {
+                    if (landed==0 && dt>0)
+                    {
+                        spray.Impact(point);
+                        sound.Shift(false);
+                    }
+                    // Leave the burst at contact while the pool follows the
+                    // feet as they emerge, including during a running jump.
+                    footHeight = transform.position.y-point.y;
+                    var feet = transform.position - Vector3.up*footHeight;
+                    point = Vector3.Lerp(point,feet,Mathf.SmoothStep(0,1,(landed-.08f)/.27f));
+                    poolPoint = point;
+                    poolAge = landed;
+                }
+                else if (poolAge>=0 && flight<.21f)
+                {
+                    // A new jump can interrupt a half-drained pool. Draw its
+                    // last profile up into the droplet from the old footprint.
+                    point = poolPoint;
+                    cascadeAge = poolAge;
+                    pour = 1-Mathf.SmoothStep(0,1,flight/.21f);
+                    footHeight = (transform.position.y-point.y)*pour;
+                }
+                foot = transform.InverseTransformPoint(point);
+            }
             float gather = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.27f,.98f,weights[Character]));
-            float collapse = gather*gather;
-            if (water.enabled || flow.Active)
+            if (player && contact!=null)
+                contact.Update(player,spray,properties,t,dt,Form==Character,gather,jumping,launched);
+            float collapse = gather*gather*(1-pour);
+            if (jumping || water.enabled || flow.Active)
             {
                 surface.Agitation = motion;
-                surface.Update(Form==Character ? Ball : Form,t);
+                // Let the tail trail behind a running jump. The core and its
+                // peeling side streams share this curve in their own spaces.
+                Vector3 lag = pour>0 ? -.91f*contact.Current*(1-Mathf.SmoothStep(0,1,cascadeAge/.26f)) : default;
+                surface.Update(Form==Character ? Ball : Form,t,pour,foot,cascadeAge,jumping ? flight : -1,
+                               transform.InverseTransformVector(lag));
+                if (pour>0 && spray)
+                    spray.Pour(transform.TransformPoint(foot),surface.Mesh.bounds.size.y,pour,lag);
                 if (spray && dt>0)
                 {
                     var world = transform.localToWorldMatrix;
@@ -232,8 +317,8 @@ namespace WhatWaterBecomes
                     spray.Emit(flow,surface.Vertices,world,dt);
                 }
             }
-            water.enabled = Form!=Character || flow.Active;
-            FrameView(dt,fullHeight,gather);
+            water.enabled = jumping || Form!=Character || flow.Active;
+            FrameView(dt,elevation);
 
             properties.SetFloat("_Clock",t);
             properties.SetFloat("_Spray",0);
@@ -243,8 +328,10 @@ namespace WhatWaterBecomes
             properties.SetFloat("_Surge",flow.Surge);
             properties.SetFloat("_Travel",flow.Travel);
             properties.SetFloat("_Contraction",collapse);
+            properties.SetFloat("_Cascade",pour);
+            properties.SetFloat("_PlayerJump",jumping ? 1 : 0);
             water.SetPropertyBlock(properties);
-            ShowCharacter(gather);
+            ShowCharacter(gather,footHeight);
             properties.SetVector("_Control",new Vector4(Form,hover,sound.Muted ? 1 : 0,hidden ? 0 : 1));
             controls.SetPropertyBlock(properties);
             float thread = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.84f,1,weights[Bow]));
@@ -259,14 +346,18 @@ namespace WhatWaterBecomes
             }
         }
 
-        void ShowCharacter(float gather)
+        void ShowCharacter(float gather, float footHeight=0)
         {
-            if (!character) return;
-            bool visible = gather>0;
-            if (character.activeSelf!=visible) character.SetActive(visible);
-            if (!visible) return;
+            if (!character || !characterBody) return;
+            // Let the animator enter its walking pose behind the falling water.
+            bool active = gather>0 || lastFlight>=0;
+            if (character.activeSelf!=active) character.SetActive(active);
+            characterBody.forceRenderingOff = active && gather<=0;
+            if (gather<=0) return;
 
             properties.SetFloat("_Contraction",1-gather);
+            properties.SetFloat("_Cascade",0);
+            properties.SetFloat("_FootHeight",footHeight);
             properties.SetFloat("_Spine",0);
             Vector3 center = transform.position;
             // RollIceBody submeshes are the body, face inset and eyes.
@@ -278,33 +369,19 @@ namespace WhatWaterBecomes
             properties.SetVector("_Character",Vector4.zero);
         }
 
-        void FrameView(float dt, float height, float gather)
+        void FrameView(float dt, float elevation)
         {
             float gain = 1-Mathf.Exp(-dt*15);
             orbit.x = Mathf.DeltaAngle(0,orbit.x+Mathf.DeltaAngle(orbit.x,goalOrbit.x)*gain);
             orbit.y = Mathf.Lerp(orbit.y,goalOrbit.y,gain);
             zoom = Mathf.Lerp(zoom,goalZoom,1-Mathf.Exp(-dt*10));
-            Quaternion rotation = Quaternion.Euler(orbit.y,orbit.x,0);
-            float tan = Mathf.Tan(view.fieldOfView*.5f*Mathf.Deg2Rad);
-            float fit = water.enabled ? surface.FitDistance(Quaternion.Inverse(rotation)*transform.rotation,tan,view.aspect) : 0;
-            // Allow for the outstretched hands throughout the idle loop, even
-            // on narrow screens. A fixed envelope keeps breathing off the camera.
-            float horizontal = 1/(tan*view.aspect*.86f);
-            fit = Mathf.Max(fit,1.68f*gather*Mathf.Sqrt(1+horizontal*horizontal));
-            // Which point is outermost changes quickly along a breaking rim.
-            // Follow the fitted distance smoothly without lagging wheel input.
-            // Frame the breaking wave, then stay with the body. Detached
-            // fragments are free to fly past the edges of the view.
-            float p = surface.Flow.Phase;
-            float burst = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.095f,.49f,p)) *
-                          (1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.67f,1,p)));
-            float span = Mathf.Max(height,Mathf.Lerp(height,11.3f,burst));
-            float target = Mathf.Max(span*.5f/tan,fit);
-            framing = framing>0 ? Mathf.Lerp(framing,target,1-Mathf.Exp(-dt*22)) : target;
-            framing = Mathf.Max(framing,.925f*fit);
-            float distance = framing*zoom;
-            Vector3 offset = new Vector3(0,-.083f*tan*distance,-distance);
-            view.transform.SetPositionAndRotation(anchor + rotation*offset,rotation);
+            Quaternion rotation = Quaternion.Euler(Pitch+orbit.y,Yaw+orbit.x,0);
+            // Track the feet on the ground. A jump should rise in the frame.
+            Vector3 target = transform.position;
+            target.y = anchor.y + elevation - .32f;
+            cameraTarget = Vector3.Lerp(cameraTarget,target,gain);
+            view.orthographicSize = Mathf.Max(5.8f,3.4f/view.aspect)*zoom;
+            view.transform.SetPositionAndRotation(cameraTarget - rotation*Vector3.forward*40,rotation);
         }
     }
 }

@@ -95,7 +95,7 @@ float characterGlyph(float2 p)
 
 float formGlyph(float2 p, int key)
 {
-    if (key == 1)
+    if (key == 0)
     {
         float d = abs(length(p)-11.35);
         d = min(d,arcStroke(p,7.85,float2(-.707107,.707107),6.65));
@@ -230,7 +230,7 @@ float4 DrawHints(float2 uv)
         if (p.y > -7)
         {
             float2 mark = p-float2(0,10);
-            float icon = key == 0 ? characterGlyph(mark) : formGlyph(mark,key);
+            float icon = key == 1 ? characterGlyph(mark) : formGlyph(mark,key);
             c = lerp(c,float4(ink,1),fillShape(icon-weight,aa));
         }
         else
