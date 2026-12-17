@@ -75,7 +75,7 @@ namespace WhatWaterBecomes
             {
                 float x = keys.dKey.ReadValue()-keys.aKey.ReadValue();
                 float z = keys.wKey.ReadValue()-keys.sKey.ReadValue();
-                Vector3 right = view.transform.right;
+                Vector3 right = Vector3.ProjectOnPlane(view.transform.right,Vector3.up);
                 direction = (x*right + z*Vector3.Cross(right,Vector3.up)).normalized;
                 if (keys.spaceKey.wasPressedThisFrame && motor.isGrounded && jumpHeight>0)
                 {

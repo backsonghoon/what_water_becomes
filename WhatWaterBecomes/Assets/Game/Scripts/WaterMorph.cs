@@ -33,14 +33,16 @@ namespace WhatWaterBecomes
         WaterContact contact;
         LineRenderer filament;
         MaterialPropertyBlock properties;
-        Vector3 anchor, cameraTarget, poolPoint;
-        Vector2 orbit, goalOrbit, lastPointer;
+        Vector3 anchor, poolPoint;
+        Vector3 cameraTarget, initialOffset, pitchAxis;
+        Quaternion initialRotation;
+        Vector2 orbit, goalOrbit, pitchLimits, lastPointer;
+        float targetHeight, initialSize;
         float simulationTime, zoom, goalZoom;
         float lastFlight = -1, takeoff, poolAge = -1;
-        const float Pitch = 36, Yaw = 45;
         const int NoHit = -1;
         int hover = NoHit;
-        bool dragging, hidden;
+        bool viewInitialized, dragging, hidden;
 
         void OnEnable()
         {
@@ -60,11 +62,9 @@ namespace WhatWaterBecomes
             }
 
             anchor = transform.localPosition;
-            cameraTarget = transform.position - Vector3.up*.32f;
+            InitializeView();
             simulationTime = 0;
             lastFlight = poolAge = -1;
-            orbit = goalOrbit = Vector2.zero;
-            zoom = goalZoom = 1;
             Form = character && characterBody ? Character : Ball;
             for (int i=0; i<Count; i++) weights[i] = i==Form ? 1 : 0;
             water.enabled = Form!=Character;
@@ -123,10 +123,32 @@ namespace WhatWaterBecomes
             sound?.Shift(number != Ball);
         }
 
+        void InitializeView()
+        {
+            cameraTarget = transform.position - Vector3.up*.32f;
+            // Re-enabling the player must not turn a zoomed or rotated view into the default.
+            if (!viewInitialized)
+            {
+                targetHeight = cameraTarget.y;
+                initialOffset = view.transform.position - cameraTarget;
+                initialRotation = view.transform.rotation;
+                initialSize = view.orthographicSize;
+                Vector3 angles = initialRotation.eulerAngles;
+                pitchAxis = Quaternion.AngleAxis(angles.y,Vector3.up)*Vector3.right;
+                float pitch = Mathf.DeltaAngle(0,angles.x);
+                pitchLimits = new Vector2(Mathf.Min(0,25-pitch),Mathf.Max(0,65-pitch));
+                viewInitialized = true;
+            }
+            else cameraTarget.y = targetHeight;
+            ResetView();
+            orbit = goalOrbit;
+            zoom = goalZoom;
+        }
+
         public void Orbit(float horizontalDegrees, float verticalDegrees)
         {
             goalOrbit.x = Mathf.DeltaAngle(0,goalOrbit.x + horizontalDegrees);
-            goalOrbit.y = Mathf.Clamp(goalOrbit.y + verticalDegrees,25-Pitch,65-Pitch);
+            goalOrbit.y = Mathf.Clamp(goalOrbit.y + verticalDegrees,pitchLimits.x,pitchLimits.y);
         }
 
         public void ResetView()
@@ -375,13 +397,16 @@ namespace WhatWaterBecomes
             orbit.x = Mathf.DeltaAngle(0,orbit.x+Mathf.DeltaAngle(orbit.x,goalOrbit.x)*gain);
             orbit.y = Mathf.Lerp(orbit.y,goalOrbit.y,gain);
             zoom = Mathf.Lerp(zoom,goalZoom,1-Mathf.Exp(-dt*10));
-            Quaternion rotation = Quaternion.Euler(Pitch+orbit.y,Yaw+orbit.x,0);
+            Quaternion turn = Quaternion.AngleAxis(orbit.x,Vector3.up)*Quaternion.AngleAxis(orbit.y,pitchAxis);
             // Track the feet on the ground. A jump should rise in the frame.
             Vector3 target = transform.position;
-            target.y = anchor.y + elevation - .32f;
+            target.y = targetHeight + elevation;
             cameraTarget = Vector3.Lerp(cameraTarget,target,gain);
-            view.orthographicSize = Mathf.Max(5.8f,3.4f/view.aspect)*zoom;
-            view.transform.SetPositionAndRotation(cameraTarget - rotation*Vector3.forward*40,rotation);
+            // Rotate the offset with the camera to preserve off-centre framing.
+            Vector3 offset = turn*initialOffset;
+            if (view.orthographic) view.orthographicSize = initialSize*zoom;
+            else offset *= zoom;
+            view.transform.SetPositionAndRotation(cameraTarget + offset,turn*initialRotation);
         }
     }
 }
