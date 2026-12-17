@@ -17,7 +17,7 @@ namespace WhatWaterBecomes
         readonly Vector3[] rest = new Vector3[Top+1];
         int restForm;
         readonly int[] triangles = new int[(Rings-1)*Sides*6];
-        readonly Vector2[,] profiles = new Vector2[Count+1,Rings];
+        readonly Vector2[,] profiles = new Vector2[Count,Rings];
         readonly float[] coordinate = new float[Rings];
         readonly float[] flutes = new float[Top+1];
         readonly Vector2[] sphere = new Vector2[Rings];
@@ -53,7 +53,7 @@ namespace WhatWaterBecomes
                 float s = .72f*t + .14f*(1+y);
                 coordinate[i] = s;
                 profiles[Ball,i] = Vector2.one*sphere[i].x;
-                for (int id=Sword; id<=Count; id++) profiles[id,i] = Sample(id,s);
+                for (int id=Sword; id<Count; id++) profiles[id,i] = Sample(id,s);
                 int row = 1 + (i-1)*Sides;
                 for (int j = 0; j < Sides; j++)
                 {

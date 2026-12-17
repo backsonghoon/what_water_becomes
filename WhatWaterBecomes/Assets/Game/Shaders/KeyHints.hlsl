@@ -30,6 +30,7 @@ float fillShape(float d, float aa) { return 1 - smoothstep(-aa, aa, d); }
 // Rounded, proportional number outlines. The 6 and 9 share a rotated glyph.
 float digitGlyph(float2 p, int key)
 {
+    if (key == 0) return abs(roundedBox(p,float2(4,6.45),4));
     if (key == 1)
         return min(stroke(p,float2(-2.8,4),float2(1,6.45)),
                    stroke(p,float2(1,6.45),float2(1,-6.45)));
@@ -69,6 +70,27 @@ float digitGlyph(float2 p, int key)
                    stroke(p,float2(4,6.35),float2(-1.7,-6.4)));
     return min(abs(length(p-float2(0,3.46))-3.04),
                abs(length(p+float2(0,3.07))-3.47));
+}
+
+// Blend adjoining contours before outlining the droplet and its limbs.
+float joinContours(float a, float b, float radius)
+{
+    float h = max(radius-abs(a-b),0.);
+    return min(a,b)-.25*h*h/radius;
+}
+
+float characterGlyph(float2 p)
+{
+    float cap = max(length(p-float2(3.8,.65))-13.1,max(-p.y,p.x-3.8));
+    cap = joinContours(cap,length(p-float2(3.8,11.87))-1.94,1.65);
+    float body = roundedBox(p+float2(0,3.05),float2(9.4,7.95),4.8);
+    body = joinContours(body,cap,4.6);
+    p.x = abs(p.x);
+    float arm = stroke(p,float2(6.7,1.1),float2(11.65,-3.36))-2.3;
+    float foot = stroke(p,float2(5.5,-10.67),float2(6.6,-10.4))-2.63;
+    body = joinContours(joinContours(body,arm,1.5),foot,.8);
+    float eye = length((p-float2(2.56,.55))*float2(1,.51))-.08;
+    return min(abs(body),eye);
 }
 
 float formGlyph(float2 p, int key)
@@ -178,16 +200,17 @@ float resetGlyph(float2 p)
 float4 DrawHints(float2 uv)
 {
     float4 c = 0;
-    float scale = max(.01,min(_ScreenParams.x/640.,max(.68,_ScreenParams.y/900.)));
+    float scale = max(.01,min(_ScreenParams.x/700.,max(.68,_ScreenParams.y/900.)));
     float2 size = _ScreenParams.xy / scale;
     float2 at = uv * size;
     float aa = .67 / scale;
     float2 p = at - float2(size.x*.5,60);
     // Only the nearest slot is evaluated. Icon and digit work stays in the strip.
-    [branch] if (abs(p.y)<42 && abs(p.x)<292.5)
+    [branch] if (abs(p.y)<42 && abs(p.x)<325)
     {
-        int key = (int)floor(p.x/65.+5.5);
-        p.x -= 65.*(key-5);
+        int slot = (int)floor(p.x/65.+5.);
+        int key = slot == 9 ? 0 : slot+1;
+        p.x -= 65.*(slot-4.5);
         float chosen = _Control.x == key ? 1. : 0.;
         float hover = _Control.y == key ? 1. : 0.;
         float panel = roundedBox(p,float2(29,35),13);
@@ -206,7 +229,8 @@ float4 DrawHints(float2 uv)
         float weight = .94+.11*chosen+.12*saturate(aa-.68);
         if (p.y > -7)
         {
-            float icon = formGlyph(p-float2(0,10),key);
+            float2 mark = p-float2(0,10);
+            float icon = key == 0 ? characterGlyph(mark) : formGlyph(mark,key);
             c = lerp(c,float4(ink,1),fillShape(icon-weight,aa));
         }
         else

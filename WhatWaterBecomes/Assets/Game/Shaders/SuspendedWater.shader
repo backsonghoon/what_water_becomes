@@ -21,6 +21,8 @@ Shader "What Water Becomes/Suspended Water"
                 float _Spine;
                 float _Filament;
                 float _Spray;
+                float _Contraction;
+                float4 _Character; // world centre, then 0 = ordinary water, 1..3 = body, face, eyes
             CBUFFER_END
 
             struct WaterPoint
@@ -36,12 +38,31 @@ Shader "What Water Becomes/Suspended Water"
             WaterPoint WaterVertex(float3 position : POSITION, float3 normal : NORMAL, float2 uv : TEXCOORD0, float2 surf : TEXCOORD1)
             {
                 WaterPoint o;
-                o.pos = TransformObjectToWorld(position);
-                o.clip = TransformWorldToHClip(o.pos);
                 o.normal = TransformObjectToWorldNormal(normal);
-                o.local = position;
-                o.label = uv;
-                o.surf = surf;
+                if (_Character.w > .5)
+                {
+                    // All skinned pieces sample one field, including the thin
+                    // face and eyes. Their UV channels belong to the source atlas.
+                    float3 p = TransformObjectToWorld(position) - _Character.xyz;
+                    o.local = p;
+                    o.label = float2(0,.5+p.y/2.6);
+                    o.surf = 0;
+                    float3 flow = sin(5.7*p.yzx + 2.9*_Clock + sin(3.6*p.zxy - 2.1*_Clock))
+                                + .41*sin(12.5*p.zxy - 4.1*_Clock);
+                    p += flow * (.013 + .062*_Surge);
+                    // Hands spread along the breaking sheet before the tip rises.
+                    p.xz *= 1 + .48*_Contraction;
+                    p.y *= 1 - .56*_Contraction;
+                    o.pos = _Character.xyz + p*(1-_Contraction);
+                }
+                else
+                {
+                    o.local = position*(1-_Contraction);
+                    o.pos = TransformObjectToWorld(o.local);
+                    o.label = uv;
+                    o.surf = surf;
+                }
+                o.clip = TransformWorldToHClip(o.pos);
                 return o;
             }
 
@@ -88,7 +109,8 @@ Shader "What Water Becomes/Suspended Water"
                 float back = saturate(dot(exitN,L));
                 // Capillary waves break the reflection of the same sun into
                 // facets. The wider sky reflection uses the smoother normal.
-                float3 facet = normalize(n + .113*TransformObjectToWorldDir(ripple.zxy,false));
+                float3 detail = _Character.w > .5 ? ripple.zxy : TransformObjectToWorldDir(ripple.zxy,false);
+                float3 facet = normalize(n + .113*detail);
                 float flash = saturate(dot(reflect(-v,facet),L));
                 float focus = saturate(dot(transmitted,L));
 
@@ -174,6 +196,7 @@ Shader "What Water Becomes/Suspended Water"
                 // Keep a travelling ripple on the comparatively still faces.
                 float skin = _Phase*(1.-_Surge);
                 float3 bump = TransformObjectToWorldDir(w,false)*(1.+.36*skin);
+                if (_Character.w > .5) bump = w * (_Character.w > 1.5 ? .53 : 1.12);
                 // The colliding ridges carry entrained air for a moment.
                 // Anchor the broken highlights to the mesh's moving current.
                 float churn = smoothstep(.50,1.16,surf.y);
@@ -187,6 +210,7 @@ Shader "What Water Becomes/Suspended Water"
                 float3 radial = normalize(TransformObjectToWorldDir(p));
                 float3 axis = TransformObjectToWorldDir(float3(0,1,0));
                 float3 side = normalize(lerp(radial, n-axis*dot(n,axis)*lerp(.86,.25,_Surge), _Phase));
+                if (_Character.w > .5) side = normalize(lerp(smoothN,n,.68));
                 float lengthInWater = max(.01,-2*dot(side,enter));
                 float3 exitNormal = normalize(side + enter*lengthInWater + bump.zxy*(.051+.031*_Surge));
                 float3 outgoing = refract(enter,-exitNormal,1.333);
@@ -200,6 +224,8 @@ Shader "What Water Becomes/Suspended Water"
 
                 float depth = lengthInWater * lerp(1.,.51,_Phase) * (1.+.25*_Surge);
                 float3 absorb = exp(-float3(.315,.156,.093)*depth);
+                if (_Character.w > .5)
+                    absorb *= exp(-float3(.94,.26,.056)*depth);
                 float3 c = through*absorb*lerp(1.,.85,_Surge) + float3(.001,.009,.016)*depth;
                 // Close to the edges, two nearby water-air interfaces
                 // produce narrow white arcs against a darker interior.
@@ -239,12 +265,23 @@ Shader "What Water Becomes/Suspended Water"
                 float spine = bell(i.label.x * 39) * smoothstep(.29,.4,i.label.y)*_Spine;
                 c += iceBlue*spine*(.57+.26*current);
                 float2 waterUV = float2(p.x,i.label.y*lerp(3.22,7.45,_Phase)) + .033*w.xy;
+                if (_Character.w > .5) waterUV = p.xy + .009*w.xy;
                 // Keep bubble spacing in material coordinates. Only the fine
                 // normal field changes direction at the middle of the mesh.
                 float air = saturate(.24*_Surge+.55*surf.y+.33*surf.x);
                 float mask = smoothstep(.12,.53,nv);
                 c = bubbles(c, waterUV*9.2 - float2(0,_Clock*1.13),mask*(.19+.61*air));
                 c = bubbles(c, waterUV*18.7 - float2(0,_Clock*2.53),mask*(.14+.59*air));
+                // Different optical depths keep the expression legible while
+                // still carrying the sky, moving caustics and bubbles.
+                if (_Character.w > 2.5)
+                {
+                    c = c*float3(.018,.045,.088) + float3(.001,.009,.026);
+                    c += float3(.15,.57,.91)*(.48*pow(edge,4) + .22*caustic);
+                    c += 1.06*pow(saturate(dot(refl,normalize(float3(-.43,.59,-.68)))),380);
+                }
+                else if (_Character.w > 1.5)
+                    c = c*float3(.72,.92,.99) + float3(.22,.53,.62)*(.94-.57*edge);
                 if (_Filament > .5) c = float3(.32,.85,1.22);
                 return half4(c,1);
             }

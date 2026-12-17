@@ -1,5 +1,13 @@
 # 개발 상태
 
+## 2026-12-17 0번 물 캐릭터
+
+- [SampleScene](../Assets/Game/Scenes/SampleScene.unity)에서 키보드 상단 0, 숫자패드 0, 하단 맨 오른쪽 캐릭터 아이콘으로 RollIce를 선택한다. 시작 형태는 1번 구체이고 기존 1~9번 조작은 그대로다. [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)와 [KeyHints](../Assets/Game/Shaders/KeyHints.hlsl)에서 버튼 위치와 포인터 판정을 맞췄다.
+- 제공된 [RollIcePlayer.fbx](../Assets/Game/Models/RollIcePlayer.fbx)를 원본 그대로 저장하고 임포트 설정에서 대기 동작만 사용했다. [RollIceIdle](../Assets/Game/Animations/RollIceIdle.controller)이 제자리에서 반복 재생된다. 스쿱은 숨겼다. [물 셰이더](../Assets/Game/Shaders/SuspendedWater.shader)는 몸과 얼굴, 눈에 같은 물결을 적용하고 빛의 흡수와 반사량을 달리한다.
+- [WaterForms](../Assets/Game/Scripts/WaterForms.cs)에서 0번은 별도의 스킨 메시다. [LiquidSurface](../Assets/Game/Scripts/LiquidSurface.cs)의 구체를 기준으로 파도와 물보라를 계산하고, 0.7초 동안 파도 중심에서 캐릭터가 펼쳐지도록 렌더링한다. 중간에 다른 번호를 선택할 수 있도록 파도의 원본 좌표를 보존한다. 캐릭터가 완성되면 구체의 렌더링과 정점 갱신을 멈춘다.
+- Unity 6000.7.0f1 Play 모드에서 임시 씬에 가상 키보드와 마우스 입력을 보냈다. 0번 두 키, 1~9번 복귀, 하단 10개 버튼, H로 숨긴 상태의 클릭 무시, 8→0→9→0 연속 전환, 대기 동작 반복을 확인했다. 가로 16:9와 세로 9:16에서 각각 8방향으로 전신 정점을 검사했다. 첫 검사에서 모델 배율을 두 번 적용해 화면 밖으로 계산한 부분은 배율 중복을 제거해 재검사했다. 모든 표본이 기본 배율의 화면 안에 있었다.
+- `script recompile_status`가 컴파일 성공을 보고했다. 아이콘 셰이더의 초기 경고 2건을 수정했고 최종 물·아이콘 셰이더 메시지와 새 콘솔 오류·경고는 0건이다. 기존 콘솔 버퍼에는 Unity AI Inference 셰이더 경고가 있었다. 임시 씬과 검사 파일을 정리하고 자동 틱을 끈 뒤 원래 씬의 편집 모드로 복귀했다. 독립 실행 빌드는 하지 않았다. `git diff --check`는 Unity가 씬에 저장한 애니메이터 참조의 빈 `value` 필드에서 줄 끝 공백 한 곳을 보고한다.
+
 ## 2026-12-16 Game Development Kit 이름 변경
 
 - 독립 저장소 이름은 `game-development-kit`, Git 서브모듈과 C# 어셈블리·네임스페이스는 `GameDevelopmentKit`, Unity 표시명은 **Game Development Kit**이다. [패키지](../../GameDevelopmentKit/README.md)의 새 ID는 `com.gamedevelopmentkit.utilities`이고 게임은 `file:../../GameDevelopmentKit`로 참조한다.
