@@ -26,7 +26,7 @@ RenderSettings:
   m_AmbientIntensity: 1
   m_AmbientMode: 0
   m_SubtractiveShadowColor: {r: 0.42, g: 0.478, b: 0.627, a: 1}
-  m_SkyboxMaterial: {fileID: 2100000, guid: 099e0ffec6f3d43c5997930dc84f9975, type: 2}
+  m_SkyboxMaterial: {fileID: 10304, guid: 0000000000000000f000000000000000, type: 0}
   m_HaloStrength: 0.5
   m_FlareStrength: 1
   m_FlareFadeSpeed: 3
@@ -131,7 +131,7 @@ GameObject:
   - component: {fileID: 179531235}
   - component: {fileID: 179531234}
   m_Layer: 0
-  m_Name: Player
+  m_Name: JJudy
   m_TagString: Player
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
@@ -152,6 +152,7 @@ MonoBehaviour:
   animator: {fileID: 806985368}
   ground: {fileID: 248910355}
   speed: 3.6
+  turnSpeed: 450
   jumpHeight: 1.65
   gravity: 26
 --- !u!143 &179531235
@@ -990,7 +991,7 @@ MonoBehaviour:
   m_Enabled: 0
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 361f07abc49e4482afcbf6bb4416aec7, type: 3}
-  m_Name:
+  m_Name: 
   m_EditorClassIdentifier: PCGameKit::PCGameKit.FpsOverlay
 --- !u!4 &1974678984
 Transform:

@@ -44,8 +44,7 @@ float3 airLight(float3 d)
     return base + energy*float3(1.,.98,.94)*(.12*pow(sun,7)+.42*pow(sun,58)+2*pow(sun,2100));
 }
 
-// General sky illumination shared by refracted and reflected rays. A lower
-// frequency version of the clouds keeps the moving surface free of shimmer.
+// Procedural clouds belong only to the optional Open Sky material.
 float3 cloudCoord(float3 d)
 {
     return d*float3(4.7,8.7,4.7)+float3(7.63,4.54,-2.38);
@@ -78,12 +77,8 @@ float3 skyBackdrop(float3 d)
 
 float3 lightField(float3 d)
 {
-    float3 p = cloudCoord(d);
-    float n = cloudBase(d,p)+.113;
-    float3 c = cloudColor(d,n,n-.5);
     float light = smoothstep(-.075,.336,d.y);
     // Contrast from the deep blue, shaded side of the water and the illuminated sky.
-    c *= lerp(float3(.012,.033,.065),float3(1.2,1.48,1.77),light);
-    return c;
+    return airLight(d)*lerp(float3(.012,.033,.065),float3(1.2,1.48,1.77),light);
 }
 #endif

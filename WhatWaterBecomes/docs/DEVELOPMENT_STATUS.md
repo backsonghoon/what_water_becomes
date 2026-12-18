@@ -1,5 +1,20 @@
 # 개발 상태
 
+## 2026-12-18 캐릭터 이름 JJudy
+
+- [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 캐릭터 루트 이름을 `Player`에서 `JJudy`로 바꾸고 저장했다. Unity 편집 모드에서 `Player` 태그, 오브젝트 ID, 이동·변신·애니메이터 참조와 선택 상태가 유지됨을 확인했다. 기존 로그 버퍼에 오디오 장치 관련 오류와 경고가 1건씩 있었고 새 오류·경고는 없었다. 씬에서 이름 한 줄만 바뀌어 Play 모드와 별도 빌드는 실행하지 않았다.
+
+## 2026-12-18 인게임 기본 스카이박스
+
+- [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 하늘을 Unity 내장 `Default-Skybox`(`Skybox/Procedural`)로 바꿨다. [기존 OpenSky 머티리얼](../Assets/Game/Materials/OpenSky.mat)은 보존했다. [물 셰이더](../Assets/Game/Shaders/SuspendedWater.shader)와 [하늘 조명](../Assets/Game/Shaders/SkyLighting.hlsl)에서 물과 물방울의 반사·굴절에 별도로 그리던 구름만 빼고 기존 맑은 하늘 색과 햇빛 계산을 유지했다. 씬 저장 시 이전 작업의 회전 속도 450°/초도 기록됐다.
+- Unity 6000.7.0f1에서 처음에는 카메라에 없는 Skybox 컴포넌트의 속성을 조회해 실패했고, 존재 여부를 먼저 검사해 카메라 재정의가 없음을 확인했다. 임시 씬 사본으로 Play 모드에서 내장 머티리얼 일치, 기존 구름 머티리얼 참조 제거, 하늘·수평선 렌더링과 물 캐릭터 셰이더를 확인했다. 원래 씬을 다시 열어 설정이 유지되고 셰이더와 콘솔에 오류·경고가 없음을 확인했다. 임시 씬과 검증 코드는 삭제했다. 독립 실행 빌드는 검사하지 않았다.
+
+## 2026-12-18 인게임 캐릭터 방향 전환
+
+- [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 JJudy → Water Player → **Turn Speed**에서 초당 회전 각도를 조절한다. [WaterPlayer](../Assets/Game/Scripts/WaterPlayer.cs)는 기본 450°/초로 카메라 기준 입력 방향을 향해 짧은 쪽으로 돈다. 몸이 향하는 쪽으로만 걷고, 입력과 반대쪽을 보는 동안은 제자리에서 돈다. 키를 놓으면 이동과 회전이 멈춘다. 직진 속도 3.6과 다른 형태로 변할 때의 복귀 속도 900°/초는 유지했다.
+- Unity 6000.7.0f1에서 임시 씬 사본으로 검증했다. 첫 가상 키 입력은 에디터 갱신 시점에 전달되지 않아 게임의 동적 입력 갱신 시점에 주입했다. 초기 회전 방식은 120Hz에서 90° 전환 직후 약 0.11°가 남아 수평 각도를 직접 갱신하도록 바꿨다. 재검사에서 30·60·120Hz 모두 90°는 0.2초, 180°는 0.4초에 도달했다. 대각선 이동, 회전 중 정지·재입력, 점프 중 회전과 착지, 변신 시 방향 복귀, 회전 속도 절반 설정도 통과했다. 60Hz 실제 게임 루프에서 카메라를 60° 돌린 뒤에도 이동 방향이 맞았고 반전 중 역방향 이동은 없었다.
+- 스크립트 컴파일 성공, 콘솔 경고·오류 0건. 임시 씬과 검증 코드를 제거하고 원래 씬·선택·편집 모드·프레임 및 백그라운드 설정을 복원했다. 기존 씬과 메타 파일은 그대로이며, 에디터가 씬 이름 변경에 따라 자동 기록한 빌드 설정 차이만 작업 전으로 되돌리고 같은 GUID가 인게임 씬을 가리키는지 확인했다. 독립 실행 빌드는 검사하지 않았다.
+
 ## 2026-12-18 FPS UI 씬 배치 및 Hierarchy 토글
 
 - [SampleScene](../Assets/Game/Scenes/SampleScene.unity) 루트에 `FPS UI` 오브젝트를 하나 저장했다. [FpsOverlay](../../PCGameKit/Runtime/FpsOverlay.cs)는 자동 생성하지 않고 씬에 배치한 컴포넌트만 사용한다. [Hierarchy 행 오른쪽 체크박스](../../PCGameKit/Editor/FpsOverlayHierarchy.cs), Inspector의 컴포넌트 체크와 실행 중 F3가 같은 표시 상태를 바꾼다. 기본은 숨김이다. F3를 쓰려면 오브젝트 자체는 활성 상태로 둔다.

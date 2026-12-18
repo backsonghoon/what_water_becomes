@@ -9,9 +9,12 @@ namespace WhatWaterBecomes
         [SerializeField] Animator animator;
         [SerializeField] MeshRenderer ground;
         [SerializeField, Min(0)] float speed = 3.6f;
+        [SerializeField, Min(1), Tooltip("Maximum turn speed while moving, in degrees per second.")]
+        float turnSpeed = 450;
         [SerializeField, Min(0)] float jumpHeight = 1.65f;
         [SerializeField, Min(1)] float gravity = 26;
 
+        const float FormResetSpeed = 900;
         static readonly int Idle = Animator.StringToHash("Base Layer.Idle");
         static readonly int Walk = Animator.StringToHash("Base Layer.Walk");
         static readonly int Jump = Animator.StringToHash("Base Layer.Jump");
@@ -85,9 +88,18 @@ namespace WhatWaterBecomes
                 }
             }
 
-            Quaternion facing = !playable ? startingRotation :
-                direction.sqrMagnitude>0 ? Quaternion.LookRotation(direction) : transform.rotation;
-            transform.rotation = Quaternion.RotateTowards(transform.rotation,facing,900*dt);
+            if (!playable)
+                transform.rotation = Quaternion.RotateTowards(transform.rotation,startingRotation,FormResetSpeed*dt);
+            else if (direction.sqrMagnitude>0)
+            {
+                float targetYaw = Mathf.Atan2(direction.x,direction.z)*Mathf.Rad2Deg;
+                float yaw = Mathf.MoveTowardsAngle(transform.eulerAngles.y,targetYaw,turnSpeed*dt);
+                transform.rotation = Quaternion.Euler(0,yaw,0);
+
+                // Follow the turn, but pivot in place while facing away from the input.
+                var forward = transform.forward;
+                direction = forward*Mathf.Max(0,Vector3.Dot(forward,direction));
+            }
 
             var next = start + direction*(speed*dt);
             var bounds = ground.bounds;
@@ -119,7 +131,7 @@ namespace WhatWaterBecomes
             }
             else if ((hits & CollisionFlags.Above)!=0) verticalSpeed = 0;
 
-            bool moving = Vector3.Dot(motor.velocity,direction)>.1f;
+            bool moving = Velocity.sqrMagnitude>.01f;
             int state = !motor.isGrounded ? Jump : moving ? Walk : Idle;
             if (!animator.isActiveAndEnabled) animationState = 0;
             else if (state!=animationState)

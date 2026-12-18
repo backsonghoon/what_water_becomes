@@ -269,13 +269,12 @@ Shader "What Water Becomes/Suspended Water"
                 float3 enter = refract(-v,n,1./1.333);
                 float3 exitN = reflect(n,enter);
                 float3 transmitted = refract(enter,-exitN,1.333);
-                float3 light = skyBackdrop(transmitted)*float3(.49,.78,.98);
+                float3 light = airLight(transmitted)*float3(.49,.78,.98);
                 light = lerp(light, lightField(r),.21+.76*pow(1-nv,4));
                 float3 sun = skySun();
                 float flash = saturate(dot(r,sun));
                 float focus = saturate(dot(transmitted,sun));
-                // A blue band inside the sunlit edge keeps small drops
-                // legible against clouds as well as clear sky.
+                // A blue band inside the sunlit edge keeps small drops legible.
                 light *= 1.-float3(.94,.84,.67)*bell((nv-.39)*5.);
                 float rim = bell((nv-.62)*12.)+.64*bell((nv-.11)*16.);
                 light += _MainLightColor.rgb*(.009+.18*rim+.12*pow(saturate(dot(n,sun)),4));
@@ -396,7 +395,7 @@ Shader "What Water Becomes/Suspended Water"
                     }
                 }
                 float3 scene = behindWater(uv,shift);
-                float3 through = lerp(lightField(outgoing),skyBackdrop(outgoing),.34+.054*_Phase);
+                float3 through = lerp(lightField(outgoing),airLight(outgoing),.34+.054*_Phase);
                 float3 reflection = lightField(refl);
 
                 float depth = lengthInWater * lerp(1.,.51,_Phase) * (1.+.25*_Surge);
@@ -455,7 +454,7 @@ Shader "What Water Becomes/Suspended Water"
                 float window = smoothstep(.16,.69,nv)*(1-saturate(surf.y+surf.x));
                 c = lerp(c,transmitted,clarity*window*lerp(.61,.82,hit.coverage));
                 // A thin dark band just inside the grazing highlight separates
-                // the water from backlit white clouds.
+                // the water from a bright background.
                 float contour = bell((nv-.19)*10);
                 c *= 1.-.65*contour;
                 c += spec*.36*bell((nv-.09)*23);
