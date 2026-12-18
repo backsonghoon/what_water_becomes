@@ -185,9 +185,9 @@ namespace WhatWaterBecomes
         // Both functions use time in seconds, independent of morph progress.
         const float Drag = .86f, FanRise = .125f;
         static readonly Vector3 terminal = Vector3.down*(18f/Drag);
-        internal static Vector3 Offset(Vector3 v, float t) =>
+        static Vector3 Offset(Vector3 v, float t) =>
             terminal*t + (v-terminal)*((1-Mathf.Exp(-Drag*t))/Drag);
-        internal static Vector3 Velocity(Vector3 v, float t) =>
+        static Vector3 Velocity(Vector3 v, float t) =>
             terminal + (v-terminal)*Mathf.Exp(-Drag*t);
 
         // Invert Offset so each low arc lands at its own point on the floor.
@@ -281,7 +281,7 @@ namespace WhatWaterBecomes
 
         // Emit at fixed distances along the actual path. Backdate each crest
         // within this frame so the two sides stay staggered even at low FPS.
-        public void Wake(Vector3 ground, Vector3 velocity, float strength, float dt)
+        public void Wake(Vector3 ground, Vector3 velocity, float strength, float runoff, float dt)
         {
             const float spacing = .23f;
             float speed = velocity.magnitude;
@@ -310,6 +310,22 @@ namespace WhatWaterBecomes
                     origin = origin, velocity = Launch(end-origin,flight), radius = Range(.038f,.072f)*strength,
                     age = age, life = flight, stretch = 1.45f
                 };
+
+                // Sample a changing point across the rounded back. The bead
+                // starts inside the moving skin and falls free as it passes.
+                if (runoff<.1f || dropCount>=MaxDrops) continue;
+                float angle = Range(-1.04f,1.04f);
+                var outward = side*Mathf.Sin(angle)-forward*Mathf.Cos(angle);
+                float height = Range(.88f,1.76f);
+                var start = at+outward*(1.03f-.32f*Mathf.Abs(height-1.2f))+Vector3.up*height;
+                var travel = outward*Range(.16f,.76f)+side*Range(-.28f,.28f)-Vector3.up*height;
+                float life = Mathf.Sqrt(height/9)+Range(.04f,.15f);
+                var bead = new Drop {
+                    origin = start, velocity = Launch(travel,life), radius = Range(.035f,.083f)*runoff,
+                    age = age, life = life, stretch = Range(.34f,.78f)
+                };
+                drops[dropCount++] = bead;
+                if (bead.radius>.056f) Satellite(bead,side*Range(.6f,1.36f));
             }
         }
 

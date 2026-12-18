@@ -1,8 +1,37 @@
 # 개발 상태
 
+## 2026-12-18 FPS UI 씬 배치 및 Hierarchy 토글
+
+- [SampleScene](../Assets/Game/Scenes/SampleScene.unity) 루트에 `FPS UI` 오브젝트를 하나 저장했다. [FpsOverlay](../../PCGameKit/Runtime/FpsOverlay.cs)는 자동 생성하지 않고 씬에 배치한 컴포넌트만 사용한다. [Hierarchy 행 오른쪽 체크박스](../../PCGameKit/Editor/FpsOverlayHierarchy.cs), Inspector의 컴포넌트 체크와 실행 중 F3가 같은 표시 상태를 바꾼다. 기본은 숨김이다. F3를 쓰려면 오브젝트 자체는 활성 상태로 둔다.
+- Unity 6000.7.0f1의 임시 씬 사본에서 체크박스 클릭, Undo·Redo, 숨김·표시 두 초기값으로 Play 진입, F3와 체크박스 동기화, 숨김 중 측정 정지와 시간 배율 0에서 표시 중 갱신을 확인했다. 컴파일 성공, 새 콘솔 오류 0건이다. Play 중 Profiler 버퍼 한도 경고 1건이 있었다. 임시 씬을 제거하고 SampleScene·Main Camera 선택·자동 틱·백그라운드 설정을 복원했다. 이 변경분의 Windows 플레이어 빌드 및 실기기 검사는 하지 않았다.
+
+## 2026-12-18 Windows PC 서브모듈 4종 통합 · 89c6aec1
+
+- [서브모듈 계획](SUBMODULE_PLAN.md)에 따라 [PCGameKit](../../PCGameKit/README.md) `a552db5f`, [SteamBridge](../../SteamBridge/README.md) `a6ec8ad6`, [SaveKit](../../SaveKit/README.md) `cb6598af`, [BuildToolkit](../../BuildToolkit/README.md) `6e21926f`을 개인 비공개 원격에 게시하고 상위 게임 커밋으로 고정했다. 총괄 아래 동명의 전담 대화 4개에서 각 패키지를 관리한다. SourceTree 서브모듈 목록, 별도 재귀 복제, Unity 6000.7.0f1의 로컬 패키지·어셈블리 4개 로드를 확인했다.
+- [게임 오디오](../Assets/Game/Scripts/LakeAudio.cs)에 음소거 저장을 연결했다. Play 모드에서 M으로 두 오디오 소스를 음소거하고 Play를 다시 시작해 복원과 해제를 확인했다. 통합 시점의 F3 표시·숨김도 확인했다. 테스트 파일을 지우고 기존 씬과 선택, 자동 틱, 백그라운드 실행 설정을 복구했다. 도메인 리로드 중 끊긴 CLI는 같은 에디터로 재연결했고, 컴파일 성공·새 콘솔 경고 및 오류 0건을 확인했다.
+- 독립 프로젝트 EditMode 110건 전부 통과(PCGameKit 22, SteamBridge 19, SaveKit 30, BuildToolkit 39). Windows x64 Development·Release에서 에디터·테스트 DLL 제외를 확인하고 Release에서만 로컬 미리보기 VDF를 생성했다. 처음에 Unity가 쓰지 않은 옵션까지 기록한 문제를 수정하고, 두 빌드의 실제 옵션 문자열과 회귀 테스트를 재검증했다.
+- 새 복제본의 첫 빌드는 macOS 임시 경로가 Bee 소켓 길이 제한을 초과해 중단됐다. 해당 배치 프로세스에만 짧은 `TMPDIR`을 지정해 복구했다. 초기 임포트 때 기존 Polyperfect 에셋의 구버전 경고와 URP SpeedTree9 셰이더 컴파일러 연결 오류(로그 3건)가 있었고 컴파일러가 재시작했다. 플레이어 빌드 중 Sentis 계열 셰이더 경고가 있었지만 C#·셰이더 오류 없이 **Windows x64 Release 빌드 성공**(Mono, StrictMode, 종료 0). 실행 파일의 AMD64 헤더, 런타임 DLL 3개, 에디터·테스트 DLL 및 개발용 App ID 파일 제외, 게임과 하위 커밋 4개 빌드 기록을 확인했다. 이 검증은 위 커밋 기준으로, 이후 별도 진행 중인 FPS 씬 배치 변경은 포함하지 않는다.
+- Windows 실기기 실행, 모니터 설정 변경, 실제 Steam SDK·App ID를 사용한 업적과 오버레이, 게임 체크포인트와 Steam Cloud, SteamPipe 실행·업로드·설치 및 업데이트는 미검증이다. 화면 설정 UI와 진행 데이터, 업적 조건은 게임이 결정한다.
+
+## 2026-12-18 PCGameKit 이름 변경 및 Steam 출시 계획
+
+- 기존 비공개 저장소 이름을 `pc-game-kit`으로 변경했다. 이전 주소와 새 주소의 `main`은 모두 `be6501f`다. SourceTree의 서브모듈 항목에서 [PCGameKit](../../PCGameKit/README.md)이 열린다. 로컬 패키지 ID는 `com.pcgamekit.utilities`, 어셈블리와 네임스페이스는 `PCGameKit`이다. 모든 메타 파일과 FPS 측정 로직을 유지했다.
+- Unity 6000.7.0f1에서 패키지를 교체했다. 도메인 리로드 중 상태 조회가 일시적으로 끊겼으나 같은 에디터에 재연결해 컴파일 성공과 새 어셈블리 로드를 확인했다. Play 모드에서 오버레이는 하나였고 F3으로 표시·숨김이 전환됐다. 시간 배율 0에서도 수치가 갱신됐다. 새 콘솔 오류·경고 0건이며 기존 씬·선택·자동 틱·백그라운드 설정을 복원했다.
+- 이번 변경은 코드와 상위 연결을 아직 게시하지 않아 새 커밋의 재귀 복제와 Windows 빌드는 검사하지 않았다. 하위 커밋을 먼저 게시한 뒤 상위 연결을 함께 반영한다. SteamBridge·SaveKit·BuildToolkit은 [서브모듈 계획](SUBMODULE_PLAN.md)에만 정의했다.
+
+## 2026-12-18 트윈 패키지 연결 해제
+
+- 독립 트윈 패키지의 서브모듈 등록과 UPM 연결을 제거했다. GameDevelopmentKit은 유지했으며 DOTween은 설치하지 않았다. Unity 6000.7.0f1에서 도메인 리로드 후 컴파일 성공, 새 콘솔 오류·경고 0건을 확인했다. 열린 씬은 변경하지 않았다. 이번 제거 후 별도 빌드·실행 검증은 하지 않았다.
+
+## 2026-12-18 쭈디의 이동 물줄기 축소
+
+- 달릴 때 촉수처럼 보이던 여섯 줄기를 그리는 `BodyCurrents.cs`와 전용 셰이더 분기를 제거했다. [물 셰이더](../Assets/Game/Shaders/SuspendedWater.shader)는 등 쪽을 짧고 넓게 늘이고, [WaterSplash](../Assets/Game/Scripts/WaterSplash.cs)는 이동 거리에 맞춰 등과 어깨 부근에서 크기와 방향이 다른 물방울을 떨어뜨린다. [WaterContact](../Assets/Game/Scripts/WaterContact.cs)는 착지 후 몸이 78% 복원된 시점부터 방출량을 늘린다. 발밑 물살과 점프 및 무기 변신의 물보라는 유지했다.
+- Unity 6000.7.0f1에서 SampleScene 사본으로 30·60·120fps 간격의 직진, 반전, 급정지, 이동 점프, 공중 중복 점프 방지, 검 변신과 복귀를 확인했다. 양방향 이동 중 몸 높이에서 떨어지는 방울이 보였고 정지 1초 뒤 검사에서 이동 물살이 남지 않았다. 경계에서 정지하고 재활성화한 뒤에도 기존 줄기 메시는 0개, 발밑 물막은 1개였다. 확대 화면과 기본 카메라 거리에서 8초간 촬영한 1920×1080 영상 480프레임을 확인했다.
+- 시작 시 로그 버퍼에 이전 오류와 경고가 있었다. 자동 틱을 확인할 때 지원되지 않는 조회 명령으로 Pipeline 오류 1건이 발생해 SessionState로 확인했다. 리로드 중 끊긴 진단 연결은 완료 후 재시도했다. 스크립트 컴파일 성공, 물·바닥 셰이더 메시지와 이후 추가된 콘솔 경고·오류는 0건이다. 임시 씬을 삭제하고 원래 씬, 카메라 선택, 프레임 설정과 백그라운드 실행·자동 틱을 복원했다. 모바일 기기와 독립 실행 빌드는 검사하지 않았다.
+
 ## 2026-12-17 전신에서 흘러나오는 물줄기와 점프 전환
 
-- [물 셰이더](../Assets/Game/Shaders/SuspendedWater.shader)가 얼굴 주변의 변형은 줄이고 몸 뒤쪽을 길게 늘인다. [BodyCurrents](../Assets/Game/Scripts/BodyCurrents.cs)는 이동 경로를 초당 72회 기록해 등과 머리 끝, 양쪽 어깨와 손목에서 뻗는 여섯 줄기를 하나의 메시로 그린다. [WaterSplash](../Assets/Game/Scripts/WaterSplash.cs)와 낙하·저항 계산을 공유해 캐릭터가 회전하거나 멈춘 뒤에도 분리된 방울은 원래 궤적을 따른다.
+- [물 셰이더](../Assets/Game/Shaders/SuspendedWater.shader)가 얼굴 주변의 변형은 줄이고 몸 뒤쪽을 길게 늘인다. 당시 `BodyCurrents.cs`는 이동 경로를 초당 72회 기록해 등과 머리 끝, 양쪽 어깨와 손목에서 뻗는 여섯 줄기를 하나의 메시로 그렸다. [WaterSplash](../Assets/Game/Scripts/WaterSplash.cs)와 낙하·저항 계산을 공유해 캐릭터가 회전하거나 멈춘 뒤에도 분리된 방울은 원래 궤적을 따른다.
 - 첫 녹화에서 급회전과 점프 직후에 두꺼운 물줄기가 공중에 남았다. 끊긴 끝을 방울로 분리하고 0.22초에 걸쳐 가늘어지게 했다. 이동 착지 중 어깨가 드러나기도 전에 물줄기가 생기는 장면을 확인해 [WaterContact](../Assets/Game/Scripts/WaterContact.cs)에서 몸이 78% 복원된 뒤부터 새 줄기의 굵기를 키운다.
 - [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)와 [LiquidSurface](../Assets/Game/Scripts/LiquidSurface.cs)는 팔이 접히는 동안 물방울을 채우고, 정점을 지나면 아래쪽 끝을 가속해 물기둥으로 늘인다. 착지와 함께 기둥이 낮아지고 그 안에서 몸이 올라온다. 복귀 시간을 0.52초에서 0.345초로 줄였다. 이동 속도와 점프 물리, 조작 및 씬 카메라 설정은 유지했다.
 
@@ -65,21 +94,21 @@
 - Unity 6000.7.0f1 Play 모드에서 임시 씬에 가상 키보드와 마우스 입력을 보냈다. 0번 두 키, 1~9번 복귀, 하단 10개 버튼, H로 숨긴 상태의 클릭 무시, 8→0→9→0 연속 전환, 대기 동작 반복을 확인했다. 가로 16:9와 세로 9:16에서 각각 8방향으로 전신 정점을 검사했다. 첫 검사에서 모델 배율을 두 번 적용해 화면 밖으로 계산한 부분은 배율 중복을 제거해 재검사했다. 모든 표본이 기본 배율의 화면 안에 있었다.
 - `script recompile_status`가 컴파일 성공을 보고했다. 아이콘 셰이더의 초기 경고 2건을 수정했고 최종 물·아이콘 셰이더 메시지와 새 콘솔 오류·경고는 0건이다. 기존 콘솔 버퍼에는 Unity AI Inference 셰이더 경고가 있었다. 임시 씬과 검사 파일을 정리하고 자동 틱을 끈 뒤 원래 씬의 편집 모드로 복귀했다. 독립 실행 빌드는 하지 않았다. `git diff --check`는 Unity가 씬에 저장한 애니메이터 참조의 빈 `value` 필드에서 줄 끝 공백 한 곳을 보고한다.
 
-## 2026-12-16 Game Development Kit 이름 변경
+## 2026-12-16 Game Development Kit 이름 변경 (이전 구성)
 
-- 독립 저장소 이름은 `game-development-kit`, Git 서브모듈과 C# 어셈블리·네임스페이스는 `GameDevelopmentKit`, Unity 표시명은 **Game Development Kit**이다. [패키지](../../GameDevelopmentKit/README.md)의 새 ID는 `com.gamedevelopmentkit.utilities`이고 게임은 `file:../../GameDevelopmentKit`로 참조한다.
+- 독립 저장소 이름은 `game-development-kit`, Git 서브모듈과 C# 어셈블리·네임스페이스는 `GameDevelopmentKit`, Unity 표시명은 **Game Development Kit**이다. [패키지](../../PCGameKit/README.md)의 새 ID는 `com.gamedevelopmentkit.utilities`이고 게임은 `file:../../GameDevelopmentKit`로 참조한다.
 - 기존 에셋 GUID와 FPS 측정·F3 입력 코드는 그대로다. 이전 로컬 저장소 URL도 같은 이력에 연결된다.
 - Unity 6000.7.0f1에서 새 로컬 패키지와 어셈블리가 로드되고 이전 형식이 남지 않았음을 확인했다. Play 모드에서 F3 표시·숨김, 일시 정지 중 측정, 씬 전환 후 오버레이 한 개 유지가 동작했다. 이번 이름 변경 후 Windows 빌드는 다시 실행하지 않았다.
 
 ## 2026-12-16 ReleaseCore 독립 패키지 (이전 구성)
 
-- [ReleaseCore](../../GameDevelopmentKit/README.md)는 게임의 Unity 프로젝트 밖에 있으며 저장소 최상위의 Git 서브모듈이다. 게임은 [패키지 목록](../Packages/manifest.json)에서 `com.releasecore.utilities`를 `file:../../ReleaseCore`로 참조한다. ReleaseCore 자체는 게임 코드, 씬, 에셋을 참조하지 않는다.
+- [ReleaseCore](../../PCGameKit/README.md)는 게임의 Unity 프로젝트 밖에 있으며 저장소 최상위의 Git 서브모듈이다. 게임은 [패키지 목록](../Packages/manifest.json)에서 `com.releasecore.utilities`를 `file:../../ReleaseCore`로 참조한다. ReleaseCore 자체는 게임 코드, 씬, 에셋을 참조하지 않는다.
 - 독립 저장소의 커밋 `b2bf255`를 게임에서 고정했다. 서브모듈을 포함해 새로 복제하면 최상위에 `ReleaseCore`가 복원된다. 다른 프로젝트에서는 ReleaseCore 저장소만 복제해 패키지로 설치할 수 있다.
 - SourceTree에서 **SUBMODULES → ReleaseCore**를 확인했다. 게임 에디터에서는 F3으로 FPS를 켜고 끄는 동작을 확인했고 새 콘솔 오류·경고는 없었다. 게임 에셋이 없는 별도 Unity 6000.7.0f1 프로젝트에서도 모듈만 복제해 설치하고 FPS 어셈블리 컴파일과 런타임 초기화 메서드를 확인했다. 이번 이동으로 플레이어 빌드는 다시 실행하지 않았다.
 
 ## 2026-12-15 ReleaseCore 서브모듈 (이전 구성)
 
-- [ReleaseCore](../../GameDevelopmentKit/README.md)를 당시 임베디드 Unity 패키지이자 Git 서브모듈로 등록했다. FPS 표시는 기본적으로 숨겨져 있고, Game 뷰 또는 데스크톱 플레이어에서 F3으로 켜고 끈다. 기존 씬과 게임 입력 매핑은 바꾸지 않았다.
+- [ReleaseCore](../../PCGameKit/README.md)를 당시 임베디드 Unity 패키지이자 Git 서브모듈로 등록했다. FPS 표시는 기본적으로 숨겨져 있고, Game 뷰 또는 데스크톱 플레이어에서 F3으로 켜고 끈다. 기존 씬과 게임 입력 매핑은 바꾸지 않았다.
 - SourceTree에서 **SUBMODULES → WhatWaterBecomes → Packages → ReleaseCore** 항목을 직접 확인했다. 이 Mac의 모듈 원본은 게임 저장소 옆의 `release-core.git`이다. 영문 이름 변경 커밋 `85ac3d0`은 최초 커밋 `86ddfe7`부터의 이력을 유지한다. 임시 상위 저장소의 재귀 클론으로 `85ac3d0`과 FPS 소스가 복원되는 것을 확인했다. 다른 PC에서 GitHub로 복제하려면 먼저 모듈 커밋을 공유 원격에 게시하고 [서브모듈 URL](../../.gitmodules)을 그 위치에 맞춰야 한다.
 - Unity 6000.7.0f1에서 임포트와 컴파일을 확인했다. 임시 씬에서 F3 입력으로 표시·숨김을 확인했고, 시간 배율 0에서도 측정값이 갱신됐다. 게임 씬으로 전환한 뒤에도 동일한 오버레이 하나만 남았고 화면 왼쪽 위에 표시됐다.
 - 영문 이름은 `ReleaseCore`이고 당시 Unity 패키지 ID에는 게임 이름이 포함돼 있었다. 표시명과 물리 폴더명만 영문으로 맞췄고 어셈블리, 에셋 GUID, F3 입력과 측정 로직은 그대로다. Unity에서 새 경로와 표시명을 확인했고 컴파일 오류는 없었다. 폴더명과 패키지 ID가 달라 당시 UPM은 이름 일치를 권고했다. 이번 표기 수정 후 Play 모드와 빌드는 재실행하지 않았다.
