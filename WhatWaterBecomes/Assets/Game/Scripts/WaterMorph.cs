@@ -307,9 +307,8 @@ namespace WhatWaterBecomes
                     }
                     // Leave the burst at contact while the pool follows the
                     // feet as they emerge, including during a running jump.
+                    point = Vector3.Lerp(point,player.Feet,Mathf.SmoothStep(0,1,(landed-.038f)/.19f));
                     footHeight = transform.position.y-point.y;
-                    var feet = transform.position - Vector3.up*footHeight;
-                    point = Vector3.Lerp(point,feet,Mathf.SmoothStep(0,1,(landed-.038f)/.19f));
                     poolPoint = point;
                     poolAge = landed;
                 }

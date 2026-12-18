@@ -23,7 +23,10 @@ Shader "What Water Becomes/Prototype Floor"
             #pragma target 3.5
             #pragma vertex FloorVertex
             #pragma fragment FloorFragment
+            #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
             TEXTURE2D(_BaseMap);
             SAMPLER(sampler_BaseMap);
@@ -38,14 +41,14 @@ Shader "What Water Becomes/Prototype Floor"
                 float4 _Landing;
             CBUFFER_END
 
-            struct FloorPoint { float4 clip : SV_POSITION; float2 ground : TEXCOORD0; };
+            struct FloorPoint { float4 clip : SV_POSITION; float3 world : TEXCOORD0; };
 
             FloorPoint FloorVertex(float3 position : POSITION)
             {
                 FloorPoint o;
                 float3 world = TransformObjectToWorld(position);
                 o.clip = TransformWorldToHClip(world);
-                o.ground = world.xz;
+                o.world = world;
                 return o;
             }
 
@@ -82,7 +85,8 @@ Shader "What Water Becomes/Prototype Floor"
 
             half4 FloorFragment(FloorPoint i) : SV_Target
             {
-                float2 d = i.ground - _Player.xy;
+                float2 ground = i.world.xz;
+                float2 d = ground - _Player.xy;
                 float r2 = dot(d,d);
                 float4 water = 0;
                 float light = 0;
@@ -93,11 +97,11 @@ Shader "What Water Becomes/Prototype Floor"
                 // player, the takeoff point and the landing site.
                 UNITY_BRANCH
                 if ((_Contact.y>0 && r2<6.25) || (trail && r2<16) ||
-                    (launch && distance(i.ground,_Takeoff.xy)<3.25) ||
-                    (land && distance(i.ground,_Landing.xy)<4))
+                    (launch && distance(ground,_Takeoff.xy)<3.25) ||
+                    (land && distance(ground,_Landing.xy)<4))
                 {
                     float time = _Contact.x;
-                    float2 p = i.ground;
+                    float2 p = ground;
                     float2 swell = sin(4.3*p+2.7*p.yx+time*float2(1.6,-2.1));
                     float2 fine = sin(13.8*p-7.2*p.yx+2*swell+time*float2(-2.7,3.2));
                     p += .047*swell+.018*fine;
@@ -111,11 +115,16 @@ Shader "What Water Becomes/Prototype Floor"
                     if (land) water += Splash(p,_Landing,1);
                 }
 
-                float2 refracted = i.ground-.13*water.xy;
+                float2 refracted = ground-.13*water.xy;
                 float2 uv = TRANSFORM_TEX(refracted,_BaseMap);
                 half3 tile = SAMPLE_TEXTURE2D(_BaseMap,sampler_BaseMap,uv).rgb;
                 half3 color = _BaseColor.rgb*(.112 + tile*1.38);
                 color *= .43 + .57*exp2(-.013*r2);
+
+                // Ground the course without darkening the water highlights.
+                float4 coord = TransformWorldToShadowCoord(i.world,false);
+                half shade = SampleMainLightRealtimeShadow(coord,false);
+                color *= 1-.48*(1-shade)*(1-GetMainLightShadowFade(i.world));
 
                 // The shadow follows the player while the ripple stays where they land.
                 float height = _Player.z + (1-_Player.w)*1.1;

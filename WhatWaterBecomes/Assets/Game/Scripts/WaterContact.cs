@@ -97,8 +97,7 @@ namespace WhatWaterBecomes
                 skin.SetVector("_Slosh",Vector4.zero);
                 return;
             }
-            Vector3 ground = player.transform.position;
-            ground.y = player.FloorY;
+            Vector3 ground = player.Feet;
             Vector3 impulse = velocity-player.Velocity;
             velocity = player.Velocity;
             Slosh(impulse,dt);

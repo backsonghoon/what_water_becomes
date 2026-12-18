@@ -18,6 +18,7 @@ namespace WhatWaterBecomes
         static readonly int Idle = Animator.StringToHash("Base Layer.Idle");
         static readonly int Walk = Animator.StringToHash("Base Layer.Walk");
         static readonly int Jump = Animator.StringToHash("Base Layer.Jump");
+        static readonly int CoursePlayer = Shader.PropertyToID("_CoursePlayer");
         CharacterController motor;
         MaterialPropertyBlock footprints;
         Quaternion startingRotation;
@@ -36,8 +37,23 @@ namespace WhatWaterBecomes
         public float JumpProgress { get; private set; } = -1;
         public float LandingAge => JumpProgress==1 ? landing.z : -1;
         public Vector3 GroundPoint { get; private set; }
-        internal Vector3 TakeoffPoint => new Vector3(launch.x,FloorY,launch.y);
-        internal float FloorY => ground.bounds.max.y;
+        internal Vector3 TakeoffPoint { get; private set; }
+        // The grounded capsule rests one skin width above its support.
+        // Snap the last millimetre so float noise cannot switch off field ripples.
+        internal Vector3 Feet
+        {
+            get
+            {
+                var p = transform.position;
+                if (Grounded)
+                {
+                    p.y -= motor.skinWidth;
+                    float floor = ground.bounds.max.y;
+                    if (p.y<=floor+.001f) p.y = floor;
+                }
+                return p;
+            }
+        }
         internal Vector3 Velocity { get; private set; }
         internal Vector3 RunVelocity => Vector3.ClampMagnitude(Velocity/Mathf.Max(.01f,speed),1);
         internal bool Grounded => motor && motor.isGrounded;
@@ -61,6 +77,7 @@ namespace WhatWaterBecomes
             launch = landing = default;
             sampleAge = 0;
             System.Array.Clear(trail,0,trail.Length);
+            Shader.SetGlobalVector(CoursePlayer,Vector4.zero);
             if (ground) ground.SetPropertyBlock(null);
         }
 
@@ -84,7 +101,8 @@ namespace WhatWaterBecomes
                 {
                     verticalSpeed = launchSpeed = Mathf.Sqrt(2*gravity*jumpHeight);
                     JumpProgress = 0;
-                    launch = new Vector4(start.x,start.z,0,1);
+                    TakeoffPoint = Feet;
+                    launch = new Vector4(start.x,start.z,0,TakeoffPoint.y<=ground.bounds.max.y ? 1 : 0);
                 }
             }
 
@@ -112,23 +130,25 @@ namespace WhatWaterBecomes
             var delta = transform.position-start;
             Velocity = new Vector3(delta.x,0,delta.z)/dt;
             verticalSpeed -= gravity*dt;
+            bool below = (hits & CollisionFlags.Below)!=0;
             if (JumpProgress>=0 && JumpProgress<1)
             {
-                GroundPoint = new Vector3(transform.position.x,bounds.max.y,transform.position.z);
-                JumpProgress = Mathf.Clamp(.5f*(1-verticalSpeed/launchSpeed),0,.999f);
-            }
-            if ((hits & CollisionFlags.Below)!=0)
-            {
-                if (falling)
+                var point = Feet;
+                if (below && falling)
                 {
-                    if (JumpProgress>=0)
-                    {
-                        landing = new Vector4(GroundPoint.x,GroundPoint.z,0,1);
-                        JumpProgress = 1;
-                    }
+                    landing = new Vector4(point.x,point.z,0,point.y<=bounds.max.y ? 1 : 0);
+                    JumpProgress = 1;
                 }
-                verticalSpeed = -2;
+                else
+                {
+                    // Keep the stream relative to its launch plane until contact.
+                    // If the jump drops below that plane, follow the falling feet.
+                    point.y = Mathf.Min(point.y,TakeoffPoint.y);
+                    JumpProgress = Mathf.Clamp(.5f*(1-verticalSpeed/launchSpeed),0,.999f);
+                }
+                GroundPoint = point;
             }
+            if (below) verticalSpeed = -2;
             else if ((hits & CollisionFlags.Above)!=0) verticalSpeed = 0;
 
             bool moving = Velocity.sqrMagnitude>.01f;
@@ -148,7 +168,11 @@ namespace WhatWaterBecomes
         {
             if (dt<=0) return;
             const float interval = .14f;
-            Vector3 p = transform.position;
+            Vector3 p = Feet;
+            // The course only cuts away surfaces between the camera and the player.
+            Shader.SetGlobalVector(CoursePlayer,new Vector4(p.x,p.y,p.z,1));
+            float height = Mathf.Max(0,p.y-ground.bounds.max.y);
+            if (height>0) contact = 0;
             for (int i=0; i<trail.Length; i++) trail[i].z += dt;
             sampleAge += dt;
             if (sampleAge>=interval)
@@ -159,7 +183,7 @@ namespace WhatWaterBecomes
                 trail[0] = new Vector4(q.x,q.z,sampleAge,contact*run);
             }
             for (int i=0; i<trail.Length; i++) footprints.SetVector(Trail[i],trail[i]);
-            footprints.SetVector("_Player",new Vector4(p.x,p.z,Mathf.Max(0,p.y-FloorY),playable ? 1 : 0));
+            footprints.SetVector("_Player",new Vector4(p.x,p.z,height,playable ? 1 : 0));
             footprints.SetVector("_Contact",new Vector4(t,contact,run,0));
             footprints.SetVector("_Takeoff",launch);
             footprints.SetVector("_Landing",landing);
