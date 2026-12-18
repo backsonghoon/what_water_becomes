@@ -37,6 +37,7 @@ Shader "What Water Becomes/Suspended Water"
                 float _Cascade;
                 float _PlayerJump;
                 float _JumpTuck;
+                float _DashForm;
                 float _FootHeight;
                 float4 _Character; // world centre, then 0 = ordinary water, 1..3 = body, face, eyes
                 float4 _Current;   // filtered motion in XZ, speed, lift-off
@@ -90,6 +91,17 @@ Shader "What Water Becomes/Suspended Water"
                 float3 flow = sin(5.7*p.yzx+2.9*t+sin(3.6*p.zxy-2.1*t))+
                                .41*sin(12.5*p.zxy-4.1*t);
                 q += flow*(.019+.015*rush+.062*_Surge)*(1-.78*face)*smoothstep(0,.12,h);
+                if (_DashForm>0)
+                {
+                    // Draw the limbs back into the sheet while the face dives
+                    // into its leading drop. Preserve the existing dash lean.
+                    float dive = smoothstep(0,.72,_DashForm);
+                    float2 across = float2(_Facing.z,-_Facing.x);
+                    float width = dot(q.xz,across);
+                    q.xz -= across*width*(.38*dive);
+                    q.xz += _Facing.xz*dive*(.27-.46*width*width-.22*q.y);
+                    q.y = lerp(q.y,.54*q.y-.45-.15*dot(q.xz,_Facing.xz),dive);
+                }
                 if (_JumpTuck>0)
                 {
                     // Pull the toes up first, then draw the outstretched hands
@@ -140,6 +152,8 @@ Shader "What Water Becomes/Suspended Water"
                         o.normal = normalize(lerp(o.normal,q,join));
                     }
                     o.pos = _Character.xyz + q*(1-_Contraction);
+                    // Shrink into the low dash stream, not the standing pivot.
+                    o.pos.y -= .48*_DashForm*_Contraction;
                     // Keep the feet in the pool as the body rises out of it.
                     o.pos.y -= _FootHeight*(1-(1-_Contraction)*(1-.56*_Contraction));
                 }
@@ -362,10 +376,16 @@ Shader "What Water Becomes/Suspended Water"
                 float3 falling = float3(p.x,(i.pos.y+5.6*_Clock)*.24,p.z);
                 if (_Cascade>0)
                     w = lerp(w,capillary(falling,_Clock*.37),_Cascade*smoothstep(.1,.4,i.pos.y));
+                if (_DashForm>0 && _Character.w<.5)
+                {
+                    float3 jet = float3(p.xy,.32*(p.z+7*_Clock));
+                    float agitation = lerp(.34,1.32,smoothstep(-.93,.35,-p.z));
+                    w = lerp(w,capillary(jet,_Clock*.39)*agitation,_DashForm);
+                }
                 // Keep a travelling ripple on the comparatively still faces.
                 float skin = _Phase*(1.-_Surge);
                 float3 bump = TransformObjectToWorldDir(w,false)*(1.+.36*skin);
-                float expression = 1-smoothstep(.38,.61,_JumpTuck);
+                float expression = 1-max(smoothstep(.38,.61,_JumpTuck),smoothstep(.31,.54,_DashForm));
                 if (_Character.w > .5)
                 {
                     // Longer currents pour down the flanks as the player
@@ -390,7 +410,7 @@ Shader "What Water Becomes/Suspended Water"
                 float3 radial = normalize(TransformObjectToWorldDir(p));
                 float3 axis = TransformObjectToWorldDir(float3(0,1,0));
                 float3 side = normalize(lerp(radial, n-axis*dot(n,axis)*lerp(.86,.25,_Surge), _Phase));
-                side = normalize(lerp(side,n,_Cascade));
+                side = normalize(lerp(side,n,max(_Cascade,_DashForm)));
                 if (_Character.w > .5) side = normalize(lerp(smoothN,n,.68));
                 float lengthInWater = max(.01,-2*dot(side,enter));
                 float3 exitNormal = normalize(side + enter*lengthInWater + bump.zxy*(.051+.031*_Surge));
@@ -406,8 +426,8 @@ Shader "What Water Becomes/Suspended Water"
                 thickness *= (1-_Contraction)*lerp(1.,.21,_Cascade);
                 float3 shift = (ray+v)*thickness*.58;
                 float clarity = _Clarity*(1-.34*_Surge)*(1-.42*tir);
-                // A jump borrows the free drop mesh while still in player form.
-                bool showBubbles = _Character.w<.5 && _PlayerJump<.5;
+                // The dash and jump both borrow the free drop mesh.
+                bool showBubbles = _Character.w<.5 && _PlayerJump<.5 && _DashForm==0;
                 float interior = (1-_Phase)*(1-_Cascade);
                 float pockets = _AirPockets*interior*(1-smoothstep(.08,.5,_Contraction));
                 float pixel = max(.001,length(fwidth(i.pos)));
@@ -487,6 +507,18 @@ Shader "What Water Becomes/Suspended Water"
                 float contour = bell((nv-.19)*10);
                 c *= 1.-.65*contour;
                 c += spec*.36*bell((nv-.09)*23);
+                if (_DashForm>0 && _Character.w<.5)
+                {
+                    // Leave the nose glassy. Fine lines of entrained air
+                    // brighten only the folds drawn out behind it.
+                    float tail = smoothstep(-.78,1.15,-p.z);
+                    float glint = bell(12*(nv-.47+.13*w.y+.06*w.x));
+                    float silver = smoothstep(.39,1.28,.53*w.y+.31*w.z+.67*lace);
+                    float3 sheet = lerp(c,scene,.43*tail*(1-edge));
+                    sheet *= float3(.46,.83,.96);
+                    sheet += iceBlue*(.11*edge+tail*(.28*silver+.55*glint+.13*edge));
+                    c = lerp(c,sheet,_DashForm);
+                }
                 if (_Character.w>.5 && _Character.w<1.5)
                 {
                     // Focus the edges of travelling folds into broken streaks.

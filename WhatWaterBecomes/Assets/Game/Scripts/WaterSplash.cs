@@ -57,7 +57,7 @@ namespace WhatWaterBecomes
         Mesh mesh;
         MeshRenderer display;
         MaterialPropertyBlock properties;
-        float clock, wakeDistance, wakeSide = 1;
+        float clock, wakeDistance, dashDrops, wakeSide = 1;
         bool draining;
         Vector3 streamBase, streamLag;
         float streamHeight, streamAmount;
@@ -339,6 +339,21 @@ namespace WhatWaterBecomes
                 };
                 drops[dropCount++] = bead;
                 if (bead.radius>.056f) Satellite(bead,side*Range(.6f,1.36f));
+            }
+        }
+
+        // Let beads break free of the moving upper lip. They carry some
+        // forward momentum but stay in world space as the body reforms.
+        public void Peel(LiquidSurface surface, Transform source, Vector3 velocity, float floorY, float dt)
+        {
+            dashDrops += dt*240;
+            while (dashDrops>=1)
+            {
+                dashDrops--;
+                var lip = surface.DashLip(random.Next(RingSize/2));
+                var scatter = new Vector3(lip.x*Range(.74f,2.45f),Range(.35f,2.8f),-Range(.3f,2.2f));
+                Drip(source.TransformPoint(lip),source.TransformDirection(scatter)+.21f*velocity,
+                     floorY,Range(.024f,.061f));
             }
         }
 

@@ -39,7 +39,7 @@ namespace WhatWaterBecomes
         Vector2 orbit, goalOrbit, pitchLimits, lastPointer;
         float targetHeight, initialSize;
         float simulationTime, zoom, goalZoom;
-        float lastFlight = -1, takeoff, poolAge = -1;
+        float lastFlight = -1, takeoff, poolAge = -1, dashForm;
         const float PourStart = .54f;
         const int NoHit = -1;
         int hover = NoHit;
@@ -66,6 +66,7 @@ namespace WhatWaterBecomes
             InitializeView();
             simulationTime = 0;
             lastFlight = poolAge = -1;
+            dashForm = 0;
             Form = character && characterBody ? Character : Ball;
             for (int i=0; i<Count; i++) weights[i] = i==Form ? 1 : 0;
             water.enabled = Form!=Character;
@@ -167,8 +168,8 @@ namespace WhatWaterBecomes
             float dt = Mathf.Min(Time.deltaTime,.08f);
             if (player && player.isActiveAndEnabled && dt>0)
             {
-                // Finish gathering after a landing or a return from the water
-                // before launching, so the face is visible throughout the dash.
+                // Start the dash from the gathered character, even when
+                // requested during landing or a return from the water.
                 bool dash = dashRequested && weights[Character]>=.9f;
                 player.Step(view,Form==Character,dt,dash);
                 if (dash || !player.Grounded || Form!=Character) dashRequested = false;
@@ -346,6 +347,13 @@ namespace WhatWaterBecomes
             float gather = jumping ? weights[Character] : CharacterScale(weights[Character]);
             if (player && contact!=null)
                 contact.Update(player,spray,properties,t,dt,Form==Character,gather,jumping,launched);
+            // Only trade the visible skin for the moving sheet. The feet,
+            // wake and animator keep following the original dash throughout.
+            float phase = player && !jumping ? player.DashProgress : 1;
+            float sweep = Mathf.Clamp01(Mathf.Min(phase/.35f,(1-phase)/.40f));
+            // A wall can end travel in a single frame. Let the crest fold
+            // back into the body at the same rate as an unobstructed dash.
+            dashForm = Mathf.Max(sweep,dashForm-dt*10);
             float collapse = gather*gather;
             if (jumping)
             {
@@ -355,7 +363,8 @@ namespace WhatWaterBecomes
                 float fill = Mathf.SmoothStep(0,1,(tuck-.25f)/.56f);
                 collapse = (1-Mathf.Sqrt(1-body*body))*(1-fill)*(1-pour);
             }
-            if (jumping || water.enabled || flow.Active)
+            collapse *= 1-Mathf.SmoothStep(0,1,(dashForm-.04f)/.55f);
+            if (jumping || dashForm>0 || water.enabled || flow.Active)
             {
                 // Match the rounded skin at handoff, then let waves travel
                 // freely again once the character is inside the droplet.
@@ -365,7 +374,9 @@ namespace WhatWaterBecomes
                 // peeling side streams share this curve in their own spaces.
                 Vector3 lag = pour>0 ? -.91f*contact.Current*(1-Mathf.SmoothStep(0,1,cascadeAge/.19f)) : default;
                 surface.Update(Form==Character ? Ball : Form,t,pour,foot,cascadeAge,jumping ? flight : -1,
-                               transform.InverseTransformVector(lag));
+                               transform.InverseTransformVector(lag),dashForm);
+                if (dashForm>.62f && phase<1)
+                    spray.Peel(surface,transform,player.Velocity,player.Feet.y,dt);
                 if (pour>0 && spray)
                     spray.Pour(transform.TransformPoint(foot),surface.Mesh.bounds.size.y,pour,lag);
                 if (spray && dt>0)
@@ -375,7 +386,7 @@ namespace WhatWaterBecomes
                     spray.Emit(flow,surface.Vertices,world,dt);
                 }
             }
-            water.enabled = jumping || Form!=Character || flow.Active;
+            water.enabled = jumping || dashForm>0 || Form!=Character || flow.Active;
             FrameView(dt,elevation);
 
             properties.SetFloat("_Clock",t);
@@ -390,8 +401,9 @@ namespace WhatWaterBecomes
             properties.SetFloat("_Cascade",pour);
             properties.SetFloat("_PlayerJump",jumping ? 1 : 0);
             properties.SetFloat("_JumpTuck",tuck);
+            properties.SetFloat("_DashForm",dashForm);
             water.SetPropertyBlock(properties);
-            ShowCharacter(gather,footHeight);
+            ShowCharacter(gather*(1-Mathf.SmoothStep(0,1,(dashForm-.46f)/.34f)),footHeight);
             int activeKey = player && player.Dashing ? 1 : Form==Ball ? 0 : NoHit;
             properties.SetVector("_Control",new Vector4(activeKey,hover,sound.Muted ? 1 : 0,hidden ? 0 : 1));
             controls.SetPropertyBlock(properties);
@@ -411,7 +423,7 @@ namespace WhatWaterBecomes
         {
             if (!character || !characterBody) return;
             // Let the animator enter its walking pose behind the falling water.
-            bool active = gather>0 || lastFlight>=0;
+            bool active = gather>0 || lastFlight>=0 || dashForm>0;
             if (character.activeSelf!=active) character.SetActive(active);
             characterBody.forceRenderingOff = active && gather<=0;
             if (gather<=0) return;

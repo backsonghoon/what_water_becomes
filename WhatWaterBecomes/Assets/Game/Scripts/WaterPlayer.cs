@@ -61,6 +61,7 @@ namespace WhatWaterBecomes
         internal Vector3 RunVelocity => Vector3.ClampMagnitude(Velocity/Mathf.Max(.01f,speed),1);
         internal bool Grounded => motor && motor.isGrounded;
         internal bool Dashing => dashProgress<1;
+        internal float DashProgress => dashProgress;
 
         void Awake()
         {

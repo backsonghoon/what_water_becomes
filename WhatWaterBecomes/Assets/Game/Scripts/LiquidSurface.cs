@@ -10,12 +10,13 @@ namespace WhatWaterBecomes
         const int Rings = 256;
         public const int Sides = 128;
         const int Top = (Rings - 1) * Sides + 1;
+        const int DashRim = Rings*2/3;
         const float BallVolume = 4f * Mathf.PI / 3f;
 
         readonly Vector3[] vertices = new Vector3[Top+1];
-        // Keep a full droplet as the source of any manual morph. The thin
-        // pool at the end of a jump cannot be used for volume normalization.
-        readonly Vector3[] waterfall = new Vector3[Top+1];
+        // Don't use a drained pool or a trailing dash sheet as the source
+        // for the volume normalization of an interrupted manual morph.
+        readonly Vector3[] transient = new Vector3[Top+1];
         // Immutable reference pose for the current non-spherical shape.
         readonly Vector3[] rest = new Vector3[Top+1];
         int restForm;
@@ -89,6 +90,7 @@ namespace WhatWaterBecomes
         Vector3 RingCenter(int start) => .5f*(vertices[start]+vertices[start+Sides/2]);
         public Vector3 Bottom => RingCenter(1+3*Sides);
         public Vector3 TopPoint => RingCenter(Top-4*Sides);
+        public Vector3 DashLip(int side) => transient[1+(DashRim-1)*Sides+side];
 
         static float Ease(float a, float b, float t)
         {
@@ -97,13 +99,13 @@ namespace WhatWaterBecomes
         }
 
         public void Update(int form, float time, float pour=0, Vector3 foot=default, float landed=-1,
-                           float flight=-1, Vector3 lag=default)
+                           float flight=-1, Vector3 lag=default, float dash=0)
         {
             if (form==Ball)
             {
                 // Once fully extended, the cached droplet only serves as a
                 // starting pose if the player switches to another form.
-                if (pour<1 || restForm!=Ball || Flow.Active) BuildForm(Ball,time,flight);
+                if ((pour<1 && dash==0) || restForm!=Ball || Flow.Active) BuildForm(Ball,time,flight);
                 restForm = Ball;
             }
             else
@@ -122,10 +124,64 @@ namespace WhatWaterBecomes
                 PreserveVolume(0);
                 Mesh.uv2 = Flow.Surf;
             }
-            if (pour>0) Cascade(time,pour,foot,landed,lag,LeadingHeight(flight));
-            Mesh.vertices = pour>0 ? waterfall : vertices;
+            if (dash>0) Dash(time,dash);
+            else if (pour>0) Cascade(time,pour,foot,landed,lag,LeadingHeight(flight));
+            Mesh.vertices = dash>0 || pour>0 ? transient : vertices;
             Mesh.RecalculateNormals();
             Mesh.RecalculateBounds();
+        }
+
+        // Sweep the rings from the rounded leading drop (+Z) over a flared
+        // lip, then back inside the splash. Both sides share the same rim.
+        void Dash(float time, float amount)
+        {
+            float pull = Ease(.15f,.96f,amount);
+            float sink = Ease(0,.76f,amount);
+            // Match the crouching skin during handoff. Raising the whole
+            // rounded core here would push a second dome through the head.
+            float crouch = Ease(.12f,.43f,amount)*(1-Ease(.49f,.78f,amount));
+            var center = new Vector3(0,-.48f*sink-.26f*crouch,.355f*pull+.08f*crouch);
+            var axis = new Vector3(0,.13f*sink,-.96f+.105f*pull);
+            float flick = .23f*Mathf.Sin(8*time);
+            var plume = new Vector2(flick,1).normalized;
+            const float rim = DashRim/(float)Rings;
+            transient[0] = center-axis;
+            transient[Top] = center+axis;
+            int index = 1;
+            for (int i=1; i<Rings; i++)
+            {
+                float s = i/(float)Rings;
+                var origin = center+axis*sphere[i].y;
+                float radius = sphere[i].x*(.96f-pull*(.17f+.26f*(1-Ease(.12f,.49f,s))));
+                float lip = pull*Ease(.32f,rim,s)*(1-Ease(rim,.98f,s));
+                // Carry fine folds back from the smooth nose into the sheet.
+                float wave = 19*s-13*time;
+                float a = wave+.47f*Mathf.Sin(1.41f*wave);
+                float b = 1.81f*wave+.58f*Mathf.Cos(a);
+                var roll = new Vector4(Mathf.Sin(a),Mathf.Cos(a),Mathf.Cos(b),Mathf.Sin(b));
+                float churn = pull*Agitation*Ease(.13f,.49f,s);
+                for (int j=0; j<Sides; j++,index++)
+                {
+                    var dir = circle[j];
+                    float ridge = Vector4.Dot(angular[j],roll);
+                    float crease = Vector4.Dot(folds[j],roll);
+                    float r = radius*(1+churn*(.068f*ridge+.043f*crease)*(.81f+.35f*dir.y));
+                    // One high curling plume and smaller points spilling to
+                    // either side. Stretch the lip further than its base.
+                    float crest = Mathf.Max(0,Vector2.Dot(dir,plume));
+                    crest *= crest;
+                    crest *= crest;
+                    float points = Mathf.Max(0,.42f*angular[j].w+.40f*folds[j].x+
+                                                 .37f*folds[j].w+.12f*ridge);
+                    float plumeTip = crest*crest*crest*crest;
+                    float fringe = lip*(.28f+.42f*dir.x*dir.x+.18f*crest)
+                                 + lip*lip*(1.49f*plumeTip+(1.23f-.8f*plumeTip)*points*points*points);
+                    float x = dir.x*(r+.46f*fringe)+lip*(.08f*ridge+flick*crest);
+                    float lift = crest*(.48f*fringe+.65f*lip*(1-lip))+.19f*lip*(1+dir.y+.53f*crease);
+                    float y = (dir.y*r+lift)*(1-.34f*crouch);
+                    transient[index] = origin+new Vector3(x,y,-.44f*lip-fringe);
+                }
+            }
         }
 
         public const float RecoveryTime = .345f;
@@ -159,8 +215,8 @@ namespace WhatWaterBecomes
             float mound = Ease(.07f,.17f,age)*(1-Ease(.19f,.295f,age));
             float height = .21f+(3.76f-noseHeight)*column+.36f*mound;
             foot.y += .012f;
-            waterfall[0] = Vector3.Lerp(vertices[0],foot,pour);
-            waterfall[Top] = Vector3.Lerp(vertices[Top],foot+(Vector3.up*height+lag)*drain,pour);
+            transient[0] = Vector3.Lerp(vertices[0],foot,pour);
+            transient[Top] = Vector3.Lerp(vertices[Top],foot+(Vector3.up*height+lag)*drain,pour);
             int index = 1;
             for (int i=1; i<Rings; i++)
             {
@@ -204,7 +260,7 @@ namespace WhatWaterBecomes
                     float fingers = Mathf.Max(0,.56f*folds[j].z+.32f*angular[j].y+.38f*folds[j].y);
                     lip += ridgeHeight*(.076f+.32f*fingers*fingers);
                     var p = center + new Vector3(dir.x*r,lip,dir.y*r);
-                    waterfall[index] = Vector3.LerpUnclamped(vertices[index],foot+p*drain,pour);
+                    transient[index] = Vector3.LerpUnclamped(vertices[index],foot+p*drain,pour);
                 }
             }
         }
