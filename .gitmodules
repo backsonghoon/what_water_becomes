@@ -1,3 +1,12 @@
-[submodule "GameDevelopmentKit"]
-	path = GameDevelopmentKit
-	url = ../game-development-kit.git
+[submodule "PCGameKit"]
+	path = PCGameKit
+	url = ../pc-game-kit.git
+[submodule "SteamBridge"]
+	path = SteamBridge
+	url = ../steam-bridge.git
+[submodule "SaveKit"]
+	path = SaveKit
+	url = ../save-kit.git
+[submodule "BuildToolkit"]
+	path = BuildToolkit
+	url = ../build-toolkit.git

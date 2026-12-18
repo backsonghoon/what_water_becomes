@@ -16,9 +16,19 @@ namespace WhatWaterBecomes
             get => disposed || !lake || lake.mute;
             set
             {
-                if (lake) lake.mute = value;
-                if (movement) movement.mute = value;
+                if (disposed || Muted == value) return;
+                ApplyMute(value);
+#if UNITY_EDITOR || UNITY_STANDALONE
+                if (!PCGameKit.AudioSettingsStore.SaveMuted(value))
+                    Debug.LogWarning("Could not save the mute setting. It will apply for this session only.");
+#endif
             }
+        }
+
+        void ApplyMute(bool muted)
+        {
+            if (lake) lake.mute = muted;
+            if (movement) movement.mute = muted;
         }
 
         public LakeAudio(GameObject host)
@@ -28,6 +38,9 @@ namespace WhatWaterBecomes
             settle = Render("Gathering water", -1);
             lake = Source(host, .041f);
             movement = Source(host, .29f);
+#if UNITY_EDITOR || UNITY_STANDALONE
+            ApplyMute(PCGameKit.AudioSettingsStore.LoadMuted());
+#endif
             lake.loop = true;
             lake.clip = shore;
             lake.Play();

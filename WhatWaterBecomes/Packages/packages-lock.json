@@ -1,13 +1,33 @@
 {
   "dependencies": {
-    "com.gamedevelopmentkit.utilities": {
-      "version": "file:../../GameDevelopmentKit",
+    "com.buildtoolkit.editor": {
+      "version": "file:../../BuildToolkit",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {}
+    },
+    "com.pcgamekit.utilities": {
+      "version": "file:../../PCGameKit",
       "depth": 0,
       "source": "local",
       "dependencies": {
         "com.unity.inputsystem": "6.7.0",
         "com.unity.modules.imgui": "1.0.0"
       }
+    },
+    "com.savekit.runtime": {
+      "version": "file:../../SaveKit",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {
+        "com.unity.modules.jsonserialize": "1.0.0"
+      }
+    },
+    "com.steambridge.runtime": {
+      "version": "file:../../SteamBridge",
+      "depth": 0,
+      "source": "local",
+      "dependencies": {}
     },
     "com.unity.2d.sprite": {
       "version": "1.0.0",
