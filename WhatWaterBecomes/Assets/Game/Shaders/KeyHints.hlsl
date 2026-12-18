@@ -27,153 +27,29 @@ float roundedBox(float2 p, float2 extent, float radius)
 
 float fillShape(float d, float aa) { return 1 - smoothstep(-aa, aa, d); }
 
-// Rounded, proportional number outlines. The 6 and 9 share a rotated glyph.
 float digitGlyph(float2 p, int key)
 {
     if (key == 0) return abs(roundedBox(p,float2(4,6.45),4));
-    if (key == 1)
-        return min(stroke(p,float2(-2.8,4),float2(1,6.45)),
-                   stroke(p,float2(1,6.45),float2(1,-6.45)));
-    if (key == 2)
-    {
-        float d = arcStroke(p-float2(0,2.7),3.8,float2(.366,.9306),-1.39);
-        d = min(d, stroke(p,float2(2.78,.11),float2(-3.85,-6.4)));
-        return min(d, stroke(p,float2(-3.85,-6.4),float2(4,-6.4)));
-    }
-    if (key == 3)
-    {
-        p.y = abs(p.y);
-        float d = arcStroke(p-float2(.08,3.26),3.26,float2(.832,.5548),-1.81);
-        return min(d, stroke(p,float2(-.9,0),float2(.4,0)));
-    }
-    if (key == 4)
-    {
-        float d = stroke(p,float2(2.35,6.4),float2(2.35,-6.4));
-        d = min(d,stroke(p,float2(-4.35,-2.3),float2(2.35,6.4)));
-        return min(d,stroke(p,float2(-4.35,-2.3),float2(4.6,-2.3)));
-    }
-    if (key == 5)
-    {
-        float d = arcStroke(p+float2(0,2.6),3.9,float2(1,0),-3.2);
-        d = min(d,stroke(p,float2(-3.2,-.37),float2(-2.7,6.4)));
-        return min(d,stroke(p,float2(-2.7,6.4),float2(3.4,6.4)));
-    }
-    if (key == 6 || key == 9)
-    {
-        if (key == 9) p = -p;
-        p.y += 2.75;
-        float d = abs(length(p)-3.75);
-        return min(d,arcStroke(p-float2(5.35,0),9.1,float2(-.79,.6131),7.18));
-    }
-    if (key == 7)
-        return min(stroke(p,float2(-4,6.35),float2(4,6.35)),
-                   stroke(p,float2(4,6.35),float2(-1.7,-6.4)));
-    return min(abs(length(p-float2(0,3.46))-3.04),
-               abs(length(p+float2(0,3.07))-3.47));
+    return min(stroke(p,float2(-2.8,4),float2(1,6.45)),
+               stroke(p,float2(1,6.45),float2(1,-6.45)));
 }
 
-// Blend adjoining contours before outlining the droplet and its limbs.
-float joinContours(float a, float b, float radius)
+float dashGlyph(float2 p)
 {
-    float h = max(radius-abs(a-b),0.);
-    return min(a,b)-.25*h*h/radius;
+    // Two forward chevrons with a short, split wake.
+    p.y = abs(p.y);
+    float tip = stroke(p,float2(-4,10),float2(5,0));
+    tip = min(tip,stroke(p,float2(5,10),float2(14,0)));
+    float wake = stroke(p,float2(-15,0),float2(-1,0));
+    wake = min(wake,stroke(p,float2(-11,5),float2(-5,5)));
+    return min(tip-.55,wake);
 }
 
-float characterGlyph(float2 p)
+float ballGlyph(float2 p)
 {
-    float cap = max(length(p-float2(3.8,.65))-13.1,max(-p.y,p.x-3.8));
-    cap = joinContours(cap,length(p-float2(3.8,11.87))-1.94,1.65);
-    float body = roundedBox(p+float2(0,3.05),float2(9.4,7.95),4.8);
-    body = joinContours(body,cap,4.6);
-    p.x = abs(p.x);
-    float arm = stroke(p,float2(6.7,1.1),float2(11.65,-3.36))-2.3;
-    float foot = stroke(p,float2(5.5,-10.67),float2(6.6,-10.4))-2.63;
-    body = joinContours(joinContours(body,arm,1.5),foot,.8);
-    float eye = length((p-float2(2.56,.55))*float2(1,.51))-.08;
-    return min(abs(body),eye);
-}
-
-float formGlyph(float2 p, int key)
-{
-    if (key == 0)
-    {
-        float d = abs(length(p)-11.35);
-        d = min(d,arcStroke(p,7.85,float2(-.707107,.707107),6.65));
-        return min(d,length(p-float2(-7.7,.1))-.19);
-    }
-    // Most icons share the diagonal of the floating form.
-    float2 q = .70710678 * float2(p.x-p.y,p.x+p.y);
-    if (key == 2)
-    {
-        q.x = abs(q.x);
-        float d = stroke(q,float2(0,17),float2(3.2,11.7));
-        d = min(d,stroke(q,float2(3.2,11.7),float2(2.6,-4)));
-        d = min(d,stroke(q,float2(0,-4),float2(7.3,-4)));
-        d = min(d,stroke(q,float2(7.3,-4),float2(8.1,-2.65)));
-        d = min(d,stroke(q,float2(0,-4),float2(0,-12.7)));
-        return min(d,abs(length(q+float2(0,14.6))-1.9));
-    }
-    if (key == 3)
-    {
-        q.x = abs(q.x);
-        float d = stroke(q,float2(0,17.5),float2(4.25,5.95));
-        d = min(d,stroke(q,float2(4.25,5.95),float2(0,2.65)));
-        d = min(d,stroke(q,float2(0,2.65),float2(0,-17.2)));
-        return min(d,stroke(q,float2(0,-.7),float2(2.1,-.7)));
-    }
-    if (key == 4)
-    {
-        // Opposing crescent outlines.
-        q = float2(.866*p.x-.5*p.y,.5*p.x+.866*p.y);
-        float d = stroke(q,float2(0,-14),float2(0,11.2));
-        q = float2(abs(q.x),abs(q.y-6.15));
-        d = min(d,stroke(q,float2(0,2.55),float2(4,2.55)));
-        d = min(d,stroke(q,float2(4,2.55),float2(9.5,7.65)));
-        return min(d,arcStroke(q+float2(.1,0),12.28,float2(1,0),9.6));
-    }
-    if (key == 5)
-    {
-        float d = stroke(q,float2(0,-16.8),float2(0,3));
-        q.x = abs(q.x);
-        d = min(d,stroke(q,float2(0,-14.3),float2(1.95,-14.3)));
-        q.y -= 8.25;
-        d = min(d,abs(roundedBox(q,float2(10.45,5.25),1.45)));
-        return min(d,stroke(q,float2(6.55,-5.25),float2(6.55,5.25)));
-    }
-    if (key == 6)
-    {
-        // Two offset arcs meet at the tip of a sweeping crescent.
-        float d = stroke(p,float2(-6,-13),float2(4.5,13));
-        d = min(d,arcStroke(p-float2(1.051,-1.183),13.077,float2(-.47059,.88235),5.421));
-        d = min(d,arcStroke(p-float2(-.341,-4.989),12.036,float2(-.32591,.9454),6.626));
-        return min(d,stroke(p,float2(9,9.2),float2(7,4.55)));
-    }
-    if (key == 7)
-    {
-        float d = stroke(q,float2(0,-17),float2(0,-3.25));
-        q.y -= 6.5;
-        d = min(d,abs(length(q)-2.52));
-        // Reflect eight sectors into the first half of a spike.
-        float2 a = abs(q);
-        float2 b = abs(float2(a.x-a.y,a.x+a.y))*.70710678;
-        float x = max(max(a.x,a.y),b.y);
-        float y = min(min(a.x,a.y),b.x);
-        return min(d,stroke(float2(x,y),float2(9.95,0),float2(5.92,2.452)));
-    }
-    if (key == 8)
-    {
-        q.x = abs(q.x);
-        float d = arcStroke(q+float2(0,10.7),19.55,float2(0,1),10.7);
-        d = min(d,stroke(q,float2(16.35,0),float2(0,-11.75)));
-        d = min(d,stroke(q,float2(0,-13.4),float2(0,15.35)));
-        return min(d,stroke(q,float2(0,15.35),float2(3.5,11.95)));
-    }
-    q = float2(abs(.866*p.x-.5*p.y),.5*p.x+.866*p.y);
-    float d = stroke(q,float2(0,-14.5),float2(0,14.6));
-    d = min(d,stroke(q,float2(0,14.6),float2(2.25,11.35)));
-    d = min(d,stroke(q,float2(0,.3),float2(5.55,3.45)));
-    d = min(d,stroke(q,float2(5.55,3.45),float2(8.25,11)));
-    return min(d,stroke(q,float2(8.25,11),float2(4.85,9.2)));
+    float d = abs(length(p)-11.35);
+    d = min(d,arcStroke(p,7.85,float2(-.707107,.707107),6.65));
+    return min(d,length(p-float2(-7.7,.1))-.19);
 }
 
 float soundGlyph(float2 p)
@@ -206,11 +82,10 @@ float4 DrawHints(float2 uv)
     float aa = .67 / scale;
     float2 p = at - float2(size.x*.5,60);
     // Only the nearest slot is evaluated. Icon and digit work stays in the strip.
-    [branch] if (abs(p.y)<42 && abs(p.x)<325)
+    [branch] if (abs(p.y)<42 && abs(p.x)<65)
     {
-        int slot = (int)floor(p.x/65.+5.);
-        int key = slot == 9 ? 0 : slot+1;
-        p.x -= 65.*(slot-4.5);
+        int key = p.x < 0 ? 1 : 0;
+        p.x -= key == 1 ? -32.5 : 32.5;
         float chosen = _Control.x == key ? 1. : 0.;
         float hover = _Control.y == key ? 1. : 0.;
         float panel = roundedBox(p,float2(29,35),13);
@@ -230,7 +105,7 @@ float4 DrawHints(float2 uv)
         if (p.y > -7)
         {
             float2 mark = p-float2(0,10);
-            float icon = key == 1 ? characterGlyph(mark) : formGlyph(mark,key);
+            float icon = key == 1 ? dashGlyph(mark) : ballGlyph(mark);
             c = lerp(c,float4(ink,1),fillShape(icon-weight,aa));
         }
         else

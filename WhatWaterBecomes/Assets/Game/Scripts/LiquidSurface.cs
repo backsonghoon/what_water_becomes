@@ -286,7 +286,7 @@ namespace WhatWaterBecomes
             float half = length*.5f;
             // Stretch the trailing pole upon release, then flatten briefly at
             // the apex. Reverse the taper before feeding the falling column.
-            float pull = flight<0 ? 0 : .41f*Ease(0,.18f,flight)*(1-Ease(.19f,.47f,flight))
+            float pull = flight<0 ? 0 : .066f*Ease(.13f,.29f,flight)*(1-Ease(.29f,.47f,flight))
                          -.071f*Ease(.28f,.47f,flight)+.44f*Ease(.5f,.8f,flight);
             float taper = pull*(.36f-.72f*Ease(.4f,.66f,flight));
             vertices[0] = new Vector3(form==Bow ? BowArc(1) : 0,-half,0);

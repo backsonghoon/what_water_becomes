@@ -15,6 +15,7 @@ namespace WhatWaterBecomes
         [SerializeField, Min(1)] float gravity = 26;
 
         const float FormResetSpeed = 900;
+        const float DashDuration = .26f;
         static readonly int Idle = Animator.StringToHash("Base Layer.Idle");
         static readonly int Walk = Animator.StringToHash("Base Layer.Walk");
         static readonly int Jump = Animator.StringToHash("Base Layer.Jump");
@@ -28,6 +29,8 @@ namespace WhatWaterBecomes
         };
         readonly Vector4[] trail = new Vector4[Trail.Length];
         Vector4 launch, landing;
+        Vector3 dashTravel;
+        float dashProgress = 1;
         float verticalSpeed, launchSpeed, sampleAge;
         int animationState;
 
@@ -57,6 +60,7 @@ namespace WhatWaterBecomes
         internal Vector3 Velocity { get; private set; }
         internal Vector3 RunVelocity => Vector3.ClampMagnitude(Velocity/Mathf.Max(.01f,speed),1);
         internal bool Grounded => motor && motor.isGrounded;
+        internal bool Dashing => dashProgress<1;
 
         void Awake()
         {
@@ -73,6 +77,7 @@ namespace WhatWaterBecomes
             animationState = 0;
             WalkLift = 0;
             JumpProgress = -1;
+            dashProgress = 1;
             Velocity = Vector3.zero;
             launch = landing = default;
             sampleAge = 0;
@@ -83,15 +88,27 @@ namespace WhatWaterBecomes
 
         // WaterMorph calls this after selecting a form, before updating the
         // water and camera, so all three use this frame's position.
-        public void Step(Camera view, bool playable, float dt)
+        public void Step(Camera view, bool playable, float dt, bool dashPressed = false)
         {
             var keys = Keyboard.current;
             Vector3 direction = Vector3.zero;
             var start = transform.position;
             launch.z += dt;
             landing.z += dt;
-            if (!playable) JumpProgress = -1;
-            if (playable && keys != null)
+            if (!playable)
+            {
+                JumpProgress = -1;
+                dashProgress = 1;
+            }
+            else if (dashPressed && Grounded && !Dashing)
+            {
+                // The prototype texture spans two grid squares per world-space repeat.
+                float tiling = Mathf.Abs(ground.sharedMaterial.GetTextureScale("_BaseMap").x);
+                dashTravel = transform.forward * (tiling>0 ? 1/tiling : 5.2f);
+                dashProgress = 0;
+                sampleAge = 0;
+            }
+            if (playable && !Dashing && keys != null)
             {
                 float x = keys.dKey.ReadValue()-keys.aKey.ReadValue();
                 float z = keys.wKey.ReadValue()-keys.sKey.ReadValue();
@@ -120,13 +137,24 @@ namespace WhatWaterBecomes
             }
 
             var next = start + direction*(speed*dt);
+            if (Dashing)
+            {
+                // Sample cumulative travel, not speed: the last step ends exactly
+                // two squares ahead, even if the frame straddles the end.
+                float from = Mathf.Sin(dashProgress*Mathf.PI*.5f);
+                dashProgress = Mathf.Min(1,dashProgress+dt/DashDuration);
+                next += dashTravel*(Mathf.Sin(dashProgress*Mathf.PI*.5f)-from);
+            }
             var bounds = ground.bounds;
             float margin = motor.radius + .4f;
+            var intended = next;
             next.x = Mathf.Clamp(next.x,bounds.min.x+margin,bounds.max.x-margin);
             next.z = Mathf.Clamp(next.z,bounds.min.z+margin,bounds.max.z-margin);
+            if (next!=intended) dashProgress = 1;
             next.y += (verticalSpeed - .5f*gravity*dt)*dt;
             bool falling = !motor.isGrounded && verticalSpeed < 0;
             CollisionFlags hits = motor.Move(next-start);
+            if ((hits & CollisionFlags.Sides)!=0) dashProgress = 1;
             var delta = transform.position-start;
             Velocity = new Vector3(delta.x,0,delta.z)/dt;
             verticalSpeed -= gravity*dt;
@@ -167,7 +195,7 @@ namespace WhatWaterBecomes
         internal void DrawGround(float t, float dt, bool playable, float contact, float run)
         {
             if (dt<=0) return;
-            const float interval = .14f;
+            float interval = Dashing ? .05f : .14f;
             Vector3 p = Feet;
             // The course only cuts away surfaces between the camera and the player.
             Shader.SetGlobalVector(CoursePlayer,new Vector4(p.x,p.y,p.z,1));
@@ -175,12 +203,12 @@ namespace WhatWaterBecomes
             if (height>0) contact = 0;
             for (int i=0; i<trail.Length; i++) trail[i].z += dt;
             sampleAge += dt;
-            if (sampleAge>=interval)
+            while (sampleAge>=interval)
             {
                 sampleAge -= interval;
                 for (int i=trail.Length-1; i>0; i--) trail[i] = trail[i-1];
                 Vector3 q = p-Velocity*sampleAge;
-                trail[0] = new Vector4(q.x,q.z,sampleAge,contact*run);
+                trail[0] = new Vector4(q.x,q.z,sampleAge,contact*run*(Dashing ? 1.6f : 1));
             }
             for (int i=0; i<trail.Length; i++) footprints.SetVector(Trail[i],trail[i]);
             footprints.SetVector("_Player",new Vector4(p.x,p.z,height,playable ? 1 : 0));

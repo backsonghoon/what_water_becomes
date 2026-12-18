@@ -2,7 +2,7 @@ using UnityEngine;
 
 namespace WhatWaterBecomes
 {
-    // Form indices match the number keys. Only weapons use sampled profiles.
+    // Stable indices for the morph weights and sampled weapon profiles.
     internal static class WaterForms
     {
         public const int Count = 10;

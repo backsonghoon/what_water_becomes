@@ -11,7 +11,7 @@ namespace WhatWaterBecomes
         readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
         readonly Transform left, right, tip;
         Vector3 velocity, current, offset, rate;
-        float nextBurst, nextDrip, release, releasedSize, size;
+        float nextBurst, nextDrip, release, releasedSize, size, dash;
         int bead;
         public Vector3 Current => current;
 
@@ -93,13 +93,19 @@ namespace WhatWaterBecomes
             {
                 pool.enabled = false;
                 velocity = current = offset = rate = default;
+                dash = 0;
                 skin.SetVector("_Current",Vector4.zero);
                 skin.SetVector("_Slosh",Vector4.zero);
                 return;
             }
             Vector3 ground = player.Feet;
-            Vector3 impulse = velocity-player.Velocity;
-            velocity = player.Velocity;
+            bool kickOff = player.Dashing && dash==0;
+            dash = Mathf.MoveTowards(dash,player.Dashing ? 1 : 0,dt*(player.Dashing ? 18 : 8));
+            // Let spray follow the full path without throwing the skin or
+            // shoulder droplets forward at the controller's peak dash speed.
+            var motion = Vector3.ClampMagnitude(player.Velocity,5.5f);
+            Vector3 impulse = velocity-motion;
+            velocity = motion;
             Slosh(impulse,dt);
             current = Vector3.Lerp(current,player.RunVelocity,1-Mathf.Exp(-12*dt));
             float run = current.magnitude;
@@ -110,42 +116,51 @@ namespace WhatWaterBecomes
             float rebound = age<.22f ? 0 : Mathf.Sin(22*(age-.22f))*Mathf.Exp(-8*(age-.22f));
             skin.SetVector("_Current",new Vector4(current.x,current.z,run,lift));
             skin.SetVector("_Slosh",new Vector4(offset.x,offset.z,heave,rebound));
-            skin.SetVector("_Facing",player.transform.forward);
+            var facing = player.transform.forward;
+            skin.SetVector("_Facing",new Vector4(facing.x,facing.y,facing.z,dash));
 
             float touch = player.Grounded ? gather : 0;
             player.DrawGround(t,dt,playable,touch,run);
             if (launched)
             {
-                release = t;
+                release = t-dt;
                 // Keep the roots of the takeoff jets joined even when a
                 // quick second jump starts before the feet have reformed.
                 releasedSize = Mathf.Max(size,.72f);
-                spray.Takeoff(player.TakeoffPoint,velocity);
+                spray.Takeoff(player.TakeoffPoint,velocity,dt);
             }
             if (dt>0 && playable && touch>.5f)
             {
                 float kick = impulse.magnitude;
-                if (kick>1.35f && t>=nextBurst)
+                if (kickOff)
+                {
+                    spray.Slosh(ground-player.Velocity*dt,-facing,touch);
+                    nextBurst = t+.105f;
+                }
+                else if (!player.Dashing && kick>1.35f && t>=nextBurst)
                 {
                     spray.Slosh(ground,impulse/kick,touch*Mathf.Clamp01(kick/4.7f));
                     nextBurst = t+.105f;
                 }
                 // Only the water at the feet spreads until the shoulders reappear.
                 float emerged = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.78f,1,touch));
-                spray.Wake(ground,velocity,touch*player.RunVelocity.magnitude,emerged*run,dt);
+                spray.Wake(ground,player.Velocity,touch*player.RunVelocity.magnitude,emerged*run,dt,player.Dashing);
                 if (t>=nextDrip && touch>.98f) Drip(spray,ground,t,run);
             }
 
             // The last of the film stays at the launch point, pulled into
             // the rising spray. It must not follow an airborne controller.
             size = touch;
+            float crown = 0;
             if (flight>=0 && flight<1)
             {
                 ground = player.TakeoffPoint;
-                size = releasedSize*(1-Mathf.SmoothStep(0,1,(t-release)/.22f));
+                float elapsed = t-release;
+                crown = Mathf.SmoothStep(0,1,elapsed/.108f)*(1-Mathf.SmoothStep(0,1,(elapsed-.13f)/.16f));
+                size = releasedSize*(1-Mathf.SmoothStep(0,1,(elapsed-.14f)/.22f));
             }
             pool.enabled = size>.015f;
-            if (pool.enabled) Film(ground,t,heave,run);
+            if (pool.enabled) Film(ground,t,heave,run,crown);
         }
 
         void Drip(WaterSplash spray, Vector3 ground, float t, float run)
@@ -165,7 +180,7 @@ namespace WhatWaterBecomes
             spray.Drip(p,speed,ground.y,crown ? .081f : .061f);
         }
 
-        void Film(Vector3 ground, float t, float heave, float run)
+        void Film(Vector3 ground, float t, float heave, float run, float crown)
         {
             pool.transform.SetPositionAndRotation(ground,Quaternion.identity);
             vertices[0] = Vector3.up*(.19f*size);
@@ -183,6 +198,10 @@ namespace WhatWaterBecomes
                 float lobes = Mathf.Max(0,.54f*roll+.59f*edge);
                 float height = .044f+.17f*surge+.075f*lobes*lobes
                              + .10f*Mathf.Max(0,forward)+.08f*(run+heave)*lobes;
+                // The opening rim stretches out under the jets and breaks
+                // into uneven points before the remaining film drains.
+                reach += crown*(.31f+.10f*edge);
+                height += crown*(.08f+.15f*lobes*lobes);
                 for (int k=0; k<Profile.Length; k++)
                 {
                     var section = Profile[k];

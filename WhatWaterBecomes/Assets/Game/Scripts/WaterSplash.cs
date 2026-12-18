@@ -19,7 +19,7 @@ namespace WhatWaterBecomes
         struct Sheet
         {
             public Vector3 root, velocity, along, across, normal;
-            public float length, width, bend, curl, roll, seed, spin, age, life;
+            public float length, width, bend, curl, roll, seed, spin, age, life, sweep;
             public bool wide, impact, airborne;
         }
         struct Jet
@@ -244,7 +244,7 @@ namespace WhatWaterBecomes
         // The root either slides over the floor or falls from an airborne
         // starting height. Droplets leave the moving edge at different times.
         void Crest(Vector3 ground, Vector3 reach, Vector3 drift, float width, float life,
-                   int beads, float age=0, float height=0)
+                   int beads, float age=0, float height=0, float sweep=0)
         {
             if (sheetCount>=MaxSheets) return;
             var across = Vector3.Cross(reach,Vector3.up).normalized;
@@ -252,7 +252,7 @@ namespace WhatWaterBecomes
             var fan = new Sheet {
                 wide = width>.14f, impact = height==0, airborne = height>0,
                 root = ground+Vector3.up*(height+.025f),
-                length = reach.magnitude, width = width, age = age, life = life,
+                length = reach.magnitude, width = width, age = age, life = life, sweep = sweep,
                 along = along, across = across, normal = Vector3.Cross(across,along),
                 velocity = Launch(drift-Vector3.up*height,life),
                 bend = Range(.04f,.25f), curl = Range(-.33f,.33f),
@@ -281,7 +281,7 @@ namespace WhatWaterBecomes
 
         // Emit at fixed distances along the actual path. Backdate each crest
         // within this frame so the two sides stay staggered even at low FPS.
-        public void Wake(Vector3 ground, Vector3 velocity, float strength, float runoff, float dt)
+        public void Wake(Vector3 ground, Vector3 velocity, float strength, float runoff, float dt, bool dashing)
         {
             const float spacing = .23f;
             float speed = velocity.magnitude;
@@ -297,14 +297,27 @@ namespace WhatWaterBecomes
                 var side = Vector3.Cross(forward,Vector3.up)*wakeSide;
                 var back = (side*Range(.66f,1.28f)-forward).normalized;
                 var foot = at+side*.5f-forward*.13f;
-                var reach = back*Range(.83f,1.32f)+Vector3.up*Range(.18f,.72f);
-                Crest(foot,reach*strength,back*(.94f*strength),Range(.15f,.31f)*strength,
-                      Range(.29f,.37f),8,age);
+                if (dashing)
+                {
+                    // Break up the two sides of the wake: low fans skim the
+                    // ground while occasional narrow tips peel off the flanks.
+                    float lift = Range(0,1);
+                    foot += side*Range(-.28f,.25f)-forward*Range(0,.38f);
+                    var reach = back*Range(.52f,1.39f)+Vector3.up*(.18f+lift*lift*1.14f);
+                    var drift = side*Range(.66f,1.58f)-forward*Range(.1f,.72f);
+                    Crest(foot,reach*strength,drift,(.36f-.25f*lift)*strength,Range(.23f,.4f),12,age);
+                }
+                else
+                {
+                    var reach = back*Range(.83f,1.32f)+Vector3.up*Range(.18f,.72f);
+                    Crest(foot,reach*strength,back*(.94f*strength),Range(.15f,.31f)*strength,
+                          Range(.29f,.37f),8,age);
+                }
 
                 // A heavier drop rolls off the flank with some forward momentum.
                 if (dropCount>=MaxDrops) continue;
                 var origin = at+side*Range(1.02f,1.27f)+Vector3.up*Range(.72f,1.18f);
-                var end = at+side*Range(1.39f,1.92f)+velocity*Range(.04f,.17f);
+                var end = at+side*Range(1.39f,1.92f)+forward*(Mathf.Min(speed,5.5f)*Range(.04f,.17f));
                 float flight = Range(.36f,.52f);
                 drops[dropCount++] = new Drop {
                     origin = origin, velocity = Launch(end-origin,flight), radius = Range(.038f,.072f)*strength,
@@ -364,22 +377,31 @@ namespace WhatWaterBecomes
             }
         }
 
-        public void Takeoff(Vector3 ground, Vector3 velocity)
+        public void Takeoff(Vector3 ground, Vector3 velocity, float age)
         {
             if (draining) return;
-            const int count = 15;
             float offset = Range(0,2*Mathf.PI);
+            // A few curling, split lips rise from the footprint. Keep most
+            // of the displaced water low and send it out along the floor.
+            const int count = 17;
             for (int i=0; i<count; i++)
             {
                 float angle = offset+(i+Range(-.33f,.33f))*2*Mathf.PI/count;
                 var radial = new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle));
-                // Tall tongues follow the rising core, shorter ones peel away.
-                bool tall = i%3==0;
-                var reach = tall ? radial*.48f+Vector3.up*Range(1.52f,2.14f) :
-                                   radial*Range(.61f,1.14f)+Vector3.up*Range(.36f,.95f);
-                var drift = tall ? velocity*.19f+radial*.25f : velocity*.04f+radial*.69f;
-                Crest(ground+radial*.41f,reach,drift,Range(.1f,.29f),
-                      tall ? Range(.36f,.46f) : Range(.27f,.36f),12);
+                if (i%5==0)
+                {
+                    float h = i==0 ? 2.18f : Range(1.26f,1.95f);
+                    var reach = radial*Range(.38f,.68f)+Vector3.up*h;
+                    var drift = velocity*.16f+radial*.34f;
+                    Crest(ground+radial*.34f,reach,drift,Range(.16f,.24f),Range(.38f,.46f),18,
+                          age,sweep:(i%2==0 ? 1 : -1)*Range(.82f,1.16f));
+                }
+                else
+                {
+                    var reach = radial*Range(.52f,1.16f)+Vector3.up*Range(.16f,.85f);
+                    var drift = velocity*.04f+radial*Range(.52f,.97f);
+                    Crest(ground+radial*.53f,reach,drift,Range(.09f,.27f),Range(.26f,.36f),10,age);
+                }
             }
         }
 
@@ -665,6 +687,18 @@ namespace WhatWaterBecomes
             center = s.root + Offset(s.velocity,s.age) + scale*(
                 axis*(u+.52f*t*(u-.45f)) + span*(s.curl*arc+chop*u*ripple)
                 + up*(s.bend*(arc-.29f*Mathf.Sin(4.5f*u))+chop*u*Mathf.Sin(21*u+fold)));
+            if (s.sweep!=0)
+            {
+                // Bend a rising sheet sideways, then curl its tip back over
+                // the rim. Lip() samples this same curve to release droplets.
+                float phase = 6.8f*u-1.6f*t;
+                float hook = Ease(.68f,1,u);
+                Vector3 radial = Vector3.Cross(Vector3.up,s.across);
+                float sweep = .26f*Mathf.Sin(phase)*Ease(0,.35f,u)+.14f*hook;
+                center += scale*(s.across*(s.sweep*sweep)
+                               + radial*(.19f*Mathf.Sin(3.7f*u)-.11f*hook)
+                               - Vector3.up*(.19f*hook*hook));
+            }
             if (s.impact) center.y = Mathf.Lerp(s.root.y,center.y,Ease(0,.68f,u));
             float growth = Mathf.Min(1,s.length*2.2f);
             float width = growth*shrink*s.width;

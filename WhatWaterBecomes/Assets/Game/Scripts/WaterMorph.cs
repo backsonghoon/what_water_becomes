@@ -43,7 +43,7 @@ namespace WhatWaterBecomes
         const float PourStart = .54f;
         const int NoHit = -1;
         int hover = NoHit;
-        bool viewInitialized, dragging, hidden;
+        bool viewInitialized, dragging, hidden, dashRequested;
 
         void OnEnable()
         {
@@ -86,6 +86,7 @@ namespace WhatWaterBecomes
 
         void OnDisable()
         {
+            dashRequested = false;
             if (Application.IsPlaying(gameObject) && sound!=null)
             {
                 transform.localPosition = anchor;
@@ -164,8 +165,29 @@ namespace WhatWaterBecomes
             if (!Application.IsPlaying(gameObject) || surface == null) return;
             ReadControls();
             float dt = Mathf.Min(Time.deltaTime,.08f);
-            if (player && player.isActiveAndEnabled && dt>0) player.Step(view,Form==Character,dt);
+            if (player && player.isActiveAndEnabled && dt>0)
+            {
+                // Finish gathering after a landing or a return from the water
+                // before launching, so the face is visible throughout the dash.
+                bool dash = dashRequested && weights[Character]>=.9f;
+                player.Step(view,Form==Character,dt,dash);
+                if (dash || !player.Grounded || Form!=Character) dashRequested = false;
+            }
             Advance(dt);
+        }
+
+        void UseSlot(int key)
+        {
+            if (key==0)
+            {
+                dashRequested = false;
+                SelectForm(Form==Ball ? Character : Ball);
+            }
+            else if (key==1 && player && player.isActiveAndEnabled && player.Grounded && !player.Dashing)
+            {
+                SelectForm(Character);
+                dashRequested = true;
+            }
         }
 
         // Keep the pointer bounds in sync with the vector shapes in KeyHints.hlsl.
@@ -179,11 +201,9 @@ namespace WhatWaterBecomes
             tool.x += 54;
             if (tool.sqrMagnitude <= 22*22) return 11;
             float x = pos.x - size.x*.5f;
-            int slot = Mathf.FloorToInt(x/65+5);
-            if (slot<0 || slot>=Count) return NoHit;
-            float dx = Mathf.Max(0,Mathf.Abs(x-(slot-4.5f)*65)-16);
+            float dx = Mathf.Max(0,Mathf.Abs(Mathf.Abs(x)-32.5f)-16);
             float dy = Mathf.Max(0,Mathf.Abs(pos.y-60)-22);
-            return dx*dx+dy*dy <= 13*13 ? (slot+1)%Count : NoHit;
+            return dx*dx+dy*dy <= 13*13 ? (x<0 ? 1 : 0) : NoHit;
         }
 
         void ReadControls()
@@ -194,11 +214,10 @@ namespace WhatWaterBecomes
 #if UNITY_STANDALONE && !UNITY_EDITOR
                 if (keys.escapeKey.wasPressedThisFrame) Application.Quit();
 #endif
-                for (int i=0; i<Count-1; i++)
-                    if (keys[Key.Digit1+i].wasPressedThisFrame || keys[Key.Numpad1+i].wasPressedThisFrame)
-                        SelectForm(i+1);
-                if (keys.digit0Key.wasPressedThisFrame || keys.numpad0Key.wasPressedThisFrame)
-                    SelectForm(Ball);
+                if (keys.digit1Key.wasPressedThisFrame || keys.numpad1Key.wasPressedThisFrame)
+                    UseSlot(1);
+                else if (keys.digit0Key.wasPressedThisFrame || keys.numpad0Key.wasPressedThisFrame)
+                    UseSlot(0);
                 if (keys.mKey.wasPressedThisFrame) sound.Muted = !sound.Muted;
                 if (keys.hKey.wasPressedThisFrame) hidden = !hidden;
                 if (keys.rKey.wasPressedThisFrame) ResetView();
@@ -214,7 +233,7 @@ namespace WhatWaterBecomes
                 dragging = hover == NoHit;
                 if (hover == 10) sound.Muted = !sound.Muted;
                 else if (hover == 11) ResetView();
-                else if (hover != NoHit) SelectForm(hover);
+                else if (hover != NoHit) UseSlot(hover);
             }
             // Some pointing devices report position without a matching raw delta.
             // Include the last movement when the button is released between frames.
@@ -282,16 +301,17 @@ namespace WhatWaterBecomes
 
             // The rig has different topology. Draw it out of the wave's core
             // while retaining the unscaled surface for an interrupted morph.
-            float pour = 0, footHeight = 0;
+            float pour = 0, footHeight = 0, tuck = 0;
             float cascadeAge = landed;
             Vector3 foot = default;
             if (jumping)
             {
                 // Keep the input slot on the player. Only the visible weights
                 // change, so a manual selection can still interrupt the jump.
-                // One easing per transition. The core fills while the arms
-                // retract, and the returning body rises through the column.
-                float form = landed<0 ? takeoff*(1-Mathf.SmoothStep(0,1,(flight-.015f)/.23f)) :
+                // Fold the limbs through the ascent. Keep the rig at full size
+                // until its outline has rounded and the liquid core can take over.
+                tuck = landed<0 ? Mathf.InverseLerp(.04f,.46f,flight) : 0;
+                float form = landed<0 ? takeoff*(1-Mathf.SmoothStep(0,1,(tuck-.67f)/.33f)) :
                     Mathf.SmoothStep(0,1,Mathf.InverseLerp(.062f,LiquidSurface.RecoveryTime,landed));
                 weights[Character] = form;
                 weights[Ball] = 1-form;
@@ -327,10 +347,20 @@ namespace WhatWaterBecomes
             if (player && contact!=null)
                 contact.Update(player,spray,properties,t,dt,Form==Character,gather,jumping,launched);
             float collapse = gather*gather;
-            if (jumping) collapse = (1-Mathf.Sqrt(1-collapse*collapse))*(1-pour);
+            if (jumping)
+            {
+                // Start a quick re-jump with the liquid already present. A full
+                // launch keeps the new sphere behind the eyes as the feet lift.
+                float body = landed<0 ? takeoff*takeoff : collapse;
+                float fill = Mathf.SmoothStep(0,1,(tuck-.25f)/.56f);
+                collapse = (1-Mathf.Sqrt(1-body*body))*(1-fill)*(1-pour);
+            }
             if (jumping || water.enabled || flow.Active)
             {
-                surface.Agitation = motion;
+                // Match the rounded skin at handoff, then let waves travel
+                // freely again once the character is inside the droplet.
+                surface.Agitation = jumping && landed<0 ?
+                    motion*Mathf.Lerp(.24f,1,Mathf.SmoothStep(0,1,(tuck-.70f)/.30f)) : motion;
                 // Let the tail trail behind a running jump. The core and its
                 // peeling side streams share this curve in their own spaces.
                 Vector3 lag = pour>0 ? -.91f*contact.Current*(1-Mathf.SmoothStep(0,1,cascadeAge/.19f)) : default;
@@ -350,7 +380,8 @@ namespace WhatWaterBecomes
 
             properties.SetFloat("_Clock",t);
             properties.SetFloat("_Spray",0);
-            properties.SetFloat("_Phase",Blend);
+            // Turn the skinned surface clear before the two meshes meet.
+            properties.SetFloat("_Phase",Blend*(1-Mathf.SmoothStep(0,1,(tuck-.36f)/.32f)));
             properties.SetFloat("_Filament",0);
             properties.SetFloat("_Spine",weights[Sword]+weights[Spear]);
             properties.SetFloat("_Surge",flow.Surge);
@@ -358,9 +389,11 @@ namespace WhatWaterBecomes
             properties.SetFloat("_Contraction",collapse);
             properties.SetFloat("_Cascade",pour);
             properties.SetFloat("_PlayerJump",jumping ? 1 : 0);
+            properties.SetFloat("_JumpTuck",tuck);
             water.SetPropertyBlock(properties);
             ShowCharacter(gather,footHeight);
-            properties.SetVector("_Control",new Vector4(Form,hover,sound.Muted ? 1 : 0,hidden ? 0 : 1));
+            int activeKey = player && player.Dashing ? 1 : Form==Ball ? 0 : NoHit;
+            properties.SetVector("_Control",new Vector4(activeKey,hover,sound.Muted ? 1 : 0,hidden ? 0 : 1));
             controls.SetPropertyBlock(properties);
             float thread = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.84f,1,weights[Bow]));
             filament.enabled = thread > .001f;
