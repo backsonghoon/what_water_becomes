@@ -27,11 +27,52 @@ float roundedBox(float2 p, float2 extent, float radius)
 
 float fillShape(float d, float aa) { return 1 - smoothstep(-aa, aa, d); }
 
-float digitGlyph(float2 p, int key)
+// Five evenly spaced, single-stroke capitals below each action.
+float keyLabel(float2 p, int key)
 {
-    if (key == 0) return abs(roundedBox(p,float2(4,6.45),4));
-    return min(stroke(p,float2(-2.8,4),float2(1,6.45)),
-               stroke(p,float2(1,6.45),float2(1,-6.45)));
+    if (key==0) return abs(roundedBox(p,float2(4,6.45),4));
+    int column = clamp((int)floor(p.x/11+2.5),0,4);
+    p.x -= (column-2)*11;
+    float2 q = float2(p.x,abs(p.y));
+    float bar = stroke(q,float2(-3.3,5.5),float2(3.3,5.5));
+    float stem = stroke(p,float2(-3.3,-5.5),float2(-3.3,5.5));
+    float middle = stroke(p,float2(-3.3,0),float2(3.3,0));
+    if (column==0) // S
+    {
+        if (p.y<0) p = -p;
+        float curve = arcStroke(p-float2(-.65,2.75),2.75,float2(-1,0),0);
+        return min(curve,min(stroke(p,float2(-.65,5.5),float2(3.1,5.5)),
+                             stroke(p,float2(-.65,0),float2(.65,0))));
+    }
+    if (key==1) // H I F T
+    {
+        if (column==1) return min(middle,stroke(abs(p),float2(3.3,0),float2(3.3,5.5)));
+        if (column==2) return min(stroke(q,float2(-2.65,5.5),float2(2.65,5.5)),abs(p.x)+max(0,q.y-5.5));
+        float top = stroke(p,float2(-3.3,5.5),float2(3.3,5.5));
+        if (column==3) return min(stem,min(top,middle));
+        return min(top,stroke(p,float2(0,-5.5),float2(0,5.5)));
+    }
+    if (column==1) // P
+    {
+        float bowl = arcStroke(p-float2(.55,2.75),2.75,float2(1,0),0);
+        return min(min(stem,bowl),stroke(float2(p.x,abs(p.y-2.75)),float2(-3.3,2.75),float2(.55,2.75)));
+    }
+    if (column==2) // A
+        return min(stroke(float2(abs(p.x),p.y),float2(0,5.5),float2(3.8,-5.5)),
+                   stroke(p,float2(-2.45,-1.9),float2(2.45,-1.9)));
+    if (column==3) // C
+        return max(abs(roundedBox(p,float2(3.5,5.5),3.25)),min(p.x+1,4.7-abs(p.y)));
+    return min(bar,min(stem,middle)); // E
+}
+
+float jumpGlyph(float2 p)
+{
+    p.x = abs(p.x);
+    float arrow = min(stroke(p,float2(0,12),float2(8,4)),
+                      stroke(p,float2(0,12),float2(0,-5)));
+    float wave = stroke(p,float2(0,-10),float2(8,-10));
+    wave = min(wave,stroke(p,float2(8,-10),float2(12,-8)));
+    return min(arrow-.54,wave);
 }
 
 float dashGlyph(float2 p)
@@ -52,17 +93,6 @@ float ballGlyph(float2 p)
     return min(d,length(p-float2(-7.7,.1))-.19);
 }
 
-float soundGlyph(float2 p)
-{
-    float d = 99;
-    [unroll] for (int k=0; k<5; k++)
-    {
-        float h = _Control.z>.5 ? 1. : 2.5 + 4.2*sin(.785398*k) + 1.28*sin(_Time.y*3.4+k*2.4);
-        d = min(d, roundedBox(p-float2((k-2)*4.25,0),float2(.95,h),.9));
-    }
-    return d;
-}
-
 float resetGlyph(float2 p)
 {
     float d = arcStroke(p,8.2,float2(1,0),-6.8);
@@ -81,14 +111,14 @@ float4 DrawHints(float2 uv)
     float2 at = uv * size;
     float aa = .67 / scale;
     float2 p = at - float2(size.x*.5,60);
-    // Only the nearest slot is evaluated. Icon and digit work stays in the strip.
-    [branch] if (abs(p.y)<42 && abs(p.x)<65)
+    // Keep centres and radii in step with WaterMorph.HitTest.
+    [branch] if (abs(p.y)<42 && abs(p.x)<119)
     {
-        int key = p.x < 0 ? 1 : 0;
-        p.x -= key == 1 ? -32.5 : 32.5;
+        int key = p.x < -32.5 ? 2 : p.x < 53.5 ? 1 : 0;
+        p.x -= key==2 ? -75.5 : key==1 ? 10.5 : 86;
         float chosen = _Control.x == key ? 1. : 0.;
         float hover = _Control.y == key ? 1. : 0.;
-        float panel = roundedBox(p,float2(29,35),13);
+        float panel = roundedBox(p,float2(key==0 ? 29 : 39.5,35),13);
         float mask = fillShape(panel,aa);
         float vertical = saturate(.5+p.y/70.);
         float3 border = lerp(float3(.51,.69,.8),float3(.21,.88,1.28),chosen);
@@ -105,29 +135,27 @@ float4 DrawHints(float2 uv)
         if (p.y > -7)
         {
             float2 mark = p-float2(0,10);
-            float icon = key == 1 ? dashGlyph(mark) : ballGlyph(mark);
+            float icon = key==2 ? jumpGlyph(mark) : key==1 ? dashGlyph(mark) : ballGlyph(mark);
             c = lerp(c,float4(ink,1),fillShape(icon-weight,aa));
         }
         else
         {
-            float number = digitGlyph(p+float2(0,17.25),key);
-            c = lerp(c,float4(ink*(.93+.07*chosen),1),fillShape(number-weight*.88,aa));
+            float label = keyLabel(p+float2(0,17.25),key);
+            c = lerp(c,float4(ink*(.93+.07*chosen),1),fillShape(label-weight*.91,aa));
         }
         float dash = roundedBox(p+float2(0,34.25),float2(9+2*_Surge,1.03),1);
         c = lerp(c,float4(ink,1),chosen*fillShape(dash,aa));
     }
 
     float2 tool = at-size+float2(52,51);
-    [branch] if (abs(tool.y)<25 && tool.x>-79 && tool.x<25)
+    [branch] if (all(abs(tool)<25))
     {
-        bool reset = tool.x < -27;
-        if (reset) tool.x += 54;
         float d = length(tool)-21.5;
-        float over = _Control.y == (reset ? 11 : 10) ? 1. : 0.;
+        float over = _Control.y == 11 ? 1. : 0.;
         float3 ink = float3(.9,1.,1.07);
         c = lerp(c,float4(.005,.021,.043,1),.86*fillShape(d,aa));
         c = lerp(c,float4(ink,1),(.42+.54*over)*fillShape(abs(d)-.58,aa));
-        float glyph = reset ? resetGlyph(tool) : soundGlyph(tool);
+        float glyph = resetGlyph(tool);
         c = lerp(c,float4(ink,1),fillShape(glyph,aa));
     }
     return c;

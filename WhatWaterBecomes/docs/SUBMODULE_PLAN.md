@@ -36,7 +36,7 @@ git submodule status --recursive
 - [x] [기존 비공개 저장소](https://github.com/backsonghoon/pc-game-kit)를 `pc-game-kit`으로 변경했다. [Git 등록](../../.gitmodules)에서 이름·경로는 `PCGameKit`, 상대 URL은 `../pc-game-kit.git`이다. SourceTree에서 새 경로의 저장소가 열리는 것을 확인했다.
 - [x] Unity 표시명은 **PC Game Kit**, 어셈블리·네임스페이스는 `PCGameKit`, [패키지 경로](../Packages/manifest.json)는 `file:../../PCGameKit`으로 통일했다. 어셈블리 정의와 스크립트의 GUID를 유지했다.
 - [x] Unity 6000.7.0f1에서 새 패키지만 로드되고, F3 표시·숨김과 일시정지 중 측정이 동작하는 것을 확인했다.
-- [x] [음소거 키와 버튼](../Assets/Game/Scripts/WaterMorph.cs)은 게임에 두고, [오디오 초기화](../Assets/Game/Scripts/LakeAudio.cs)에서 키트로 음소거를 저장·복원한다. Play 모드 재시작 후 두 소스가 함께 복원된다.
+- [x] 음소거 저장·복원 기능은 키트에 남아 있다. 2026-12-19 게임 효과음과 [음소거 입력](../Assets/Game/Scripts/WaterMorph.cs)을 제거하면서 게임에서 이 기능을 호출하지 않도록 했다.
 - [x] 창 모드·해상도·VSync·FPS 제한 미리보기와 취소를 구현했다. 기본 15초 내에 확정하지 않으면 이전 값으로 돌아간다.
 - [ ] 게임의 옵션 화면에서 적용·확인·취소를 연결하고 Windows 모니터에서 확인한다. 현재 화면 설정을 확정해도 별도 파일에는 저장하지 않는다.
 

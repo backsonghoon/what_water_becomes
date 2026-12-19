@@ -99,13 +99,13 @@ namespace WhatWaterBecomes
         }
 
         public void Update(int form, float time, float pour=0, Vector3 foot=default, float landed=-1,
-                           float flight=-1, Vector3 lag=default, float dash=0)
+                           float flight=-1, Vector3 lag=default, float dash=0, float jet=1)
         {
             if (form==Ball)
             {
                 // Once fully extended, the cached droplet only serves as a
                 // starting pose if the player switches to another form.
-                if ((pour<1 && dash==0) || restForm!=Ball || Flow.Active) BuildForm(Ball,time,flight);
+                if ((pour<1 && (dash==0 || jet<1)) || restForm!=Ball || Flow.Active) BuildForm(Ball,time,flight);
                 restForm = Ball;
             }
             else
@@ -124,8 +124,11 @@ namespace WhatWaterBecomes
                 PreserveVolume(0);
                 Mesh.uv2 = Flow.Surf;
             }
-            if (dash>0) Dash(time,dash);
-            else if (pour>0) Cascade(time,pour,foot,landed,lag,LeadingHeight(flight));
+            // Use the existing ring buffer for both shapes. An interrupted jump
+            // keeps its original outline until it has fed the horizontal flow.
+            if (pour>0 && (dash==0 || jet<1))
+                Cascade(time,pour,foot,landed,lag,LeadingHeight(flight));
+            if (dash>0) Dash(time,dash,jet,pour>0 ? transient : vertices,flight>=0 && landed<0);
             Mesh.vertices = dash>0 || pour>0 ? transient : vertices;
             Mesh.RecalculateNormals();
             Mesh.RecalculateBounds();
@@ -133,20 +136,20 @@ namespace WhatWaterBecomes
 
         // Sweep the rings from the rounded leading drop (+Z) over a flared
         // lip, then back inside the splash. Both sides share the same rim.
-        void Dash(float time, float amount)
+        void Dash(float time, float amount, float jet, Vector3[] source, bool airborne)
         {
             float pull = Ease(.15f,.96f,amount);
             float sink = Ease(0,.76f,amount);
             // Match the crouching skin during handoff. Raising the whole
             // rounded core here would push a second dome through the head.
             float crouch = Ease(.12f,.43f,amount)*(1-Ease(.49f,.78f,amount));
-            var center = new Vector3(0,-.48f*sink-.26f*crouch,.355f*pull+.08f*crouch);
+            var center = new Vector3(0,(airborne ? -.16f : -.48f)*sink-.26f*crouch,.355f*pull+.08f*crouch);
             var axis = new Vector3(0,.13f*sink,-.96f+.105f*pull);
             float flick = .23f*Mathf.Sin(8*time);
             var plume = new Vector2(flick,1).normalized;
             const float rim = DashRim/(float)Rings;
-            transient[0] = center-axis;
-            transient[Top] = center+axis;
+            transient[0] = Vector3.LerpUnclamped(source[0],center-axis,jet);
+            transient[Top] = Vector3.LerpUnclamped(source[Top],center+axis,jet);
             int index = 1;
             for (int i=1; i<Rings; i++)
             {
@@ -179,7 +182,8 @@ namespace WhatWaterBecomes
                     float x = dir.x*(r+.46f*fringe)+lip*(.08f*ridge+flick*crest);
                     float lift = crest*(.48f*fringe+.65f*lip*(1-lip))+.19f*lip*(1+dir.y+.53f*crease);
                     float y = (dir.y*r+lift)*(1-.34f*crouch);
-                    transient[index] = origin+new Vector3(x,y,-.44f*lip-fringe);
+                    var p = origin+new Vector3(x,y,-.44f*lip-fringe);
+                    transient[index] = jet==1 ? p : Vector3.LerpUnclamped(source[index],p,jet);
                 }
             }
         }

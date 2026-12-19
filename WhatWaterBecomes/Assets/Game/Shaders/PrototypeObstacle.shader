@@ -19,6 +19,7 @@ Shader "What Water Becomes/Prototype Obstacle"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Random.hlsl"
 
+            #include "CourseWater.hlsl"
             TEXTURE2D(_BaseMap);
             SAMPLER(sampler_BaseMap);
             CBUFFER_START(UnityPerMaterial)
@@ -27,6 +28,8 @@ Shader "What Water Becomes/Prototype Obstacle"
                 half4 _Band;
             CBUFFER_END
             float4 _CoursePlayer;
+            float4 _WetPoint;  // world-space contact, age in seconds
+            float4 _WetNormal; // horizontal normal, energy, tangential speed
 
             struct Point
             {
@@ -76,7 +79,25 @@ Shader "What Water Becomes/Prototype Obstacle"
                 paint = lerp(paint,_Band.rgb,band);
                 float light = .64+.46*dot(n,_MainLightPosition.xyz)+.11*n.y;
                 light *= .58+.42*smoothstep(0,.38,base);
-                return half4(paint*light,1);
+                half3 color = paint*light;
+                // A thin coating stays on the struck face after the sheet
+                // breaks. Uneven rivulets fall faster than the drying fringe.
+                float3 delta = i.world-_WetPoint.xyz;
+                float age = _WetPoint.w;
+                if (age>0 && dot(delta,delta)<13 && dot(n.xz,_WetNormal.xy)>.45)
+                {
+                    float x = dot(delta.xz,float2(_WetNormal.y,-_WetNormal.x));
+                    float trail = sin(11*x+.67*sin(27*x))+.52*sin(18*x);
+                    float down = max(0,trail)*smoothstep(.13,1.4,age);
+                    float2 at = float2(x-.47*_WetNormal.w,delta.y+.21*age+.83*down);
+                    float size = (.97+_WetNormal.z)*(1-pow(1-saturate(age*6),3));
+                    float edge = length(at)+.11*trail+.065*sin(15*at.y+trail)-size;
+                    float wet = (1-smoothstep(-.12,.05,edge))*(1-smoothstep(.36,1.65,age));
+                    wet *= 1-smoothstep(.32,.92,abs(dot(delta.xz,_WetNormal.xy)));
+                    float glint = pow(saturate(1-abs(edge+.12)*12),2);
+                    color = lerp(color,color*half3(.54,.69,.79)+half3(.23,.52,.66)*glint,wet);
+                }
+                return half4(destinationRipple(color,i.world),1);
             }
             ENDHLSL
         }

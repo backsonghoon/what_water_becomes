@@ -28,6 +28,7 @@ Shader "What Water Becomes/Prototype Floor"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
+            #include "CourseWater.hlsl"
             TEXTURE2D(_BaseMap);
             SAMPLER(sampler_BaseMap);
             CBUFFER_START(UnityPerMaterial)
@@ -133,7 +134,7 @@ Shader "What Water Becomes/Prototype Floor"
                 color *= 1-half3(.31,.21,.13)*saturate(water.w);
                 color *= 1-saturate(-water.z);
                 color += half3(.29,.61,.78)*saturate(water.z)*(.12+.88*light*light);
-                return half4(color,1);
+                return half4(destinationRipple(color,i.world),1);
             }
             ENDHLSL
         }

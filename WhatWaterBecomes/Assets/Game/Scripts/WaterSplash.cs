@@ -22,6 +22,18 @@ namespace WhatWaterBecomes
             public float length, width, bend, curl, roll, seed, spin, age, life, sweep;
             public bool wide, impact, airborne;
         }
+        struct WallFilm
+        {
+            public WaterPlayer.Impact hit;
+            public Vector3 across;
+            public float age, seed;
+        }
+        const float FilmLife = .56f;
+        const int FilmSides = 128;
+        static readonly Vector2[] edgeRing = Circle(FilmSides);
+        readonly WallFilm[] films = new WallFilm[2];
+        int filmCount;
+
         struct Jet
         {
             public int rim;
@@ -93,7 +105,7 @@ namespace WhatWaterBecomes
             draining = true;
         }
 
-        void CutJets()
+        internal void CutJets()
         {
             for (int i=0; i<Jets; i++)
             {
@@ -209,7 +221,7 @@ namespace WhatWaterBecomes
             };
         }
 
-        public void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius)
+        public void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius, float delay=0)
         {
             float height = origin.y-floorY;
             if (draining || dropCount>=MaxDrops || height<=0 || radius<=0) return;
@@ -223,7 +235,7 @@ namespace WhatWaterBecomes
                 else high = t;
             }
             var drop = new Drop {
-                origin = origin, velocity = velocity, radius = radius, life = high, stretch = .74f
+                origin = origin, velocity = velocity, radius = radius, life = high, age = -delay, stretch = .74f
             };
             drops[dropCount++] = drop;
             float angle = Range(0,2*Mathf.PI);
@@ -473,6 +485,117 @@ namespace WhatWaterBecomes
             }
         }
 
+        // A radially spreading sheet in the actual plane of impact. The rolled
+        // edge breaks away into the room, while the inner film drains down.
+        static Vector3 WallPoint(WallFilm film, float age, int j, float r, float depth)
+        {
+            var hit = film.hit;
+            var dir = edgeRing[j];
+            float angle = 2*Mathf.PI*j/FilmSides;
+            float spread = 1-Mathf.Pow(1-Mathf.Clamp01(age/.162f),3);
+            float drain = Ease(.15f,FilmLife,age);
+            float phase = film.seed+age*4.6f;
+            float roll = Mathf.Sin(4*angle+phase)+.61f*Mathf.Cos(7*angle-phase);
+            float fold = Mathf.Sin(11*angle+.8f*roll-phase)+.48f*Mathf.Sin(18*angle+phase);
+            float curl = Ease(.57f,1,r)*spread;
+            float width = (.32f+spread*(1.03f+hit.energy))*(1-drain);
+            float radius = width*r*(1+.079f*roll+curl*(.067f*fold+.056f*roll));
+            // The two shoulders climb and tip outwards. The thin necks
+            // between them collapse first, leaving curling lips and rivulets.
+            float x = dir.x*radius*(1.07f-.11f*dir.y)+hit.tangent*width*(.32f+.44f*r)*spread;
+            float shoulder = dir.x*dir.x*curl;
+            float y = dir.y*radius*(.83f+.13f*dir.y)+.39f*shoulder+.16f*spread-6.7f*age*age;
+            float lift = .072f+.38f*(1-r*r)*(1-spread)+curl*(.18f+.095f*roll+.093f*fold);
+            float thickness = .052f+.17f*(1-r*r)+.062f*curl;
+            float z = .025f+Mathf.Max(0,lift+depth*thickness)*(1-drain);
+            if (hit.curvature>.01f)
+            {
+                float arc = Mathf.Clamp(x*hit.curvature,-1.22f,1.22f);
+                float bend = 1/hit.curvature;
+                float loose = x-arc*bend;
+                x = Mathf.Sin(arc)*(bend+z)+loose*Mathf.Cos(arc);
+                z = Mathf.Cos(arc)*(bend+z)-bend-loose*Mathf.Sin(arc);
+            }
+            // Redirect the bottom of the sheet along the ground.
+            float low = hit.floor+.035f-hit.center.y;
+            if (y<low)
+            {
+                z += (low-y)*(.34f+.25f*r);
+                y = low+.045f*curl;
+            }
+            return hit.center + film.across*x + Vector3.up*y + hit.normal*z;
+        }
+
+        public void Wall(WaterPlayer.Impact hit)
+        {
+            if (draining) return;
+            var film = new WallFilm {
+                hit = hit, across = Vector3.Cross(Vector3.up,hit.normal),
+                seed = Range(0,2*Mathf.PI)
+            };
+            if (filmCount==films.Length) films[0] = films[--filmCount];
+            films[filmCount++] = film;
+
+            // Fine spray races ahead of the sheet. Larger beads peel directly
+            // off its moving edge, then fly freely under drag and gravity.
+            int count = Mathf.RoundToInt(34+63*hit.energy);
+            for (int i=0; i<count && dropCount<MaxDrops; i++)
+            {
+                int j = random.Next(FilmSides);
+                Vector2 dir = edgeRing[j];
+                bool mist = i%3==0;
+                float release = mist ? Range(.002f,.034f) : Range(.05f,.197f);
+                var origin = WallPoint(film,release,j,1,0);
+                float speed = (mist ? Range(5,10) : Range(1.1f,4.8f))*(.46f+.54f*hit.energy);
+                var outward = Vector3.Lerp(hit.normal,(origin-hit.center+hit.normal).normalized,
+                    Mathf.Clamp01(hit.curvature)).normalized;
+                outward.y = 0;
+                var velocity = film.across*((dir.x+.52f*hit.tangent)*speed)
+                             + outward*Range(.65f,4.7f)
+                             + Vector3.up*(dir.y*speed+Range(.2f,2.25f));
+                if (origin.y<hit.floor+.2f) velocity.y = Range(.7f,3.4f);
+                float radius = mist ? Range(.012f,.034f) : Range(.028f,.079f);
+                Drip(origin,velocity,hit.floor,radius,release);
+            }
+            // Open ribbons peel to either side a beat after contact. Keep
+            // the broader base connected as the tips arc back into the air.
+            for (int i=0; i<8; i++)
+            {
+                int sign = i%2==0 ? 1 : -1;
+                float lift = (i/2+Range(.12f,.86f))*.25f;
+                var along = film.across*sign;
+                float push = (.46f+.54f*hit.energy)*(1+.28f*sign*hit.tangent);
+                var toe = hit.center+along*Range(.2f,.53f)+hit.normal*.17f;
+                float height = toe.y-hit.floor;
+                toe.y = hit.floor;
+                var reach = along*((1.6f-.9f*lift)*push)+Vector3.up*(lift*push*1.73f)
+                          + hit.normal*Range(.14f,.7f);
+                var drift = along*Range(.9f,1.95f)*push+hit.normal*Range(.58f,1.1f);
+                Crest(toe,reach,drift,Range(.1f,.29f)*push,Range(.32f,.53f),8,
+                      -Range(.012f,.066f),height,sign*.82f);
+            }
+        }
+
+        // Walk out to the rim and back along the wall to close the sheet.
+        // The label carries radial distance for rim foam in the water shader.
+        void DrawWall(WallFilm film)
+        {
+            const int rows = 11;
+            int first = points.Count;
+            for (int i=0; i<=rows+1; i++)
+            {
+                float a = i*Mathf.PI/(rows+1);
+                float r = Mathf.Sin(a), depth = Mathf.Cos(a);
+                int count = i==0 || i==rows+1 ? 1 : FilmSides;
+                for (int j=0; j<count; j++)
+                {
+                    points.Add(WallPoint(film,film.age,j,r,depth));
+                    uv.Add(new Vector2(2,r));
+                }
+            }
+            Connect(first,rows,FilmSides);
+        }
+
         // Small, sagging films peel away from the stream and meet it again
         // farther down. Use the actual falling height, including the collapse.
         public void Pour(Vector3 foot, float height, float amount, Vector3 lag)
@@ -542,6 +665,14 @@ namespace WhatWaterBecomes
         {
             clock += dt;
             int n = 0;
+            for (int i=0; i<filmCount; i++)
+            {
+                var f = films[i];
+                f.age += dt;
+                if (f.age<FilmLife) films[n++] = f;
+            }
+            filmCount = n;
+            n = 0;
             for (int i=0; i<sheetCount; i++)
             {
                 var f = sheets[i];
@@ -561,7 +692,7 @@ namespace WhatWaterBecomes
 
         void LateUpdate()
         {
-            if (previousPhase>=1 && dropCount==0 && sheetCount==0 && streamAmount<=0)
+            if (previousPhase>=1 && dropCount==0 && sheetCount==0 && filmCount==0 && streamAmount<=0)
             {
                 if (display.enabled) display.enabled = false;
                 if (mesh.vertexCount!=0) mesh.Clear();
@@ -580,8 +711,9 @@ namespace WhatWaterBecomes
             for (int i=0; i<Jets; i++)
                 if (jets[i].attached) DrawSheet(jets[i].lip);
             for (int i=0; i<sheetCount; i++) DrawSheet(sheets[i]);
-            // Even 136 full sheets, 13 streams and 2,400 small drops fit
-            // in one mesh. Use extra rings on larger beads.
+            for (int i=0; i<filmCount; i++) DrawWall(films[i]);
+            // 136 full sheets, 13 streams, two films and 2,400 small drops
+            // fit in 64,648 vertices. Use remaining space on larger beads.
             int detail = (MaxVertices-points.Count-dropCount*SmallVerts)/(LargeVerts-SmallVerts);
             for (int i=0; i<dropCount; i++)
             {

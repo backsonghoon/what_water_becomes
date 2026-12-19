@@ -12,6 +12,8 @@ namespace WhatWaterBecomes
         readonly Transform left, right, tip;
         Vector3 velocity, current, offset, rate;
         float nextBurst, nextDrip, release, releasedSize, size, dash;
+        Vector3 wallNormal;
+        float turn, stride, wallAge = 1, energy;
         int bead;
         public Vector3 Current => current;
 
@@ -93,14 +95,25 @@ namespace WhatWaterBecomes
             {
                 pool.enabled = false;
                 velocity = current = offset = rate = default;
-                dash = 0;
+                dash = turn = energy = 0;
+                skin.SetVector("_Balance",Vector4.zero);
+                skin.SetVector("_Wall",Vector4.zero);
                 skin.SetVector("_Current",Vector4.zero);
                 skin.SetVector("_Slosh",Vector4.zero);
                 return;
             }
             Vector3 ground = player.Feet;
-            bool kickOff = player.Dashing && dash==0;
-            dash = Mathf.MoveTowards(dash,player.Dashing ? 1 : 0,dt*(player.Dashing ? 18 : 8));
+            bool kickOff = player.DashStarted;
+            dash = Mathf.MoveTowards(dash,player.DashStep ? 1 : 0,dt*(player.DashStep ? 18 : 8));
+            wallAge += dt;
+            if (player.WallHit.energy>0)
+            {
+                wallAge = 0;
+                wallNormal = player.WallHit.normal;
+                energy = player.WallHit.energy;
+                nextBurst = t+.16f;
+            }
+            else if (kickOff) energy = 0;
             // Let spray follow the full path without throwing the skin or
             // shoulder droplets forward at the controller's peak dash speed.
             var motion = Vector3.ClampMagnitude(player.Velocity,5.5f);
@@ -119,6 +132,19 @@ namespace WhatWaterBecomes
             var facing = player.transform.forward;
             skin.SetVector("_Facing",new Vector4(facing.x,facing.y,facing.z,dash));
 
+            // Phase follows distance travelled, so easing to a stop never
+            // leaves the character swaying in place. Turn into the new line
+            // with the face first, then bring the crest and hands around.
+            turn = Mathf.Lerp(turn,player.Turn,1-Mathf.Exp(-14*dt));
+            float strideWeight = player.Grounded ? run*(1-dash) : 0;
+            stride = Mathf.Repeat(stride+player.RunVelocity.magnitude*dt*8.57f,2*Mathf.PI);
+            float press = energy*(1-Mathf.SmoothStep(0,1,(wallAge-.045f)/.143f));
+            float recoil = energy*Mathf.Sin(Mathf.Max(0,wallAge-.06f)*23)*Mathf.Exp(-9*wallAge);
+            float blink = 1-Mathf.SmoothStep(0,1,Mathf.Abs(Mathf.Repeat(t,3.74f)-2.41f)/.084f);
+            skin.SetVector("_Balance",new Vector4(turn,strideWeight*Mathf.Sin(stride),
+                strideWeight*Mathf.Cos(2*stride),Mathf.Max(blink,press)));
+            skin.SetVector("_Wall",new Vector4(wallNormal.x,wallNormal.z,press,recoil));
+
             float touch = player.Grounded ? gather : 0;
             player.DrawGround(t,dt,playable,touch,run);
             if (launched)
@@ -132,19 +158,19 @@ namespace WhatWaterBecomes
             if (dt>0 && playable && touch>.5f)
             {
                 float kick = impulse.magnitude;
-                if (kickOff)
+                if (kickOff && player.WallHit.energy==0)
                 {
                     spray.Slosh(ground-player.Velocity*dt,-facing,touch);
                     nextBurst = t+.105f;
                 }
-                else if (!player.Dashing && kick>1.35f && t>=nextBurst)
+                else if (!player.DashStep && kick>1.35f && t>=nextBurst)
                 {
                     spray.Slosh(ground,impulse/kick,touch*Mathf.Clamp01(kick/4.7f));
                     nextBurst = t+.105f;
                 }
                 // Only the water at the feet spreads until the shoulders reappear.
                 float emerged = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.78f,1,touch));
-                spray.Wake(ground,player.Velocity,touch*player.RunVelocity.magnitude,emerged*run,dt,player.Dashing);
+                spray.Wake(ground,player.Velocity,touch*player.RunVelocity.magnitude,emerged*run,dt,player.DashStep);
                 if (t>=nextDrip && touch>.98f) Drip(spray,ground,t,run);
             }
 
@@ -160,7 +186,7 @@ namespace WhatWaterBecomes
                 size = releasedSize*(1-Mathf.SmoothStep(0,1,(elapsed-.14f)/.22f));
             }
             pool.enabled = size>.015f;
-            if (pool.enabled) Film(ground,t,heave,run,crown);
+            if (pool.enabled) Film(ground,t,heave,run,crown,press);
         }
 
         void Drip(WaterSplash spray, Vector3 ground, float t, float run)
@@ -180,7 +206,7 @@ namespace WhatWaterBecomes
             spray.Drip(p,speed,ground.y,crown ? .081f : .061f);
         }
 
-        void Film(Vector3 ground, float t, float heave, float run, float crown)
+        void Film(Vector3 ground, float t, float heave, float run, float crown, float press)
         {
             pool.transform.SetPositionAndRotation(ground,Quaternion.identity);
             vertices[0] = Vector3.up*(.19f*size);
@@ -195,6 +221,8 @@ namespace WhatWaterBecomes
                 float surge = Mathf.Max(0,Vector3.Dot(dir,offset));
                 float reach = 1.04f+.13f*roll+.078f*edge+.16f*heave+surge
                             + tail*tail*(.83f+.23f*edge)-.135f*forward;
+                float wall = Vector3.Dot(wallNormal,dir);
+                reach += press*(.88f*(1-wall*wall)+.21f*wall);
                 float lobes = Mathf.Max(0,.54f*roll+.59f*edge);
                 float height = .044f+.17f*surge+.075f*lobes*lobes
                              + .10f*Mathf.Max(0,forward)+.08f*(run+heave)*lobes;
