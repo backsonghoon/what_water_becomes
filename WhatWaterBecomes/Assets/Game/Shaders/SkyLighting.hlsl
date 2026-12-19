@@ -81,4 +81,25 @@ float3 lightField(float3 d)
     // Contrast from the deep blue, shaded side of the water and the illuminated sky.
     return airLight(d)*lerp(float3(.012,.033,.065),float3(1.2,1.48,1.77),light);
 }
+
+// Optical coefficients of the unshaped water drop. The wake, fragments
+// and coating on a wall share its medium. Only the path length varies.
+static const float3 WaterScatter = float3(.001,.009,.016);
+static const float3 WaterGlint = float3(.84,.949,1.);
+static const float3 WaterRim = float3(.54,.90,1.);
+
+float3 waterAbsorption(float path)
+{
+    return exp(-float3(.315,.156,.093)*path);
+}
+
+float3 waterTransmission(float3 behind, float path)
+{
+    return behind*exp(-path*float3(.16,.05,.014)) + WaterScatter*path;
+}
+
+float3 waterSky(float3 outgoing)
+{
+    return lerp(lightField(outgoing),airLight(outgoing),.34);
+}
 #endif

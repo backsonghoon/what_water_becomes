@@ -472,22 +472,25 @@ namespace WhatWaterBecomes
 
         // Sample the lip once at emission. Two different inherited speeds
         // stretch each neck until it pinches off, even through a reversal.
-        public void Peel(LiquidSurface surface, Transform source, Vector3 velocity, float floorY, float dt)
+        public void Peel(LiquidSurface surface, Transform source, Vector3 velocity, float floorY,
+                         float dt, float retract)
         {
             if (dt<=0) return;
             nextPeel -= dt;
             while (nextPeel<=0)
             {
                 float age = -nextPeel;
-                nextPeel += Range(.023f,.061f);
+                // As the core gathers up, let the lip unravel into a few
+                // long necks. Spawn progressively closer to the shoulders.
+                nextPeel += Range(.023f,.051f)*(1-.54f*retract);
                 int count = random.Next(2,5);
                 for (int i=0; i<count; i++)
                 {
-                    var v = surface.DashLip(random.Next(RingSize/2));
+                    var v = surface.DashLip(random.Next(RingSize/2),retract*Range(0,1));
                     var tip = source.TransformDirection(new Vector3(
                         Mathf.Sign(v.x)*Range(.76f,3.7f),Range(.36f,3.6f),-Range(1.5f,4.3f)));
-                    Fling(source.TransformPoint(v)-velocity*age,.65f*velocity+Vector3.up*Range(.2f,2.3f),
-                          .084f*velocity+tip,floorY,Range(.084f,.168f),age);
+                    Fling(source.TransformPoint(v)-velocity*age,(.65f+.32f*retract)*velocity+Vector3.up*Range(.2f,2.3f),
+                          .084f*velocity+tip,floorY,Range(.084f,.168f)*(1-.21f*retract),age);
                 }
             }
             dashDrops += dt*171;
@@ -495,7 +498,7 @@ namespace WhatWaterBecomes
             {
                 dashDrops--;
                 float age = dashDrops/171;
-                var lip = surface.DashLip(random.Next(RingSize/2));
+                var lip = surface.DashLip(random.Next(RingSize/2),retract*Range(0,1));
                 var scatter = new Vector3(lip.x*Range(.74f,2.45f),Range(.35f,2.8f),-Range(.3f,2.2f));
                 Drip(source.TransformPoint(lip)-velocity*age,source.TransformDirection(scatter)+.21f*velocity,
                      floorY,Range(.024f,.061f),-age);

@@ -49,11 +49,12 @@ namespace WhatWaterBecomes
         }
 
         readonly SkinnedMeshRenderer skinMesh;
+        readonly Transform head;
         readonly Joint[] joints = new Joint[13];
         int jointCount;
         bool posed, tracking;
         float impactAge = 2, landingForce, variation;
-        float ripplePhase;
+        float ripplePhase, dashExit = 1, laggedStretch, followThrough;
 
         void AddJoint(Transform bone, int side, float gain, float frequency, bool foot=false)
         {
@@ -99,9 +100,11 @@ namespace WhatWaterBecomes
             float vertical = Mathf.Clamp(player.VerticalSpeed/9f,-1,1);
             float heave = landingForce*Mathf.Sin(19*impactAge)*Mathf.Exp(-6*impactAge);
             float tide = t*4.3f+ripplePhase;
+            // The tip takes longer to reverse than the trunk. The spring
+            // transports this residual up the curl, through wrists and feet.
             var crest = .74f*offset-.21f*current +
                 rightAxis*(.095f*Mathf.Sin(tide)+.061f*Mathf.Cos(t*6.9f)-.31f*turn+.105f*strideSwing)
-              + Vector3.up*(.078f*Mathf.Cos(.89f*tide)+.073f*run-.26f*vertical-.38f*heave);
+              + Vector3.up*(.078f*Mathf.Cos(.89f*tide)+.073f*run-.26f*vertical-.24f*heave+.41f*followThrough);
             for (int i=0; i<jointCount; i++)
             {
                 ref var j = ref joints[i];
@@ -115,13 +118,14 @@ namespace WhatWaterBecomes
                         float raised = Mathf.SmoothStep(0,1,(j.target.y-origin.y-.17f)/.23f);
                         bias = (.28f*offset-.15f*current)*(raised+.14f)
                              + rightAxis*j.side*(.10f*heave+.055f*swing+.085f*roll*raised)
-                             + Vector3.up*(.063f*raised*roll+.11f*Mathf.Max(0,vertical));
+                             + Vector3.up*(.063f*raised*roll+.11f*Mathf.Max(0,vertical)-.086f*followThrough*raised);
                     }
                     else
                     {
                         bias = .58f*offset-.14f*current + facing*(.105f*swing-.13f*j.side*turn)
-                             + rightAxis*j.side*(.045f+.055f*roll+.105f*run+.17f*heave)
-                             + Vector3.up*(.083f*roll-.18f*swing-.21f*vertical+.12f*j.side*turn-.17f*heave);
+                             + rightAxis*j.side*(.045f+.055f*roll+.105f*run+.17f*heave-.13f*followThrough)
+                             + Vector3.up*(.083f*roll-.18f*swing-.21f*vertical+.12f*j.side*turn-.17f*heave
+                                          +.32f*followThrough);
                     }
                 }
                 j.Follow(bias,origin,dt,!tracking);
@@ -142,6 +146,7 @@ namespace WhatWaterBecomes
                     int side = bone.name.Contains("Left") ? -1 : 1;
                     switch (bone.name)
                     {
+                        case "mixamorigHead": head = bone; break;
                         case "HeadTip_01": AddJoint(bone,0,.09f,22); break;
                         case "HeadTip_02": AddJoint(bone,0,.26f,19); break;
                         case "HeadTip_03": AddJoint(bone,0,.48f,16); break;
@@ -160,6 +165,21 @@ namespace WhatWaterBecomes
             }
         }
 
+        // Centre of the two eye submeshes in RollIceBody's head bind pose.
+        // Follow the animated frame rather than blinking about a fixed Y.
+        // This works with the imported mesh's Read/Write option off.
+        public void FaceFrame(MaterialPropertyBlock skin, Vector3 center)
+        {
+            if (!head) return;
+            Vector3 origin = head.TransformPoint(new Vector3(0,.09036f,.24227f))-center;
+            Vector3 right = head.TransformVector(Vector3.right);
+            Vector3 up = head.TransformVector(new Vector3(0,.99004f,-.1408f));
+            float scale = Mathf.Max(.001f,right.magnitude);
+            skin.SetVector("_EyeCenter",new Vector4(origin.x,origin.y,origin.z,1/scale));
+            skin.SetVector("_EyeRight",right/scale);
+            skin.SetVector("_EyeUp",up.normalized);
+        }
+
         public void Dispose() => RestorePose();
 
         // Exact underdamped response between consecutive changes in velocity.
@@ -174,6 +194,47 @@ namespace WhatWaterBecomes
             offset = next;
         }
 
+        // Shape the visible mass, independently of the motor. x is vertical
+        // strain, y is extra extension along travel, z blends the pivot from
+        // the feet to the centre. w plants the wind-up at the launch point.
+        Vector4 Shape(WaterPlayer player, float flight, float dt)
+        {
+            bool inJump = flight>=0 && flight<1;
+            float age = impactAge;
+            float squash = Mathf.SmoothStep(0,1,age/.072f)
+                         * (1-Mathf.SmoothStep(0,1,(age-.135f)/.126f));
+            float spring = .41f*LiquidSurface.Pulse(.185f,.302f,.439f,age)
+                         - .147f*LiquidSurface.Pulse(.391f,.492f,.611f,age)
+                         + .055f*LiquidSurface.Pulse(.553f,.657f,.811f,age);
+            float stretch = inJump ? LiquidSurface.JumpStrain(flight)
+                                   : landingForce*(spring-.50f*squash);
+            float lift = inJump ? Mathf.SmoothStep(0,1,(flight-.054f)/.124f) : 0;
+            float pin = inJump ? (1-Mathf.SmoothStep(0,1,(flight-.046f)/.114f))
+                               * Mathf.Clamp(player.TakeoffPoint.y-player.transform.position.y,-.66f,0) : 0;
+
+            // Compression travels from the nose to the tail at the end of
+            // a dash. On a collision the wall supplies the longitudinal stop.
+            bool active = player.DashStep && player.DashProgress<1;
+            if (player.DashStep) dashExit = active ? 1 : 0;
+            else dashExit += dt;
+            float phase = active ? player.DashProgress : 1;
+            float brace = LiquidSurface.Pulse(0,.103f,.226f,phase);
+            float drive = LiquidSurface.Pulse(.096f,.295f,.847f,phase);
+            float stop = active ? Mathf.SmoothStep(0,1,(phase-.728f)/.242f)
+                                : 1-Mathf.SmoothStep(0,1,dashExit/.092f);
+            float release = LiquidSurface.Pulse(.021f,.118f,.234f,dashExit)
+                         - .44f*LiquidSurface.Pulse(.189f,.268f,.382f,dashExit);
+            float collision = energy*(1-Mathf.SmoothStep(0,1,wallAge/.21f));
+            float along = -.22f*brace+.35f*drive-.23f*stop*(1-collision)+.083f*release;
+            float stroke = -.23f*brace-.31f*drive+(.29f+.073f*collision)*stop-.164f*release;
+            float takeover = active ? Mathf.SmoothStep(0,1,phase/.171f)
+                                    : 1-Mathf.SmoothStep(0,1,dashExit/.15f);
+            stretch = Mathf.Clamp(stretch*(1-takeover)+stroke,-.54f,.55f);
+            laggedStretch = Mathf.Lerp(laggedStretch,stretch,1-Mathf.Exp(-19*dt));
+            followThrough = laggedStretch-stretch;
+            return new Vector4(stretch,along,lift,pin*(1-takeover));
+        }
+
         public void Update(WaterPlayer player, WaterSplash spray, MaterialPropertyBlock skin,
                            float t, float dt, bool playable, bool jumping, bool launched)
         {
@@ -181,7 +242,9 @@ namespace WhatWaterBecomes
             {
                 tracking = false;
                 velocity = current = offset = rate = default;
-                dash = turn = energy = 0;
+                dash = turn = energy = laggedStretch = followThrough = 0;
+                dashExit = 1;
+                skin.SetVector("_Shape",Vector4.zero);
                 skin.SetVector("_LiquidMotion",Vector4.zero);
                 skin.SetVector("_Balance",Vector4.zero);
                 skin.SetVector("_Wall",Vector4.zero);
@@ -225,7 +288,10 @@ namespace WhatWaterBecomes
             float run = current.magnitude;
             float heave = Mathf.Clamp01(3.2f*offset.magnitude+.052f*rate.magnitude);
             float flight = jumping ? player.JumpProgress : -1;
-            float lift = flight<0 ? 0 : Mathf.SmoothStep(0,1,flight/.11f)*(1-Mathf.SmoothStep(0,1,(flight-.11f)/.17f));
+            var shape = Shape(player,flight,dt);
+            skin.SetVector("_Shape",shape);
+            float lift = flight<0 ? 0 : Mathf.SmoothStep(0,1,(flight-.058f)/.11f)
+                                        * (1-Mathf.SmoothStep(0,1,(flight-.17f)/.17f));
             // Compression on contact, then a delayed second pulse as
             // the shoulders and crown are drawn back out of the pool.
             float age = impactAge;
@@ -246,6 +312,7 @@ namespace WhatWaterBecomes
             float press = energy*(1-Mathf.SmoothStep(0,1,(wallAge-.045f)/.143f));
             float recoil = energy*Mathf.Sin(Mathf.Max(0,wallAge-.06f)*23)*Mathf.Exp(-9*wallAge);
             float blink = 1-Mathf.SmoothStep(0,1,Mathf.Abs(Mathf.Repeat(t,3.74f)-2.41f)/.084f);
+            blink = Mathf.Max(blink,.52f*LiquidSurface.Pulse(.055f,.12f,.182f,age)*landingForce);
             skin.SetVector("_Balance",new Vector4(turn,strideWeight*Mathf.Sin(stride),
                 strideWeight*Mathf.Cos(2*stride),Mathf.Max(blink,press)));
             skin.SetVector("_Wall",new Vector4(wallNormal.x,wallNormal.z,press,recoil));

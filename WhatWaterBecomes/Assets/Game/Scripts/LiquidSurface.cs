@@ -133,13 +133,28 @@ namespace WhatWaterBecomes
         Vector3 RingCenter(int start) => .5f*(vertices[start]+vertices[start+Sides/2]);
         public Vector3 Bottom => RingCenter(1+3*Sides);
         public Vector3 TopPoint => RingCenter(Top-4*Sides);
-        public Vector3 DashLip(int side) => transient[1+(DashRim-1)*Sides+side];
+        public Vector3 DashLip(int side, float inward=0)
+        {
+            int row = DashRim-Mathf.RoundToInt(.18f*Rings*inward);
+            return transient[1+(row-1)*Sides+side];
+        }
 
         static float Ease(float a, float b, float t)
         {
             float u = Mathf.Clamp01((t-a)/(b-a));
             return u*u*(3-2*u);
         }
+
+        // Both the rig and the free drop use this clock across the handoff.
+        // Each beat has a fast attack and a separate release, in jump phase.
+        internal static float Pulse(float start, float peak, float end, float t) =>
+            Ease(start,peak,t)*(1-Ease(peak,end,t));
+
+        internal static float JumpStrain(float t) =>
+            -.38f*Pulse(0,.056f,.134f,t)
+            +.54f*Pulse(.083f,.228f,.425f,t)
+            -.305f*Pulse(.352f,.494f,.661f,t)
+            +.82f*Ease(.515f,.818f,t);
 
         public void Update(int form, float time, float pour=0, Vector3 foot=default, float landed=-1,
                            float flight=-1, Vector3 lag=default, float dash=0, float jet=1)
@@ -193,8 +208,16 @@ namespace WhatWaterBecomes
             float stride = .84f+.33f*curl;
             var plume = new Vector2(flick,1).normalized;
             const float rim = DashRim/(float)Rings;
-            transient[0] = Vector3.LerpUnclamped(source[0],center-axis,jet);
-            transient[Top] = Vector3.LerpUnclamped(source[Top],center+axis,jet);
+            // Extend along the stroke, drawing the mass out of the trailing
+            // edge. Scale from the waterline on land and from the centre in
+            // flight. The three scale factors multiply to one.
+            float reach = 1+.645f*amount;
+            float height = Mathf.Pow(reach,-.71f);
+            Vector3 squeeze = new Vector3(1/(height*reach),height,reach);
+            Vector3 pivot = new Vector3(0,airborne ? 0 : -1.21f,.66f);
+            Vector3 bias = pivot-Vector3.Scale(pivot,squeeze);
+            transient[0] = Vector3.LerpUnclamped(source[0],Vector3.Scale(center-axis,squeeze)+bias,jet);
+            transient[Top] = Vector3.LerpUnclamped(source[Top],Vector3.Scale(center+axis,squeeze)+bias,jet);
             int index = 1;
             for (int i=1; i<Rings; i++)
             {
@@ -241,6 +264,7 @@ namespace WhatWaterBecomes
                     float y = (dir.y*(r+thickness)+lift)*(1-.34f*crouch);
                     float rollBack = hook*(.11f+.26f*plumeTip+.08f*points)+1.28f*thickness;
                     var p = origin+new Vector3(x,y,rollBack-.53f*lip-fringe);
+                    p = Vector3.Scale(p,squeeze)+bias;
                     transient[index] = jet==1 ? p : Vector3.LerpUnclamped(source[index],p,jet);
                 }
             }
@@ -294,14 +318,14 @@ namespace WhatWaterBecomes
             {
                 int top = transient.Length-1;
                 int rows = 1+(top-1)/Sides;
-                float spread = 1-Mathf.Pow(1-Mathf.Clamp01(age/.145f),2);
-                float drain = 1-Ease(.16f,RecoveryTime,age);
-                float column = 1-Ease(0,.176f,age);
+                float spread = 1-Mathf.Pow(1-Mathf.Clamp01(age/.113f),2);
+                float drain = 1-Ease(.12f,RecoveryTime,age);
+                float column = 1-Ease(0,.143f,age);
                 float crown = Ease(.012f,.105f,age)*(1-Ease(.13f,.26f,age));
                 // Stretch downwards from the apex. The shrinking column flows
                 // into a low mound, overlapping the returning character.
                 float mound = Ease(.07f,.17f,age)*(1-Ease(.19f,.295f,age));
-                float height = .21f+(3.76f-noseHeight)*column+.52f*mound;
+                float height = .21f+(3.76f-noseHeight)*column+.30f*mound;
                 foot.y += .012f;
                 transient[0] = pour==1 ? foot : Vector3.Lerp(vertices[0],foot,pour);
                 var cap = foot+(Vector3.up*height+lag)*drain;
@@ -508,10 +532,9 @@ namespace WhatWaterBecomes
             float half = length*.5f;
             // Stretch the trailing pole upon release, then flatten briefly at
             // the apex. Reverse the taper before feeding the falling column.
-            float pull = flight<0 ? 0 : .235f*Ease(.19f,.315f,flight)*(1-Ease(.315f,.48f,flight))
-                         -.186f*Ease(.33f,.49f,flight)+.66f*Ease(.49f,.79f,flight);
+            float pull = flight<0 || flight>=1 ? 0 : JumpStrain(flight);
             float split = Ease(.28f,.44f,flight)*(1-Ease(.51f,.71f,flight));
-            float taper = pull*(.36f-.72f*Ease(.4f,.66f,flight));
+            float taper = pull*(.31f-.62f*Ease(.4f,.66f,flight));
             vertices[0] = new Vector3(form==Bow ? BowArc(1) : 0,-half,0);
             vertices[Top] = new Vector3(form==Bow ? BowArc(1) : 0,half,0);
             if (ball)

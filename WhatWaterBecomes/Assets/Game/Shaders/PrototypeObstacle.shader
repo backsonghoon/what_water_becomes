@@ -16,7 +16,7 @@ Shader "What Water Becomes/Prototype Obstacle"
             #pragma target 3.5
             #pragma vertex ObstacleVertex
             #pragma fragment ObstacleFragment
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+            #include "SkyLighting.hlsl"
             #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Random.hlsl"
 
             TEXTURE2D(_BaseMap);
@@ -113,8 +113,8 @@ Shader "What Water Becomes/Prototype Obstacle"
                     float beam = surface*(1-smoothstep(.14,.38,age))*(.75+.25*trail);
                     lightBand = max(lightBand,beam*(.81*crest+1.45*flash));
                 }
-                color = lerp(color,color*half3(.54,.69,.79),coating);
-                color += half3(.23,.52,.66)*sparkle+half3(.32,.75,.94)*lightBand;
+                color = lerp(color,.69*waterTransmission(color,1.45),coating);
+                color += WaterGlint*(.52*sparkle+.72*lightBand);
                 return half4(color,1);
             }
             ENDHLSL

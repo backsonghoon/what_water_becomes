@@ -195,8 +195,11 @@ namespace WhatWaterBecomes
         // displacement back into the following frame's reference pose.
         void LateUpdate()
         {
-            if (contact!=null && player && player.isActiveAndEnabled)
+            if (contact==null) return;
+            if (player && player.isActiveAndEnabled)
                 contact.FollowPose(player,simulationTime,FrameDelta);
+            if (characterBody && characterBody.enabled && characterBody.gameObject.activeInHierarchy && !characterBody.forceRenderingOff)
+                ApplySkin();
         }
 
         // Keep the pointer bounds in sync with the vector shapes in KeyHints.hlsl.
@@ -299,12 +302,16 @@ namespace WhatWaterBecomes
             float landed = flight>=0 ? player.LandingAge : -1;
             bool rushing = player && player.DashStep;
             float phase = rushing ? player.DashProgress : 1;
-            float sweep = Mathf.Clamp01(Mathf.Min(phase/.34f,(1-phase)/.38f));
-            dashForm = Mathf.Max(sweep,dashForm-dt*9);
+            // A short wind-up, a sustained horizontal pull, then a quick
+            // catch. The motor still moves on the first frame of input.
+            float sweep = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.045f,.386f,phase))
+                        * (1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.55f,.985f,phase)));
+            dashForm = Mathf.Max(sweep,dashForm-dt*14);
             // Once a landing has fed a full speed dash, finish in the wake.
             // Replaying the pool under a departing jet would snap the water back.
             if (landed<0) skim = false;
-            else if (rushing && dashForm>=.78f) skim = true;
+            else if (dashForm>=.78f || (lastFlight>=0 && lastFlight<1 && phase>.55f && dashForm>.43f))
+                skim = true;
             bool jumping = flight>=0 && landed<LiquidSurface.RecoveryTime && !skim;
             // A second jump may start while the water is still gathering.
             bool launched = dt>0 && jumping && player.JumpStarted;
@@ -350,9 +357,9 @@ namespace WhatWaterBecomes
                 // change, so a manual selection can still interrupt the jump.
                 // Fold the limbs through the ascent. Keep the rig at full size
                 // until its outline has rounded and the liquid core can take over.
-                tuck = landed<0 ? Mathf.InverseLerp(.04f,.46f,flight) : 0;
+                tuck = landed<0 ? Mathf.InverseLerp(.111f,.464f,flight) : 0;
                 float form = landed<0 ? takeoff*(1-Mathf.SmoothStep(0,1,(tuck-.67f)/.33f)) :
-                    Mathf.SmoothStep(0,1,Mathf.InverseLerp(.062f,LiquidSurface.RecoveryTime,landed));
+                    Mathf.SmoothStep(0,1,Mathf.InverseLerp(.016f,.177f,landed));
                 weights[Character] = form;
                 weights[Ball] = 1-form;
                 if (landed<0)
@@ -377,14 +384,20 @@ namespace WhatWaterBecomes
             float collapse = gather*gather;
             if (jumping)
             {
-                // Keep a new jump independent of the previous contact.
-                float body = landed<0 ? takeoff*takeoff : collapse;
-                float fill = Mathf.SmoothStep(0,1,(tuck-.25f)/.56f);
-                collapse = (1-Mathf.Sqrt(1-body*body))*(1-fill)*(1-pour);
+                // The independent landing sheet owns the mass on contact.
+                // Draw a dash from the sheet only as its jet actually forms.
+                if (landed>=0) collapse = 1;
+                else
+                {
+                    float body = takeoff*takeoff;
+                    float fill = Mathf.SmoothStep(0,1,(tuck-.25f)/.56f);
+                    collapse = (1-Mathf.Sqrt(1-body*body))*(1-fill)*(1-pour);
+                }
             }
             collapse *= 1-Mathf.SmoothStep(0,1,(dashForm-.04f)/.55f);
             tuck *= 1-jet;
-            if (jumping || dashForm>0 || water.enabled || flow.Active)
+            float plant = 0;
+            if ((jumping && landed<0) || dashForm>0 || water.enabled || flow.Active)
             {
                 // Match the rounded skin at handoff, then let waves travel
                 // freely again once the character is inside the droplet.
@@ -395,8 +408,21 @@ namespace WhatWaterBecomes
                 Vector3 lag = pour>0 ? -.91f*contact.Current : default;
                 surface.Update(Form==Character ? Ball : Form,t,pour,foot,landed,jumping ? flight : -1,
                                transform.InverseTransformVector(lag),dashForm,jumping ? jet : 1);
-                if (dashForm>.62f && phase<1)
-                    spray.Peel(surface,transform,player.Velocity,player.FloorY,dt);
+                // From the free drop, or when jumping again mid-recovery,
+                // the rig can still be hidden. Plant the visible lower pole
+                // while it compresses, then ease it off the launch plane.
+                if (jumping && collapse<1 && jet<1 && (landed>=0 || flight<.178f))
+                {
+                    float load = landed>=0 ? 1 : Mathf.SmoothStep(0,1,flight/.039f)
+                               * (1-Mathf.SmoothStep(0,1,(flight-.059f)/.119f));
+                    float gap = (landed>=0 ? footHeight : -foot.y) + surface.Mesh.bounds.min.y*(1-collapse);
+                    plant = Mathf.Max(0,gap)*load*(1-jet*jet);
+                }
+                if (dashForm>.54f && phase<1)
+                {
+                    float retract = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.51f,.70f,phase));
+                    spray.Peel(surface,transform,player.Velocity,player.FloorY,dt,retract);
+                }
                 if (pour>0 && spray)
                     spray.Pour(transform.TransformPoint(foot),surface.Mesh.bounds.size.y,pour*(1-jet),lag,
                                player.Velocity,player.FloorY,dt);
@@ -423,6 +449,7 @@ namespace WhatWaterBecomes
             properties.SetFloat("_PlayerJump",jumping ? 1 : 0);
             properties.SetFloat("_JumpTuck",tuck);
             properties.SetFloat("_DashForm",dashForm);
+            properties.SetFloat("_FootHeight",plant);
             water.SetPropertyBlock(properties);
             ShowCharacter(gather*(1-Mathf.SmoothStep(0,1,(dashForm-.46f)/.34f)),footHeight);
             int activeKey = rushing ? 1 : jumping ? 2 : Form==Ball ? 0 : NoHit;
@@ -453,7 +480,15 @@ namespace WhatWaterBecomes
             properties.SetFloat("_Cascade",0);
             properties.SetFloat("_FootHeight",footHeight);
             properties.SetFloat("_Spine",0);
+            // In play mode the head's current pose is available in LateUpdate.
+            if (contact==null) ApplySkin();
+        }
+
+        void ApplySkin()
+        {
             Vector3 center = transform.position;
+            contact?.FaceFrame(properties,center);
+            properties.SetFloat("_Filament",0);
             // RollIceBody submeshes are the body, face inset and eyes.
             for (int i=0; i<3; i++)
             {
