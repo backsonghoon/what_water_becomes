@@ -5,11 +5,6 @@ Shader "What Water Becomes/Prototype Floor"
         _BaseMap("Prototype texture", 2D) = "white" {}
         _BaseColor("Tint", Color) = (.54,.7,.81,1)
         [HideInInspector] _Player("Player", Vector) = (0,0,0,1)
-        [HideInInspector] _Contact("Contact", Vector) = (0,0,0,0)
-        [HideInInspector] _Trail0("Trail 0", Vector) = (0,0,1,0)
-        [HideInInspector] _Trail1("Trail 1", Vector) = (0,0,1,0)
-        [HideInInspector] _Trail2("Trail 2", Vector) = (0,0,1,0)
-        [HideInInspector] _Trail3("Trail 3", Vector) = (0,0,1,0)
         [HideInInspector] _Takeoff("Takeoff", Vector) = (0,0,1,0)
         [HideInInspector] _Landing("Landing", Vector) = (0,0,1,0)
     }
@@ -34,9 +29,6 @@ Shader "What Water Becomes/Prototype Floor"
                 float4 _BaseMap_ST;
                 float4 _BaseColor;
                 float4 _Player;
-                float4 _Contact; // clock, foot pool visibility, ground speed
-                // Released ripples carry a fixed world centre, age and strength.
-                float4 _Trail0, _Trail1, _Trail2, _Trail3;
                 float4 _Takeoff;
                 float4 _Landing;
             CBUFFER_END
@@ -63,13 +55,6 @@ Shader "What Water Becomes/Prototype Floor"
                 return float4(d*(wave*q/max(.1,dist)),wave*(1-1.6*q*q),wet);
             }
 
-            float4 Wake(float2 p, float4 source)
-            {
-                float age = source.z;
-                float fade = smoothstep(0,.075,age)*(1-smoothstep(.12,.56,age));
-                return Ripple(p-source.xy,.65+1.64*age,.038+.067*age,.33*source.w*fade);
-            }
-
             float4 Splash(float2 p, float4 source, float impact)
             {
                 float age = source.z;
@@ -90,27 +75,18 @@ Shader "What Water Becomes/Prototype Floor"
                 float r2 = dot(d,d);
                 float4 water = 0;
                 float light = 0;
-                bool trail = _Trail0.w+_Trail1.w+_Trail2.w+_Trail3.w>0;
                 bool launch = _Takeoff.w>0 && _Takeoff.z<.77;
                 bool land = _Landing.w>0 && _Landing.z<.77;
-                // The floor fills the screen. Limit the wave field to the
-                // player, the takeoff point and the landing site.
                 UNITY_BRANCH
-                if ((_Contact.y>0 && r2<6.25) || (trail && r2<16) ||
-                    (launch && distance(ground,_Takeoff.xy)<3.25) ||
+                if ((launch && distance(ground,_Takeoff.xy)<3.25) ||
                     (land && distance(ground,_Landing.xy)<4))
                 {
-                    float time = _Contact.x;
+                    float time = _Time.y;
                     float2 p = ground;
                     float2 swell = sin(4.3*p+2.7*p.yx+time*float2(1.6,-2.1));
                     float2 fine = sin(13.8*p-7.2*p.yx+2*swell+time*float2(-2.7,3.2));
                     p += .047*swell+.018*fine;
                     light = saturate(.54+.32*swell.x+.29*fine.y-.26*fine.x);
-                    float phase = frac(.77*time);
-                    float idle = _Contact.y*(1-_Contact.z)*phase*(1-phase)*(.33+.76*light);
-                    water = Ripple(p-_Player.xy,.84+1.24*phase,.034+.046*phase,.88*idle);
-                    if (trail)
-                        water += Wake(p,_Trail0)+Wake(p,_Trail1)+Wake(p,_Trail2)+Wake(p,_Trail3);
                     if (launch) water += Splash(p,_Takeoff,0);
                     if (land) water += Splash(p,_Landing,1);
                 }

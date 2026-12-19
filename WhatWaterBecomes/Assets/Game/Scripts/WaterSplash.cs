@@ -27,7 +27,7 @@ namespace WhatWaterBecomes
         {
             public WaterPlayer.Impact hit;
             public Vector3 across;
-            public float age, seed;
+            public float age, seed, reach;
         }
         const float FilmLife = .56f;
         const int FilmSides = 128;
@@ -62,12 +62,17 @@ namespace WhatWaterBecomes
             public Vector3 point;
             public float age, size, seed;
         }
-        readonly Strand[] strands = new Strand[36];
+        readonly Strand[] strands = new Strand[72];
         readonly Ringlet[] rings = new Ringlet[16];
         const int NeckRows = 13, RingSides = 24;
         static readonly Vector2[] rippleCircle = Circle(RingSides);
         int strandCount, ringCount;
-        float spacing = .23f, nextPeel, pourSeed;
+        // Flecks on the moving wake live for one draw only. They never
+        // enter the ballistic drop pool or leave rings after a stop.
+        internal const int FoamPerSide = 15;
+        readonly Vector4[] foam = new Vector4[2*FoamPerSide];
+        int foamCount;
+        float nextPeel, pourSeed;
         int streamCount;
 
         struct Spray
@@ -93,7 +98,7 @@ namespace WhatWaterBecomes
         Mesh mesh;
         MeshRenderer display;
         MaterialPropertyBlock properties;
-        float clock, wakeDistance, dashDrops, wakeSide = 1;
+        float clock, dashDrops;
         bool draining;
         Vector3 streamBase, streamLag;
         float streamHeight, streamAmount;
@@ -126,6 +131,7 @@ namespace WhatWaterBecomes
         public void StopEmitting()
         {
             CutJets();
+            foamCount = 0;
             draining = true;
         }
 
@@ -275,7 +281,7 @@ namespace WhatWaterBecomes
 
         // The large drop and its connecting tube follow the same curved
         // flight. Randomness belongs to the launch, never the render loop.
-        internal void Fling(Vector3 origin, Vector3 baseSpeed, Vector3 tipSpeed, float floor,
+        void Fling(Vector3 origin, Vector3 baseSpeed, Vector3 tipSpeed, float floor,
                             float radius, float age=0, int rim=-1)
         {
             if (draining || dropCount>=MaxDrops || origin.y<=floor || radius<.02f) return;
@@ -388,7 +394,7 @@ namespace WhatWaterBecomes
             }
         }
 
-        public void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius, float delay=0)
+        void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius, float delay=0)
         {
             float height = origin.y-floorY;
             if (draining || dropCount>=MaxDrops || height<=0 || radius<=0) return;
@@ -452,99 +458,10 @@ namespace WhatWaterBecomes
             }
         }
 
-        // Emit by distance along the actual path. Backdate each crest
-        // within this frame so the two sides stay staggered even at low FPS.
-        public void Wake(Vector3 ground, Vector3 velocity, float strength, float runoff, float dt, bool dashing)
+        internal void WakeBead(Vector3 point, float radius)
         {
-            float speed = velocity.magnitude;
-            if (draining || strength<=0 || speed<.01f || dt<=0) return;
-            var forward = velocity/speed;
-            wakeDistance += speed*dt;
-            while (wakeDistance>=spacing)
-            {
-                wakeDistance -= spacing;
-                spacing = dashing ? Range(.18f,.39f) : Range(.21f,.41f);
-                float age = wakeDistance/speed;
-                var at = ground-velocity*age;
-                if (Range(0,1)<.71f) wakeSide = -wakeSide;
-                var side = Vector3.Cross(forward,Vector3.up)*wakeSide;
-                var back = (side*Range(.48f,1.62f)-forward).normalized;
-                var foot = at+side*Range(.42f,.71f)-forward*Range(.02f,.31f);
-                if (dashing)
-                {
-                    // Break up the two sides of the wake: low fans skim the
-                    // ground while occasional narrow tips peel off the flanks.
-                    float lift = Range(0,1);
-                    foot += side*Range(-.28f,.25f)-forward*Range(0,.38f);
-                    var reach = back*Range(.52f,1.39f)+Vector3.up*(.18f+lift*lift*1.14f);
-                    var drift = side*Range(.66f,1.58f)-forward*Range(.1f,.72f);
-                    Crest(foot,reach*strength,drift,(.36f-.25f*lift)*strength,Range(.23f,.4f),12,age);
-                }
-                else
-                {
-                    float flick = Range(0,1);
-                    var reach = back*Range(.83f,1.51f)+Vector3.up*(.22f+flick*flick*.97f);
-                    Crest(foot,reach*strength,back*(Range(.68f,1.31f)*strength),Range(.18f,.39f)*strength,
-                          Range(.28f,.42f),random.Next(5,11),age,sweep:Range(-.78f,.78f));
-                    if (flick>.59f && strength>.64f)
-                    {
-                        var launch = foot+side*.23f+Vector3.up*Range(.10f,.26f);
-                        var kick = back*Range(3.1f,5.55f)+Vector3.up*Range(2.68f,4.76f);
-                        Fling(launch,forward*.85f+Vector3.up*1.32f,kick,ground.y,Range(.08f,.135f),age);
-                    }
-                }
-
-                // A heavier drop rolls off the flank with some forward momentum.
-                if (dropCount>=MaxDrops) continue;
-                var origin = at+side*Range(1.02f,1.27f)+Vector3.up*Range(.72f,1.18f);
-                var end = at+side*Range(1.39f,1.92f)+forward*(Mathf.Min(speed,5.5f)*Range(.04f,.17f));
-                float flight = Range(.30f,.57f);
-                drops[dropCount++] = new Drop {
-                    origin = origin, velocity = Launch(end-origin,flight), radius = Range(.046f,.098f)*strength,
-                    age = age, life = flight, stretch = 1.45f
-                };
-
-                // Sample a changing point across the rounded back. The bead
-                // starts inside the moving skin and falls free as it passes.
-                if (runoff<.1f || dropCount>=MaxDrops) continue;
-                float angle = Range(-1.04f,1.04f);
-                var outward = side*Mathf.Sin(angle)-forward*Mathf.Cos(angle);
-                float height = Range(.88f,1.76f);
-                var start = at+outward*(1.03f-.32f*Mathf.Abs(height-1.2f))+Vector3.up*height;
-                var travel = outward*Range(.16f,.76f)+side*Range(-.28f,.28f)-Vector3.up*height;
-                float life = Mathf.Sqrt(height/9)+Range(.04f,.15f);
-                var bead = new Drop {
-                    origin = start, velocity = Launch(travel,life), radius = Range(.039f,.095f)*runoff,
-                    age = age, life = life, stretch = Range(.34f,.78f)
-                };
-                drops[dropCount++] = bead;
-                if (bead.radius>.056f) Satellite(bead,side*Range(.6f,1.36f));
-            }
-        }
-
-        // The heel pulls a strand out of the trailing film. The next
-        // footfall throws a lower, broader fan across the ground.
-        public void StepSplash(Vector3 ankle, Vector3 side, Vector3 facing, float floor, float strength, bool lifting)
-        {
-            var ground = ankle+side*.16f;
-            ground.y = floor;
-            if (lifting)
-            {
-                var back = (side*Range(.54f,1.54f)-facing).normalized;
-                var v = back*Range(3.2f,5.8f)+Vector3.up*Range(3.42f,5.24f);
-                var root = Vector3.Lerp(ground,ankle,.66f);
-                Fling(root,.85f*facing+Vector3.up*1.1f,v*strength,floor,Range(.104f,.17f)*strength);
-                if (Range(0,1)<.64f)
-                    Crest(ground,(back*.85f+Vector3.up*Range(.78f,1.39f))*strength,
-                          back*Range(.64f,1.37f),Range(.14f,.27f)*strength,Range(.26f,.43f),9,
-                          sweep:Range(-.84f,.84f));
-            }
-            else
-            {
-                var reach = side*Range(.8f,1.44f)+facing*Range(-.66f,.39f)+Vector3.up*Range(.21f,.67f);
-                Crest(ground,reach*strength,side*(1.17f*strength),Range(.24f,.42f)*strength,
-                      Range(.24f,.36f),random.Next(8,15));
-            }
+            if (foamCount<foam.Length && radius>.005f)
+                foam[foamCount++] = new Vector4(point.x,point.y,point.z,radius);
         }
 
         // Let beads break free of the moving upper lip. They carry some
@@ -584,30 +501,6 @@ namespace WhatWaterBecomes
                 var scatter = new Vector3(lip.x*Range(.74f,2.45f),Range(.35f,2.8f),-Range(.3f,2.2f));
                 Drip(source.TransformPoint(lip),source.TransformDirection(scatter)+.21f*velocity,
                      floorY,Range(.024f,.061f));
-            }
-        }
-
-        public void Slosh(Vector3 ground, Vector3 impulse, float strength)
-        {
-            if (draining || strength<=0) return;
-            var side = Vector3.Cross(impulse,Vector3.up);
-            int count = random.Next(2,5)+Mathf.RoundToInt(6*strength);
-            for (int i=0; i<count; i++)
-            {
-                float angle = 2.28f*((i+Range(.08f,.92f))/count-.5f);
-                var outward = impulse*Mathf.Cos(angle)+side*Mathf.Sin(angle);
-                // High tongues tear away from the flank in small groups.
-                float h = Range(0,1)<.37f ? Range(.58f,1.28f)*strength : 0;
-                var reach = outward*Range(.89f,1.56f)+Vector3.up*Range(.33f,1.16f);
-                Crest(ground+outward*.58f,reach*strength,outward*(1.32f*strength),
-                      Range(.18f,.46f)*strength,Range(.31f,.47f),random.Next(8,15),-Range(0,.042f),h);
-                if (strength>.56f && Range(0,1)<.52f)
-                {
-                    var root = ground+outward*.68f+Vector3.up*(.14f+h);
-                    var tip = outward*Range(3.6f,6.4f)+Vector3.up*Range(2.1f,4.7f);
-                    Fling(root,outward*.81f+Vector3.up*1.46f,tip*strength,
-                          ground.y,Range(.085f,.16f),-Range(.01f,.079f));
-                }
             }
         }
 
@@ -761,16 +654,35 @@ namespace WhatWaterBecomes
             float roll = Mathf.Sin(4*angle+phase)+.61f*Mathf.Cos(7*angle-phase);
             float fold = Mathf.Sin(11*angle+.8f*roll-phase)+.48f*Mathf.Sin(18*angle+phase);
             float curl = Ease(.57f,1,r)*spread;
-            float width = (.32f+spread*(1.03f+hit.energy))*(1-drain);
-            float radius = width*r*(1+.079f*roll+curl*(.067f*fold+.056f*roll));
+            float width = (.32f+spread*(1.08f+1.19f*hit.energy)*film.reach)*(1-drain);
+            float radius = width*r*(1+.074f*roll+curl*(.098f*fold+.073f*roll));
             // The two shoulders climb and tip outwards. The thin necks
             // between them collapse first, leaving curling lips and rivulets.
             float x = dir.x*radius*(1.07f-.11f*dir.y)+hit.tangent*width*(.32f+.44f*r)*spread;
             float shoulder = dir.x*dir.x*curl;
-            float y = dir.y*radius*(.83f+.13f*dir.y)+.39f*shoulder+.16f*spread-6.7f*age*age;
+            float y = dir.y*radius*(.92f+.10f*dir.y)+.48f*shoulder+.21f*spread-7.2f*age*age;
             float lift = .072f+.38f*(1-r*r)*(1-spread)+curl*(.18f+.095f*roll+.093f*fold);
             float thickness = .052f+.17f*(1-r*r)+.062f*curl;
             float z = .025f+Mathf.Max(0,lift+depth*thickness)*(1-drain);
+            return OnWall(film,x,y,z);
+        }
+
+        // Unroll the bottom of the impact onto the floor around a quarter
+        // turn. The film, its pressure fronts and their launch points share
+        // this coordinate system, including the bend around a round post.
+        static Vector3 OnWall(WallFilm film, float x, float y, float z)
+        {
+            var hit = film.hit;
+            const float turn = .54f;
+            float corner = hit.floor+.027f+turn-hit.center.y;
+            if (y<corner)
+            {
+                float arc = Mathf.Min((corner-y)/turn,.5f*Mathf.PI);
+                float spill = Mathf.Max(0,corner-y-turn*arc);
+                float radius = turn-Mathf.Min(z,turn-.015f);
+                y = corner-radius*Mathf.Sin(arc);
+                z = turn-radius*Mathf.Cos(arc)+spill;
+            }
             if (hit.curvature>.01f)
             {
                 float arc = Mathf.Clamp(x*hit.curvature,-1.22f,1.22f);
@@ -778,13 +690,6 @@ namespace WhatWaterBecomes
                 float loose = x-arc*bend;
                 x = Mathf.Sin(arc)*(bend+z)+loose*Mathf.Cos(arc);
                 z = Mathf.Cos(arc)*(bend+z)-bend-loose*Mathf.Sin(arc);
-            }
-            // Redirect the bottom of the sheet along the ground.
-            float low = hit.floor+.035f-hit.center.y;
-            if (y<low)
-            {
-                z += (low-y)*(.34f+.25f*r);
-                y = low+.045f*curl;
             }
             return hit.center + film.across*x + Vector3.up*y + hit.normal*z;
         }
@@ -794,73 +699,96 @@ namespace WhatWaterBecomes
             if (draining) return;
             var film = new WallFilm {
                 hit = hit, across = Vector3.Cross(Vector3.up,hit.normal),
-                seed = Range(0,2*Mathf.PI)
+                seed = Range(0,2*Mathf.PI), reach = Range(.91f,1.09f)
             };
             if (filmCount==films.Length) films[0] = films[--filmCount];
             films[filmCount++] = film;
 
-            // Fine spray races ahead of the sheet. Larger beads peel directly
-            // off its moving edge, then fly freely under drag and gravity.
-            int count = Mathf.RoundToInt((34+63*hit.energy)*Range(.84f,1.18f));
+            // Rapid re-impacts can overlap several generations of falling
+            // spray. Thin the mist first and reserve room for the new jets.
+            float detail = 1-Ease(560,1760,dropCount);
+            float streams = Mathf.Min(.48f+.52f*detail,Mathf.Clamp01((strands.Length-strandCount-3)/43f));
+            BreakFront(film,streams,detail);
+
+            // Fast mist outruns the crest. Larger drops peel off a little
+            // later. Sample launch positions on the animated sheet itself.
+            float power = .63f+.37f*hit.energy;
+            int count = Mathf.RoundToInt(Range(144,207)*power*detail);
             for (int i=0; i<count && dropCount<MaxDrops; i++)
             {
                 int j = random.Next(FilmSides);
                 Vector2 dir = edgeRing[j];
                 bool mist = i%3==0;
-                float release = mist ? Range(.002f,.034f) : Range(.05f,.197f);
+                float release = mist ? Range(.002f,.043f) : Range(.046f,.226f);
                 var origin = WallPoint(film,release,j,1,0);
-                float speed = (mist ? Range(5,10) : Range(1.1f,4.8f))*(.46f+.54f*hit.energy);
-                var outward = Vector3.Lerp(hit.normal,(origin-hit.center+hit.normal).normalized,
-                    Mathf.Clamp01(hit.curvature)).normalized;
-                outward.y = 0;
-                var velocity = film.across*((dir.x+.52f*hit.tangent)*speed)
-                             + outward*Range(.65f,4.7f)
-                             + Vector3.up*(dir.y*speed+Range(.2f,2.25f));
-                if (origin.y<hit.floor+.2f) velocity.y = Range(.7f,3.4f);
-                float radius = mist ? Range(.012f,.034f) : Range(.028f,.079f);
+                float speed = (mist ? Range(7.6f,14.8f) : Range(2.4f,7.3f))*power;
+                var normal = WallNormal(hit,origin);
+                var across = Vector3.Cross(Vector3.up,normal);
+                var velocity = across*((dir.x+.47f*hit.tangent)*speed)
+                             + normal*(Range(.78f,7.2f)*power)
+                             + Vector3.up*(dir.y*speed+Range(.1f,2.31f));
+                if (origin.y<hit.floor+.29f) velocity.y = Range(.8f,4.7f);
+                float radius = mist ? Range(.017f,.044f) : Range(.035f,.108f);
                 Drip(origin,velocity,hit.floor,radius,release);
             }
-            // Open ribbons peel to either side a beat after contact. Keep
-            // the broader base connected as the tips arc back into the air.
-            int ribbons = random.Next(6,11);
-            int sign = random.Next(2)==0 ? 1 : -1;
+
+            // Fans climb both shoulders, sweep back out of the wall and
+            // then roll over under gravity. Vary the broadest side each time.
+            int ribbons = Mathf.RoundToInt(random.Next(13,20)*(.46f+.54f*detail)*(1-Ease(47,80,sheetCount)));
             float phase = Range(0,1);
+            float bias = Range(-.18f,.18f)+.24f*hit.tangent;
             for (int i=0; i<ribbons; i++)
             {
-                if (Range(0,1)<.76f) sign = -sign;
-                float lift = Mathf.Repeat(phase+.618034f*i+Range(-.12f,.12f),1);
+                int sign = i%2==0 ? 1 : -1;
+                float lift = Mathf.Repeat(phase+.618034f*i+Range(-.14f,.14f),1);
                 var along = film.across*sign;
-                float push = (.46f+.54f*hit.energy)*(1+.28f*sign*hit.tangent);
-                var toe = hit.center+along*Range(.2f,.53f)+hit.normal*.17f;
+                float push = power*(1+bias*sign);
+                var toe = hit.center+along*Range(.18f,.68f)+hit.normal*.17f;
                 float height = toe.y-hit.floor;
                 toe.y = hit.floor;
-                var reach = along*((1.6f-.9f*lift)*push)+Vector3.up*(lift*push*1.73f)
-                          + hit.normal*Range(.14f,.7f);
-                var drift = along*Range(.9f,1.95f)*push+hit.normal*Range(.58f,1.1f);
-                Crest(toe,reach,drift,Range(.1f,.29f)*push,Range(.32f,.53f),8,
-                      -Range(.012f,.084f),height,sign*Range(.39f,.98f));
+                var reach = along*((2.74f-1.98f*lift)*push)+Vector3.up*(lift*power*3.32f)
+                          + hit.normal*Range(.27f,1.56f);
+                var drift = along*Range(1.17f,2.71f)*push+hit.normal*Range(.8f,2.24f);
+                int beads = Mathf.RoundToInt(random.Next(7,13)*detail);
+                Crest(toe,reach,drift,Range(.13f,.41f)*power,Range(.39f,.63f),beads,
+                      -Range(.006f,.105f),height,sign*Range(.36f,1.16f));
             }
-            // Start at the curling rim in the local plane of the wall. Even
-            // on rounded posts the detached tip travels away from the surface.
-            int heavy = random.Next(3,7);
+
+            // Cover the whole perimeter, but offset the angular sectors and
+            // let occasional pairs split off together at different speeds.
+            int heavy = Mathf.RoundToInt(random.Next(17,25)*streams);
+            int start = random.Next(FilmSides);
             for (int i=0; i<heavy; i++)
             {
-                int j = Mathf.FloorToInt((i+Range(.09f,.91f))*FilmSides/heavy);
-                float release = Range(.062f,.172f);
+                int j = (start+Mathf.FloorToInt((i+Range(.05f,.95f))*FilmSides/heavy))%FilmSides;
+                float release = Range(.026f,.181f);
                 var root = WallPoint(film,release,j,1,.33f);
-                Vector3 normal = hit.normal;
-                if (hit.curvature>.01f)
-                {
-                    normal += hit.curvature*(root-hit.center);
-                    normal.y = 0;
-                    normal.Normalize();
-                }
+                var normal = WallNormal(hit,root);
                 var across = Vector3.Cross(Vector3.up,normal);
-                var travel = across*((edgeRing[j].x+.54f*hit.tangent)*Range(1.2f,3.7f));
-                var v = normal*Range(2.55f,5.15f)+travel*hit.energy;
-                v.y = Range(.74f,3.5f)+1.1f*edgeRing[j].y;
-                Fling(root,travel*.57f+normal*.42f,v,hit.floor,Range(.084f,.159f),-release);
+                var dir = edgeRing[j];
+                float speed = Range(4.28f,9.45f)*power;
+                var travel = across*((dir.x+.45f*hit.tangent)*speed);
+                var v = normal*(Range(2.46f,8.1f)*power)+travel;
+                v.y = dir.y*speed+Range(.67f,3.81f);
+                if (root.y<hit.floor+.47f)
+                {
+                    v += normal*Range(1.1f,3.4f);
+                    v.y = Range(1.45f,5.81f);
+                }
+                var stem = travel*.29f+normal*.74f+Vector3.up*(v.y*.33f);
+                float radius = Range(.103f,.227f)*power;
+                Fling(root,stem,v,hit.floor,radius,-release);
+                if (strands.Length-strandCount>heavy-i+2 && Range(0,1)<.42f*detail)
+                    Fling(root,stem,v*.71f+across*Range(-2.6f,2.6f)+Vector3.up*1.4f,
+                          hit.floor,radius*.6f,-release-.016f);
             }
+        }
+
+        static Vector3 WallNormal(WaterPlayer.Impact hit, Vector3 root)
+        {
+            var normal = hit.normal+hit.curvature*(root-hit.center);
+            normal.y = 0;
+            return normal.normalized;
         }
 
         // Walk out to the rim and back along the wall to close the sheet.
@@ -868,6 +796,7 @@ namespace WhatWaterBecomes
         void DrawWall(WallFilm film)
         {
             const int rows = 11;
+            float pulse = 2+.36f*(1-Ease(.012f,.152f,film.age));
             int first = points.Count;
             for (int i=0; i<=rows+1; i++)
             {
@@ -877,10 +806,97 @@ namespace WhatWaterBecomes
                 for (int j=0; j<count; j++)
                 {
                     points.Add(WallPoint(film,film.age,j,r,depth));
-                    uv.Add(new Vector2(2,r));
+                    uv.Add(new Vector2(pulse,r));
                 }
             }
             Connect(first,rows,FilmSides);
+        }
+
+        // The leading surge and its smaller echo travel faster than the film.
+        // Sample the same front for its geometry and its peeling spray.
+        const float FrontLife = .43f, EchoLife = .35f;
+        static Vector3 Front(WallFilm film, int j, float age, bool echo, out float width, out float foam)
+        {
+            float t = age/(echo ? EchoLife : FrontLife);
+            float travel = 1-(1-t)*(1-t)*(1-t);
+            float reach = (.38f+(2.12f+1.66f*film.hit.energy)*travel)*film.reach*(echo ? .79f : 1);
+            float seed = film.seed+(echo ? 2.1f : 0);
+            float a = 2*Mathf.PI*j/FilmSides;
+            float swell = Mathf.Sin(3*a+seed)+.59f*Mathf.Cos(5*a-seed+t*2);
+            float fold = Mathf.Sin(9*a+seed-t*3+.8f*swell)+.55f*Mathf.Sin(17*a+2*seed+t*4);
+            float tooth = Mathf.Cos(29*a+fold+seed-t*6);
+            float r = reach*(1+.065f*swell+.042f*fold+.019f*tooth);
+            float band = .85f+.45f*fold+.24f*tooth+.25f*swell-1.06f*Ease(.18f,.82f,t);
+            foam = Mathf.Clamp01(band)*(1-Ease(.36f,1,t));
+            width = (echo ? .092f : .157f)*(.67f+.33f*film.hit.energy)*(.51f+.49f*Ease(0,.15f,t))*foam;
+            var dir = edgeRing[j];
+            float push = .43f*film.hit.tangent*reach*travel;
+            return new Vector3(dir.x*r+push,dir.y*r*.93f-5.9f*age*age,
+                               .027f+width*(1.04f+.22f*fold)+t*t*(.38f+.21f*swell));
+        }
+
+        // When a crest tears, a thick jet and a fan of smaller droplets
+        // inherit the speed of that particular patch of the wave. Sampling
+        // in world space also turns the low jets out along the floor.
+        static Vector3 FrontTip(WallFilm film, int j, float age)
+        {
+            Vector3 p = Front(film,j,age,false,out var width,out _);
+            return OnWall(film,p.x,p.y,p.z+width*.8f);
+        }
+
+        void BreakFront(WallFilm film, float streams, float detail)
+        {
+            var hit = film.hit;
+            int bursts = Mathf.RoundToInt(random.Next(12,19)*streams);
+            int start = random.Next(FilmSides);
+            for (int i=0; i<bursts; i++)
+            {
+                int j = (start+(int)((i+Range(.03f,.97f))*FilmSides/bursts))%FilmSides;
+                float delay = Range(.043f,.173f);
+                Vector3 at = FrontTip(film,j,delay);
+                Vector3 flow = (FrontTip(film,j,delay+.01f)-at)*100;
+                Vector3 normal = WallNormal(hit,at);
+                var across = Vector3.Cross(Vector3.up,normal);
+                var launch = Vector3.ClampMagnitude(flow,14)*Range(.71f,1.02f)
+                           + normal*Range(1.1f,4.7f)+Vector3.up*Range(.51f,2.87f);
+                if (at.y<hit.floor+.45f) launch.y = Range(1.58f,5.43f);
+                float radius = Range(.072f,.154f);
+                Fling(at,launch*.37f,launch,hit.floor,radius,-delay);
+                int beads = Mathf.RoundToInt(random.Next(3,8)*detail);
+                for (int k=0; k<beads; k++)
+                {
+                    var v = launch*Range(.61f,1.24f)+across*Range(-2.15f,2.15f)
+                          + Vector3.up*Range(-1.37f,1.86f);
+                    Drip(at,v,hit.floor,radius*Range(.19f,.46f),delay+Range(0,.023f));
+                }
+            }
+        }
+
+        void DrawShock(WallFilm film, bool echo)
+        {
+            float age = film.age-(echo ? .083f : 0);
+            if (age<0 || age>=(echo ? EchoLife : FrontLife)) return;
+            int first = points.Count;
+            for (int j=0; j<FilmSides; j++)
+            {
+                var dir = edgeRing[j];
+                var p = Front(film,j,age,echo,out float width,out float foam);
+                int a = first+j*Sides, b = first+(j+1)%FilmSides*Sides;
+                for (int k=0; k<Sides; k++)
+                {
+                    // Stretch the back of each crest into a transparent skirt,
+                    // leaving a short, steep foaming face on the outside.
+                    var section = circle[k];
+                    float back = Mathf.Max(0,-section.x);
+                    float r = width*(section.x-3.4f*back*back);
+                    float z = p.z+width*(.78f*section.y+.16f*section.x-.56f*back);
+                    points.Add(OnWall(film,p.x+dir.x*r,p.y+dir.y*r,Mathf.Max(.004f,z)));
+                    uv.Add(new Vector2(4+.41f*section.x,foam*(.77f+.23f*section.y)));
+                    int next = (k+1)%Sides;
+                    faces.Add(a+k); faces.Add(b+k); faces.Add(a+next);
+                    faces.Add(a+next); faces.Add(b+k); faces.Add(b+next);
+                }
+            }
         }
 
         // Small, sagging films peel away from the stream and meet it again
@@ -952,6 +968,7 @@ namespace WhatWaterBecomes
         {
             if (dt<=0) return;
             clock += dt;
+            foamCount = 0;
             int n = 0;
             for (int i=0; i<strandCount; i++)
             {
@@ -998,7 +1015,7 @@ namespace WhatWaterBecomes
         void LateUpdate()
         {
             if (previousPhase>=1 && dropCount==0 && sheetCount==0 && filmCount==0 &&
-                strandCount==0 && ringCount==0 && streamAmount<=0)
+                strandCount==0 && ringCount==0 && foamCount==0 && streamAmount<=0)
             {
                 if (display.enabled) display.enabled = false;
                 if (mesh.vertexCount!=0) mesh.Clear();
@@ -1021,10 +1038,17 @@ namespace WhatWaterBecomes
             // Keep the 16-bit mesh safe even on a morph interrupted by a
             // landing. Reserve all live beads before optional surface detail.
             int room = MaxVertices-dropCount*SmallVerts;
+            for (int i=filmCount-1; i>=0; i--)
+            {
+                if (points.Count+FilmSides*Sides<=room) DrawShock(films[i],false);
+                if (points.Count+FilmSides*Sides<=room) DrawShock(films[i],true);
+            }
             for (int i=0; i<strandCount && points.Count+2+NeckRows*Sides<=room; i++)
                 DrawStrand(strands[i]);
             for (int i=0; i<ringCount && points.Count+3*RingSides+SmallVerts<=room; i++)
                 DrawRing(rings[i]);
+            for (int i=0; i<foamCount && points.Count+SmallVerts<=room; i++)
+                Bead(foam[i],Vector3.up,foam[i].w,.89f,false);
             int spare = room-points.Count;
             for (int i=0; i<dropCount; i++)
             {

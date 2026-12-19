@@ -25,11 +25,6 @@ namespace WhatWaterBecomes
         static readonly int CoursePlayer = Shader.PropertyToID("_CoursePlayer");
         CharacterController motor;
         MaterialPropertyBlock footprints;
-        static readonly int[] Trail = {
-            Shader.PropertyToID("_Trail0"), Shader.PropertyToID("_Trail1"),
-            Shader.PropertyToID("_Trail2"), Shader.PropertyToID("_Trail3")
-        };
-        readonly Vector4[] trail = new Vector4[Trail.Length];
         Vector4 launch, landing;
         Vector3 dashTravel, blockedNormal, contactPoint, contactNormal;
         bool queuedDash, tracingDash;
@@ -50,7 +45,7 @@ namespace WhatWaterBecomes
         internal bool DashStep { get; private set; }
         internal float Turn { get; private set; }
         float dashProgress = 1;
-        float verticalSpeed, launchSpeed, sampleAge;
+        float verticalSpeed, launchSpeed;
         int animationState;
         AnimatorCullingMode cullingMode;
 
@@ -81,8 +76,11 @@ namespace WhatWaterBecomes
         internal float VerticalSpeed => Grounded ? 0 : verticalSpeed;
         internal float ImpactSpeed { get; private set; }
         internal Vector3 RunVelocity => Vector3.ClampMagnitude(Velocity/Mathf.Max(.01f,speed),1);
-        internal float FloorY => Grounded ? Feet.y : ground.bounds.max.y;
+        internal Bounds FieldBounds => ground.bounds;
+        internal float FloorY => Grounded ? Feet.y : FieldBounds.max.y;
+        internal Collider Support { get; private set; }
         internal bool Grounded => motor && motor.isGrounded;
+        internal bool MovingOnGround => Grounded && Velocity.sqrMagnitude>.01f;
         bool Dashing => dashProgress<1;
         internal float DashProgress => dashProgress;
 
@@ -119,16 +117,20 @@ namespace WhatWaterBecomes
             Shader.SetGlobalVector(WetPoint,Vector4.zero);
             Velocity = Vector3.zero;
             ImpactSpeed = 0;
+            Support = null;
             launch = landing = default;
-            sampleAge = 0;
-            System.Array.Clear(trail,0,trail.Length);
             Shader.SetGlobalVector(CoursePlayer,Vector4.zero);
             if (ground) ground.SetPropertyBlock(null);
         }
 
         void OnControllerColliderHit(ControllerColliderHit hit)
         {
-            if (!tracingDash || Mathf.Abs(hit.normal.y)>.64f) return;
+            if (hit.normal.y>.64f)
+            {
+                Support = hit.collider;
+                return;
+            }
+            if (!tracingDash || hit.normal.y<-.64f) return;
             var n = new Vector3(hit.normal.x,0,hit.normal.z).normalized;
             float approach = -Vector3.Dot(n,transform.forward);
             if (approach<=Mathf.Max(.06f,closing)) return;
@@ -187,7 +189,7 @@ namespace WhatWaterBecomes
             dashTravel = direction*distance;
             DashStarted = true;
             queuedDash = false;
-            dashProgress = sampleAge = 0;
+            dashProgress = 0;
         }
 
         Vector3 WalkTowards(Vector3 direction, float dt)
@@ -278,6 +280,7 @@ namespace WhatWaterBecomes
             bool falling = !Grounded && verticalSpeed < 0;
             closing = 0;
             tracingDash = DashStep;
+            Support = null;
             CollisionFlags hits = motor.Move(next-start);
             tracingDash = false;
             var delta = transform.position-start;
@@ -317,8 +320,7 @@ namespace WhatWaterBecomes
             if (below) verticalSpeed = -2;
             else if ((hits & CollisionFlags.Above)!=0) verticalSpeed = 0;
 
-            bool moving = Velocity.sqrMagnitude>.01f;
-            int state = !motor.isGrounded ? Jump : moving ? Walk : Idle;
+            int state = !Grounded ? Jump : MovingOnGround ? Walk : Idle;
             if (!animator.isActiveAndEnabled) animationState = 0;
             else if (state!=animationState)
             {
@@ -329,11 +331,10 @@ namespace WhatWaterBecomes
             WalkLift = Mathf.MoveTowards(WalkLift,state==Walk ? .07f : 0,dt*.6f);
         }
 
-        // Keep old wave centres in world space after a jump, turn or morph.
-        internal void DrawGround(float t, float dt, bool playable, float contact, float run)
+        // Only takeoff and impact leave a wave behind in world space.
+        internal void DrawGround(float dt, bool playable)
         {
             if (dt<=0) return;
-            float interval = DashStep ? .05f : .14f;
             Vector3 p = Feet;
             // The course only cuts away surfaces between the camera and the player.
             Shader.SetGlobalVector(CoursePlayer,new Vector4(p.x,p.y,p.z,1));
@@ -344,19 +345,7 @@ namespace WhatWaterBecomes
                 Shader.SetGlobalVector(WetPoint,wet);
             }
             float height = Mathf.Max(0,p.y-ground.bounds.max.y);
-            if (height>0) contact = 0;
-            for (int i=0; i<trail.Length; i++) trail[i].z += dt;
-            sampleAge += dt;
-            while (sampleAge>=interval)
-            {
-                sampleAge -= interval;
-                for (int i=trail.Length-1; i>0; i--) trail[i] = trail[i-1];
-                Vector3 q = p-Velocity*sampleAge;
-                trail[0] = new Vector4(q.x,q.z,sampleAge,contact*run*(DashStep ? 1.6f : 1));
-            }
-            for (int i=0; i<trail.Length; i++) footprints.SetVector(Trail[i],trail[i]);
             footprints.SetVector("_Player",new Vector4(p.x,p.z,height,playable ? 1 : 0));
-            footprints.SetVector("_Contact",new Vector4(t,contact,run,0));
             footprints.SetVector("_Takeoff",launch);
             footprints.SetVector("_Landing",landing);
             ground.SetPropertyBlock(footprints);

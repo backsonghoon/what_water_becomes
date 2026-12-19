@@ -193,7 +193,7 @@ namespace WhatWaterBecomes
         void LateUpdate()
         {
             if (contact!=null && player && player.isActiveAndEnabled)
-                contact.FollowPose(player,spray,simulationTime,FrameDelta);
+                contact.FollowPose(player,simulationTime,FrameDelta);
         }
 
         // Keep the pointer bounds in sync with the vector shapes in KeyHints.hlsl.
@@ -378,7 +378,7 @@ namespace WhatWaterBecomes
             }
             float gather = jumping ? weights[Character] : CharacterScale(weights[Character]);
             if (player && contact!=null)
-                contact.Update(player,spray,properties,t,dt,Form==Character,gather,jumping,launched);
+                contact.Update(player,spray,properties,t,dt,Form==Character,jumping,launched);
             // The jump clock continues under the sheet, even through landing.
             // Blend out the streams and tuck as horizontal flow takes over.
             float jet = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.05f,.72f,dashForm));

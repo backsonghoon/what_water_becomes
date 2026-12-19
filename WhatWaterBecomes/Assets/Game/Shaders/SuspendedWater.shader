@@ -388,17 +388,44 @@ Shader "What Water Becomes/Suspended Water"
                 {
                     if (_Spray>1.5)
                     {
-                        // The shallow film transmits the tiles and casts thin
-                        // moving silver highlights on its rolling edge.
+                        // The two bow waves fade across the flat inboard
+                        // slope. Broken foam runs aft along each rolled lip.
                         float3 w = capillary(i.pos,_Clock);
-                        float3 n = normalize(smoothN+.088*w);
+                        float3 n = normalize(smoothN+.092*w);
                         float view = saturate(dot(n,v));
-                        float lip = 1-saturate(smoothN.y);
-                        float3 c = behindWater(uv,-projection*n*(.085+1.1*i.local.y));
-                        c = c*float3(.72,1.,1.09)+float3(.001,.014,.022);
-                        c = lerp(c,sprayLight(n,v)*float3(.48,.87,1.),.105+.37*lip+.31*pow(1-view,4));
-                        c += float3(.48,.84,1.)*(.32*bell((view-.38)*14)+.13*lip);
-                        return half4(c,1);
+                        float u = i.label.x, side = i.label.y;
+                        float ends = smoothstep(.01,.18,u)*(1-smoothstep(.62,.97,u));
+                        float lip = bell((side-.735+.037*w.x)*9.);
+                        float inner = bell((side-.24+.048*w.y)*12.);
+                        float flecks = sin(61*u-29*_Clock+2*w.z)+.67*w.x;
+                        float froth = smoothstep(-.46,1.34,w.z+.48*w.y+.42*flecks);
+                        // The receding edge splits into short foamy lines.
+                        // Cut the dry gaps so they cannot write water depth.
+                        float gaps = smoothstep(.32,.91,u);
+                        float crestMask = lip+.72*inner+.42*froth+.15*flecks;
+                        clip(min(ends-.025,crestMask+.68-1.56*gaps));
+                        float3 clear = behindWater(uv,-projection*n*(.052+.154*lip)*ends);
+                        float3 c = clear*float3(.61,.98,1.1)+float3(.004,.04,.076);
+                        c = lerp(c,sprayLight(n,v)*float3(.41,.81,1.),.16+.22*(1-view));
+                        c += float3(.54,.93,1.)*((lip+.49*inner)*(.17+1.18*froth)+.18*bell((view-.38)*13));
+                        c += float3(.48,.94,1.)*smoothstep(1.08,1.61,flecks)*lip;
+                        float wet = ends*smoothstep(.0,.21,side)*(1-smoothstep(.82,1.,side));
+                        wet *= lerp(1.,saturate(.14+1.04*crestMask),gaps);
+                        return half4(lerp(clear,c,wet),1);
+                    }
+                    if (i.label.x>3.5)
+                    {
+                        // Rolling wall-pressure fronts. A clear blue underside
+                        // separates the white cap from the sheet behind it.
+                        float3 w = capillary(i.pos,_Clock);
+                        float3 n = normalize(smoothN+.13*w);
+                        float strength = i.label.y;
+                        float rim = smoothstep(3.61,4.13,i.label.x);
+                        float foam = smoothstep(-.13,1.45,w.x-.51*w.z+.34*w.y);
+                        float3 clear = behindWater(uv,-projection*.18*n*strength);
+                        float3 c = lerp(clear*float3(.31,.79,1.09),sprayLight(n,v),.28);
+                        c += float3(.008,.099,.18)+float3(.52,.95,1.)*rim*(.22+1.32*foam+.18*strength);
+                        return half4(lerp(clear,c,saturate(1.65*strength)*(.54+.46*rim)),1);
                     }
                     if (i.label.x>2.5)
                     {
@@ -425,9 +452,11 @@ Shader "What Water Becomes/Suspended Water"
                             // foam stretched around the overturning rim.
                             float rimBand = smoothstep(.79,.995,i.label.y);
                             float bubbles = smoothstep(.14,1.27,w.y+.46*w.z-.34*w.x);
+                            float pulse = saturate((i.label.x-2)*2.78);
                             c = lerp(c,behindWater(uv,-projection*.105*n),.31*(1-rimBand));
                             c = c*float3(.51,.88,1.03)+float3(.009,.068,.105);
-                            c += float3(.69,.94,1.12)*(.115*rim+.61*rimBand*bubbles+.26*lace*rimBand);
+                            c += float3(.69,.94,1.12)*(.115*rim+.87*rimBand*bubbles+.39*lace*rimBand);
+                            c += float3(.39,.87,1.)*pulse*(.18+.46*bubbles+.6*rimBand);
                         }
                         return half4(c,1);
                     }
