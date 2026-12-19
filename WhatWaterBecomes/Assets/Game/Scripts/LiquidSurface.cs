@@ -20,21 +20,20 @@ namespace WhatWaterBecomes
         // Immutable reference pose for the current non-spherical shape.
         readonly Vector3[] rest = new Vector3[Top+1];
         int restForm;
-        readonly int[] triangles = new int[(Rings-1)*Sides*6];
+        readonly int[] triangles;
         readonly Vector2[,] profiles = new Vector2[Count,Rings];
         readonly float[] coordinate = new float[Rings];
         readonly float[] flutes = new float[Top+1];
         readonly Vector2[] sphere = new Vector2[Rings];
-        readonly Vector2[] circle = new Vector2[Sides];
-        readonly Vector4[] angular = new Vector4[Sides];
-        readonly Vector4[] folds = new Vector4[Sides];
+        static readonly Vector2[] circle = new Vector2[Sides];
+        static readonly Vector4[] angular = new Vector4[Sides];
+        static readonly Vector4[] folds = new Vector4[Sides];
 
         // A crest keeps its own outline for the entire event. Advance the
         // flow through these angular samples instead of re-rolling a vertex.
         readonly Vector2[] jets = new Vector2[Sides];
-        readonly Vector2[] splashRim = new Vector2[Sides];
-        Vector2 tipOffset;
-        float jumpPhase, dashPhase, dashLean;
+        readonly Column column = new Column();
+        float dashPhase, dashLean;
 
         public void BeginDash(float phase, float lean)
         {
@@ -51,20 +50,7 @@ namespace WhatWaterBecomes
             }
         }
 
-        public void BeginJump(float phase)
-        {
-            jumpPhase = phase;
-            tipOffset = new Vector2(Mathf.Sin(phase),Mathf.Cos(phase));
-            for (int j=0; j<Sides; j++)
-            {
-                float a = j*(2*Mathf.PI/Sides);
-                float edge = .12f*Mathf.Sin(3*a+phase)+.083f*Mathf.Cos(5*a-1.42f*phase)
-                           + .052f*Mathf.Sin(8*a+.57f*phase)+.039f*Mathf.Cos(13*a-2.3f*phase);
-                float fingers = .54f*Mathf.Cos(5*a+phase)+.41f*Mathf.Cos(8*a-.67f*phase)
-                               +.31f*Mathf.Sin(13*a-.87f*phase);
-                splashRim[j] = new Vector2(edge,Mathf.Max(0,fingers));
-            }
-        }
+        public void BeginJump(float phase) => column.Begin(phase);
 
         public Mesh Mesh { get; }
         public Vector3[] Vertices => vertices;
@@ -72,13 +58,8 @@ namespace WhatWaterBecomes
         public WaterWaves Flow { get; } = new WaterWaves(Top+1,Sides);
         public void BeginWave(float time) => Flow.Begin(vertices,time);
 
-        public LiquidSurface()
+        static LiquidSurface()
         {
-            Mesh = new Mesh { name = "Continuous water surface", hideFlags = HideFlags.DontSave };
-            Mesh.MarkDynamic();
-            var uv = new Vector2[vertices.Length];
-            uv[Top] = Vector2.up;
-
             for (int j = 0; j < Sides; j++)
             {
                 float a = j * (2 * Mathf.PI / Sides);
@@ -86,8 +67,38 @@ namespace WhatWaterBecomes
                 angular[j] = new Vector4(Mathf.Sin(3*a),Mathf.Cos(3*a),Mathf.Sin(5*a),Mathf.Cos(5*a));
                 folds[j] = new Vector4(Mathf.Sin(8*a),Mathf.Cos(8*a),Mathf.Sin(13*a),Mathf.Cos(13*a));
             }
+        }
 
+        static int[] Topology(int rows, out Vector2[] uv)
+        {
+            int top = 1+(rows-1)*Sides;
+            uv = new Vector2[top+1];
+            uv[top] = Vector2.up;
+            int[] indices = new int[(rows-1)*Sides*6];
             int n = 0;
+            for (int i=1; i<rows; i++)
+            {
+                float t = i/(float)rows;
+                float s = .72f*t+.14f*(1-Mathf.Cos(Mathf.PI*t));
+                int row = 1+(i-1)*Sides;
+                for (int j=0; j<Sides; j++)
+                {
+                    int a = row+j, b = row+(j+1)%Sides;
+                    int c = i == rows-1 ? top : a+Sides;
+                    int d = i == 1 ? 0 : b-Sides;
+                    indices[n++] = a; indices[n++] = c; indices[n++] = b;
+                    indices[n++] = a; indices[n++] = b; indices[n++] = d;
+                    uv[a] = new Vector2(circle[j].x, s);
+                }
+            }
+            return indices;
+        }
+
+        public LiquidSurface()
+        {
+            Mesh = new Mesh { name = "Continuous water surface", hideFlags = HideFlags.DontSave };
+            Mesh.MarkDynamic();
+            triangles = Topology(Rings,out var uv);
             for (int i = 1; i < Rings; i++)
             {
                 float t = i / (float)Rings;
@@ -100,12 +111,7 @@ namespace WhatWaterBecomes
                 int row = 1 + (i-1)*Sides;
                 for (int j = 0; j < Sides; j++)
                 {
-                    int a = row+j, b = row+(j+1)%Sides;
-                    int c = i == Rings-1 ? Top : a+Sides;
-                    int d = i == 1 ? 0 : b-Sides;
-                    triangles[n++] = a; triangles[n++] = c; triangles[n++] = b;
-                    triangles[n++] = a; triangles[n++] = b; triangles[n++] = d;
-                    uv[a] = new Vector2(circle[j].x, s);
+                    int a = row+j;
                     // Alternating rows of rounded peaks on the star-shaped form.
                     float azimuth = j*(2*Mathf.PI/Sides);
                     for (int band=-1; band<=1; band++)
@@ -164,7 +170,7 @@ namespace WhatWaterBecomes
             // Use the existing ring buffer for both shapes. An interrupted jump
             // keeps its original outline until it has fed the horizontal flow.
             if (pour>0 && (dash==0 || jet<1))
-                Cascade(time,pour,foot,landed,lag,LeadingHeight(flight));
+                column.Shape(transient,vertices,time,pour,foot,landed,lag,LeadingHeight(flight));
             if (dash>0) Dash(time,dash,jet,pour>0 ? transient : vertices,flight>=0 && landed<0);
             Mesh.vertices = dash>0 || pour>0 ? transient : vertices;
             Mesh.RecalculateNormals();
@@ -241,8 +247,7 @@ namespace WhatWaterBecomes
         }
 
         public const float RecoveryTime = .345f;
-        // Accelerate the leading edge down from the apex. On a quick
-        // re-launch the previous pool is still anchored to the ground.
+        // Accelerate the leading edge down from the apex.
         public static float LeadingHeight(float flight)
         {
             if (flight<.5f) return 0;
@@ -261,71 +266,168 @@ namespace WhatWaterBecomes
                  * Mathf.Sqrt(1-cap*cap);
         }
 
-        // From the bottom pole the rings run out under the splash, curl
-        // over the rim and turn upwards into the tapered, rounded column.
-        void Cascade(float time, float pour, Vector3 foot, float age, Vector3 lag, float noseHeight)
+        sealed class Column
         {
-            float spread = 1-Mathf.Pow(1-Mathf.Clamp01(age/.145f),2);
-            float drain = 1-Ease(.16f,RecoveryTime,age);
-            float column = 1-Ease(0,.176f,age);
-            float crown = Ease(.012f,.105f,age)*(1-Ease(.13f,.26f,age));
-            // Stretch downwards from the apex. The shrinking column flows
-            // into a low mound, overlapping the returning character.
-            float mound = Ease(.07f,.17f,age)*(1-Ease(.19f,.295f,age));
-            float height = .21f+(3.76f-noseHeight)*column+.52f*mound;
-            foot.y += .012f;
-            transient[0] = Vector3.Lerp(vertices[0],foot,pour);
-            transient[Top] = Vector3.Lerp(vertices[Top],foot+(Vector3.up*height+lag)*drain,pour);
-            int index = 1;
-            for (int i=1; i<Rings; i++)
-            {
-                float s = i/(float)Rings;
-                float angle = Mathf.Min(1,s/.13f)*Mathf.PI*.5f;
-                float under = Mathf.Sin(angle);
-                float rim = under*(1-Ease(.13f,.32f,s));
-                float h = Mathf.Max(0,(s-.32f)/.68f);
-                // Round the leading drop in flight, then flatten it on impact.
-                float nose = .15f*(1-Mathf.Cos(angle)) + .04f*Mathf.Min(1,s/.32f);
-                float y = Mathf.Lerp(nose,.19f*Ease(0,.32f,s),spread) + (height-.19f)*h;
-                float radius = StreamRadius(h)*under + 1.52f*spread*rim
-                             + .28f*mound*Mathf.Sin(Mathf.PI*h);
+            readonly Vector2[] splashRim = new Vector2[Sides];
+            public Vector2 Tip { get; private set; }
+            public float Phase { get; private set; }
 
-                // Move folds down the stream, with smaller rolling creases
-                // tearing off its silhouette. Keep a smooth rounded tip.
-                float current = y + 5.6f*time + .1f*jumpPhase;
-                float a = 2.4f*current + .56f*Mathf.Sin(3.9f*current);
-                float b = 4.2f*current + .31f*Mathf.Cos(2.5f*current);
-                float c = 7.2f*current + .42f*Mathf.Sin(a);
-                float d = 11.4f*current - .48f*Mathf.Cos(b);
-                var roll = new Vector4(Mathf.Cos(a),Mathf.Sin(a),Mathf.Sin(b),Mathf.Cos(b));
-                var fine = new Vector4(Mathf.Sin(c),Mathf.Cos(c),Mathf.Cos(d),Mathf.Sin(d));
-                float turbulence = (1-Ease(.81f,.99f,h))*column*Ease(0,.055f,h);
-                float splash = rim*spread;
-                float ridgeHeight = crown*Ease(.065f,.14f,s)*(1-Ease(.15f,.245f,s));
-                // A travelling constriction separates two lobes of the
-                // falling stream. Preserve its anchored foot and free tip.
-                float shift = .086f*turbulence;
-                float curlBias = .21f*Mathf.Sin(2*Mathf.PI*h)*turbulence;
-                radius *= 1+turbulence*(.16f*Mathf.Sin(12*h+1.2f*a)+.068f*Mathf.Cos(27*h+.7f*b));
-                var center = StreamBend(h)*lag + new Vector3(
-                    shift*Mathf.Sin(.63f*a)+curlBias*tipOffset.x, y, shift*Mathf.Cos(.57f*b)+curlBias*tipOffset.y);
-                for (int j=0; j<Sides; j++,index++)
+            public void Begin(float phase)
+            {
+                Phase = phase;
+                Tip = new Vector2(Mathf.Sin(phase),Mathf.Cos(phase));
+                for (int j=0; j<Sides; j++)
                 {
-                    var dir = circle[j];
-                    float ridge = Vector4.Dot(angular[j],roll);
-                    float crease = Vector4.Dot(folds[j],fine);
-                    float curl = Mathf.Max(0,.57f*ridge+.43f*crease);
-                    float ripple = .067f*ridge+.039f*crease+.032f*curl*curl;
-                    float edge = splashRim[j].x;
-                    float r = radius*(1+turbulence*ripple+splash*edge);
-                    float lip = splash*Ease(.04f,.13f,s)*Mathf.Max(0,.061f+.26f*edge+.038f*curl);
-                    // The rim decelerates before the water behind it, forcing
-                    // narrow fingers upwards and then inwards as it drains.
-                    float fingers = splashRim[j].y;
-                    lip += ridgeHeight*(.113f+.63f*fingers*fingers);
-                    var p = center + new Vector3(dir.x*r,lip,dir.y*r);
-                    transient[index] = Vector3.LerpUnclamped(vertices[index],foot+p*drain,pour);
+                    float a = j*(2*Mathf.PI/Sides);
+                    float edge = .12f*Mathf.Sin(3*a+phase)+.083f*Mathf.Cos(5*a-1.42f*phase)
+                               + .052f*Mathf.Sin(8*a+.57f*phase)+.039f*Mathf.Cos(13*a-2.3f*phase);
+                    float fingers = .54f*Mathf.Cos(5*a+phase)+.41f*Mathf.Cos(8*a-.67f*phase)
+                                   +.31f*Mathf.Sin(13*a-.87f*phase);
+                    splashRim[j] = new Vector2(edge,Mathf.Max(0,fingers));
                 }
+            }
+
+            // From the bottom pole the rings run out under the splash, curl
+            // over the rim and turn upwards into the tapered, rounded column.
+            public void Shape(Vector3[] transient, Vector3[] vertices, float time, float pour,
+                              Vector3 foot, float age, Vector3 lag, float noseHeight)
+            {
+                int top = transient.Length-1;
+                int rows = 1+(top-1)/Sides;
+                float spread = 1-Mathf.Pow(1-Mathf.Clamp01(age/.145f),2);
+                float drain = 1-Ease(.16f,RecoveryTime,age);
+                float column = 1-Ease(0,.176f,age);
+                float crown = Ease(.012f,.105f,age)*(1-Ease(.13f,.26f,age));
+                // Stretch downwards from the apex. The shrinking column flows
+                // into a low mound, overlapping the returning character.
+                float mound = Ease(.07f,.17f,age)*(1-Ease(.19f,.295f,age));
+                float height = .21f+(3.76f-noseHeight)*column+.52f*mound;
+                foot.y += .012f;
+                transient[0] = pour==1 ? foot : Vector3.Lerp(vertices[0],foot,pour);
+                var cap = foot+(Vector3.up*height+lag)*drain;
+                transient[top] = pour==1 ? cap : Vector3.Lerp(vertices[top],cap,pour);
+                int index = 1;
+                for (int i=1; i<rows; i++)
+                {
+                    float s = i/(float)rows;
+                    float angle = Mathf.Min(1,s/.13f)*Mathf.PI*.5f;
+                    float under = Mathf.Sin(angle);
+                    float rim = under*(1-Ease(.13f,.32f,s));
+                    float h = Mathf.Max(0,(s-.32f)/.68f);
+                    // Round the leading drop in flight, then flatten it on impact.
+                    float nose = .15f*(1-Mathf.Cos(angle)) + .04f*Mathf.Min(1,s/.32f);
+                    float y = Mathf.Lerp(nose,.19f*Ease(0,.32f,s),spread) + (height-.19f)*h;
+                    float radius = StreamRadius(h)*under + 1.52f*spread*rim
+                                 + .28f*mound*Mathf.Sin(Mathf.PI*h);
+
+                    // Move folds down the stream, with smaller rolling creases
+                    // tearing off its silhouette. Keep a smooth rounded tip.
+                    float current = y + 5.6f*time + .1f*Phase;
+                    float a = 2.4f*current + .56f*Mathf.Sin(3.9f*current);
+                    float b = 4.2f*current + .31f*Mathf.Cos(2.5f*current);
+                    float c = 7.2f*current + .42f*Mathf.Sin(a);
+                    float d = 11.4f*current - .48f*Mathf.Cos(b);
+                    var roll = new Vector4(Mathf.Cos(a),Mathf.Sin(a),Mathf.Sin(b),Mathf.Cos(b));
+                    var fine = new Vector4(Mathf.Sin(c),Mathf.Cos(c),Mathf.Cos(d),Mathf.Sin(d));
+                    float turbulence = (1-Ease(.81f,.99f,h))*column*Ease(0,.055f,h);
+                    float splash = rim*spread;
+                    float ridgeHeight = crown*Ease(.065f,.14f,s)*(1-Ease(.15f,.245f,s));
+                    // A travelling constriction separates two lobes of the
+                    // falling stream. Preserve its anchored foot and free tip.
+                    float shift = .086f*turbulence;
+                    float curlBias = .21f*Mathf.Sin(2*Mathf.PI*h)*turbulence;
+                    radius *= 1+turbulence*(.16f*Mathf.Sin(12*h+1.2f*a)+.068f*Mathf.Cos(27*h+.7f*b));
+                    var center = StreamBend(h)*lag + new Vector3(
+                        shift*Mathf.Sin(.63f*a)+curlBias*Tip.x, y, shift*Mathf.Cos(.57f*b)+curlBias*Tip.y);
+                    for (int j=0; j<Sides; j++,index++)
+                    {
+                        var dir = circle[j];
+                        float ridge = Vector4.Dot(angular[j],roll);
+                        float crease = Vector4.Dot(folds[j],fine);
+                        float curl = Mathf.Max(0,.57f*ridge+.43f*crease);
+                        float ripple = .067f*ridge+.039f*crease+.032f*curl*curl;
+                        float edge = splashRim[j].x;
+                        float r = radius*(1+turbulence*ripple+splash*edge);
+                        float lip = splash*Ease(.04f,.13f,s)*Mathf.Max(0,.061f+.26f*edge+.038f*curl);
+                        // The rim decelerates before the water behind it, forcing
+                        // narrow fingers upwards and then inwards as it drains.
+                        float fingers = splashRim[j].y;
+                        lip += ridgeHeight*(.113f+.63f*fingers*fingers);
+                        var p = center + new Vector3(dir.x*r,lip,dir.y*r);
+                        Vector3 at = foot+p*drain;
+                        transient[index] = pour==1 ? at : Vector3.LerpUnclamped(vertices[index],at,pour);
+                    }
+                }
+            }
+        }
+
+        // The falling body hands its shape to this separate renderer at
+        // impact. Subsequent dashes, turns and jumps cannot redirect it.
+        internal sealed class Landing
+        {
+            const int Rows = 80;
+            readonly Column column = new Column();
+            readonly MeshRenderer display;
+            readonly Mesh mesh;
+            readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
+            readonly Vector3[] points = new Vector3[(Rows-1)*Sides+2];
+            Vector3 tilt;
+            float age, time;
+            public bool Active => display.enabled;
+
+            public Landing(WaterSplash owner, Material water)
+            {
+                var root = new GameObject("Landing surge") { layer = owner.gameObject.layer };
+                root.transform.SetParent(owner.transform,false);
+                display = root.AddComponent<MeshRenderer>();
+                display.enabled = false;
+                display.sharedMaterial = water;
+                display.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                mesh = new Mesh { name = "Collapsing water", hideFlags = HideFlags.DontSave };
+                mesh.MarkDynamic();
+                var indices = Topology(Rows,out var uv);
+                mesh.vertices = points;
+                mesh.uv = uv;
+                mesh.triangles = indices;
+                root.AddComponent<MeshFilter>().sharedMesh = mesh;
+                properties.SetFloat("_PlayerJump",1);
+                properties.SetFloat("_Cascade",1);
+            }
+
+            public void Begin(LiquidSurface source, Vector3 point, Quaternion rotation,
+                              Vector3 lag, float strength, float clock)
+            {
+                column.Begin(source.column.Phase);
+                display.transform.SetPositionAndRotation(point,rotation);
+                display.transform.localScale = Vector3.one*strength;
+                tilt = Quaternion.Inverse(rotation)*lag;
+                time = clock;
+                age = 0;
+                display.enabled = true;
+                Advance(0);
+            }
+
+            public void Advance(float dt)
+            {
+                if (!Active) return;
+                age += dt;
+                if (age>=RecoveryTime)
+                {
+                    display.enabled = false;
+                    return;
+                }
+                var bend = tilt*(1-Ease(0,.19f,age));
+                column.Shape(points,null,time+age,1,Vector3.zero,age,bend,0);
+                mesh.vertices = points;
+                mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                properties.SetFloat("_Clock",time+age);
+                display.SetPropertyBlock(properties);
+            }
+
+            public void Dispose()
+            {
+                if (mesh) Object.Destroy(mesh);
             }
         }
 
@@ -433,9 +535,9 @@ namespace WhatWaterBecomes
                     y += pull*y-taper*(y*y-.2f);
                     // The sphere still carries angular momentum at the apex.
                     // Swell one cheek before its satellite tears free.
-                    float twist = split*r*Mathf.Sin(5.8f*s-7.4f*time+jumpPhase);
-                    section.drift += new Vector3(tipOffset.x,0,tipOffset.y)*(.22f*twist);
-                    section.roll += tipOffset*(.14f*split*r);
+                    float twist = split*r*Mathf.Sin(5.8f*s-7.4f*time+column.Phase);
+                    section.drift += new Vector3(column.Tip.x,0,column.Tip.y)*(.22f*twist);
+                    section.roll += column.Tip*(.14f*split*r);
                     section.lobes *= 1+1.29f*split;
                     section.shear += .11f*twist;
                 }

@@ -388,30 +388,46 @@ Shader "What Water Becomes/Suspended Water"
                 {
                     if (_Spray>1.5)
                     {
-                        // The two bow waves fade across the flat inboard
-                        // slope. Broken foam runs aft along each rolled lip.
-                        float3 w = capillary(i.pos,_Clock);
-                        float3 n = normalize(smoothN+.092*w);
-                        float view = saturate(dot(n,v));
-                        float u = i.label.x, side = i.label.y;
-                        float ends = smoothstep(.01,.18,u)*(1-smoothstep(.62,.97,u));
-                        float lip = bell((side-.735+.037*w.x)*9.);
-                        float inner = bell((side-.24+.048*w.y)*12.);
-                        float flecks = sin(61*u-29*_Clock+2*w.z)+.67*w.x;
-                        float froth = smoothstep(-.46,1.34,w.z+.48*w.y+.42*flecks);
-                        // The receding edge splits into short foamy lines.
-                        // Cut the dry gaps so they cannot write water depth.
-                        float gaps = smoothstep(.32,.91,u);
-                        float crestMask = lip+.72*inner+.42*froth+.15*flecks;
-                        clip(min(ends-.025,crestMask+.68-1.56*gaps));
-                        float3 clear = behindWater(uv,-projection*n*(.052+.154*lip)*ends);
-                        float3 c = clear*float3(.61,.98,1.1)+float3(.004,.04,.076);
-                        c = lerp(c,sprayLight(n,v)*float3(.41,.81,1.),.16+.22*(1-view));
-                        c += float3(.54,.93,1.)*((lip+.49*inner)*(.17+1.18*froth)+.18*bell((view-.38)*13));
-                        c += float3(.48,.94,1.)*smoothstep(1.08,1.61,flecks)*lip;
-                        float wet = ends*smoothstep(.0,.21,side)*(1-smoothstep(.82,1.,side));
-                        wet *= lerp(1.,saturate(.14+1.04*crestMask),gaps);
-                        return half4(lerp(clear,c,wet),1);
+                        // Signed height and entrained air belong to fixed
+                        // positions in the lake. The two flanks can interfere.
+                        float h = i.label.x;
+                        float foam = i.label.y;
+                        float slope = length(smoothN.xz);
+                        float strength = smoothstep(.0016,.037,abs(h)+.076*slope+.041*foam);
+                        clip(strength-.009);
+                        float3 w = capillary(i.pos,_Clock*.51);
+                        float2 drift = .12*sin(3.1*i.pos.zx+_Clock*.87+w.xy);
+                        float bubble = sin(dot(i.pos.xz+drift,float2(17.3,15.7))+1.43*w.y);
+                        float3 n = normalize(smoothN+(.021+.046*foam)*w*strength);
+                        // Measure the shift at the bed relative to undisturbed
+                        // water. A flat patch must not shift or blur the floor.
+                        float3 bent = refract(-v,n,1./1.333);
+                        float3 flat = refract(-v,float3(0,1,0),1./1.333);
+                        float3 shift = bent/max(.25,-bent.y)-flat/max(.25,-flat.y);
+                        // Superposed troughs can reach the bed during a hard
+                        // impact. Never reverse the optical path through it.
+                        float bedDepth = max(0,.27+h);
+                        float3 clear = behindWater(uv,projection*shift*bedDepth*strength);
+                        float nv = saturate(dot(n,v));
+                        float3 ray = reflect(-v,n);
+                        float fresnel = .021+.979*pow(1-nv,5);
+                        float3 pool = clear*float3(.59,.95,1.07)+float3(.001,.033,.057);
+                        float3 c = lerp(pool,lightField(ray),.11+.78*fresnel);
+                        float sun = saturate(dot(ray,skySun()));
+                        c += _MainLightColor.rgb*(3.4*pow(sun,172)+.21*pow(sun,27));
+
+                        // Short glints break up the windward edge. Foam stays
+                        // where air was entrained while the crest travels on.
+                        float lip = smoothstep(.003,.062,h+.012*foam);
+                        float lace = smoothstep(-.42,1.41,w.z+.45*w.y+.4*w.x+.63*bubble);
+                        float white = smoothstep(.29,.97,foam+.21*lip+.32*lace);
+                        float glint = bell((ray.y-.09)*21.)+.58*bell((ray.y-.29+.047*w.y)*32.);
+                        float curl = bell((slope-.15-.037*w.y)*24.);
+                        float crest = bell((h-.026+.007*w.z)*118.)*smoothstep(.03,.18,slope);
+                        c += float3(.52,.86,1.)*(.47*glint+.14*crest+lip*(.09+.23*lace+.29*curl)
+                                                   +white*(.13+.74*lace));
+                        c = bubbles(c,8.4*(i.pos.xz+.13*drift),saturate(.88*white+.37*foam));
+                        return half4(lerp(clear,c,strength),1);
                     }
                     if (i.label.x>3.5)
                     {

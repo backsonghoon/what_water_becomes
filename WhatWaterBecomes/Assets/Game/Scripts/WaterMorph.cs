@@ -32,13 +32,14 @@ namespace WhatWaterBecomes
         WaterContact contact;
         LineRenderer filament;
         MaterialPropertyBlock properties;
-        Vector3 anchor, poolPoint;
+        Vector3 anchor;
+        Quaternion pourRotation = Quaternion.identity;
         Vector3 cameraTarget, initialOffset, pitchAxis;
         Quaternion initialRotation;
         Vector2 orbit, goalOrbit, pitchLimits, lastPointer;
         float targetHeight, initialSize;
         float simulationTime, zoom, goalZoom;
-        float lastFlight = -1, takeoff, poolAge = -1, dashForm;
+        float lastFlight = -1, takeoff, dashForm;
         const float PourStart = .54f;
         const int NoHit = -1;
         int hover = NoHit;
@@ -65,14 +66,17 @@ namespace WhatWaterBecomes
             anchor = transform.localPosition;
             InitializeView();
             simulationTime = 0;
-            lastFlight = poolAge = -1;
+            lastFlight = -1;
             dashForm = 0;
             dashReturn = skim = false;
             Form = character && characterBody ? Character : Ball;
             for (int i=0; i<Count; i++) weights[i] = i==Form ? 1 : 0;
             water.enabled = Form!=Character;
-            spray = WaterSplash.Create(water);
-            if (player) contact = new WaterContact(water,characterBody);
+            // A brief disable can leave live spray draining in the scene.
+            // Reuse it without replaying release events from the current pose.
+            if (spray) spray.Resume();
+            else spray = WaterSplash.Create(water,player ? player.FieldBounds : default);
+            if (player) contact = new WaterContact(characterBody);
             // A thin meniscus stretched between the two moving poles of the bow.
             var child = new GameObject("Water filament");
             child.transform.SetParent(transform,false);
@@ -104,7 +108,6 @@ namespace WhatWaterBecomes
             if (filament) Destroy(filament.gameObject);
             // The scene-root particle system outlives its emitter.
             if (spray) spray.StopEmitting();
-            spray = null;
             if (surface == null) return;
             GetComponent<MeshFilter>().sharedMesh = null;
             if (Application.IsPlaying(gameObject)) Destroy(surface.Mesh);
@@ -183,7 +186,7 @@ namespace WhatWaterBecomes
                     dashReturn = true;
                     spray.CutJets();
                 }
-                if (player.WallHit.energy>0) spray.Wall(player.WallHit);
+                if (player.WallHit.energy>0) spray.Wall(player.WallHit,player.WallSurface);
             }
             Advance(dt);
         }
@@ -304,14 +307,14 @@ namespace WhatWaterBecomes
             else if (rushing && dashForm>=.78f) skim = true;
             bool jumping = flight>=0 && landed<LiquidSurface.RecoveryTime && !skim;
             // A second jump may start while the water is still gathering.
-            bool launched = jumping && flight<1 && (lastFlight<0 || flight<lastFlight);
-            if (launched)
+            bool launched = dt>0 && jumping && player.JumpStarted;
+            if (jumping && flight<1 && (lastFlight<0 || launched))
             {
                 takeoff = lastFlight<0 ? CharacterScale(weights[Character]) : weights[Character];
                 surface.BeginJump(spray.Range(0,64));
             }
-            if (!jumping) poolAge = -1;
-            if (jumping && lastFlight<.353f && flight>=.353f && flight<1 && !player.DashStep)
+            bool hit = jumping && landed>=0 && lastFlight>=0 && lastFlight<1;
+            if (dt>0 && jumping && lastFlight>=0 && lastFlight<.353f && flight>=.353f && flight<1 && !player.DashStep)
                 spray.Shed(player.GroundPoint,transform.position.y-player.GroundPoint.y,player.Velocity);
             lastFlight = jumping ? flight : -1;
             var flow = surface.Flow;
@@ -340,7 +343,6 @@ namespace WhatWaterBecomes
             // The rig has different topology. Draw it out of the wave's core
             // while retaining the unscaled surface for an interrupted morph.
             float pour = 0, footHeight = 0, tuck = 0;
-            float cascadeAge = landed;
             Vector3 foot = default;
             if (jumping)
             {
@@ -353,28 +355,16 @@ namespace WhatWaterBecomes
                     Mathf.SmoothStep(0,1,Mathf.InverseLerp(.062f,LiquidSurface.RecoveryTime,landed));
                 weights[Character] = form;
                 weights[Ball] = 1-form;
-                pour = Mathf.SmoothStep(0,1,Mathf.InverseLerp(PourStart,.875f,flight));
-                Vector3 point = player.GroundPoint;
-                point.y += LiquidSurface.LeadingHeight(flight);
-                if (landed>=0)
+                if (landed<0)
                 {
-                    // Leave the burst at contact while the pool follows the
-                    // feet as they emerge, including during a running jump.
-                    point = Vector3.Lerp(point,player.Feet,Mathf.SmoothStep(0,1,(landed-.038f)/.19f));
-                    footHeight = transform.position.y-point.y;
-                    poolPoint = point;
-                    poolAge = landed;
+                    pour = Mathf.SmoothStep(0,1,Mathf.InverseLerp(PourStart,.875f,flight));
+                    if (pour<=0 || dashForm>0) pourRotation = transform.rotation;
+                    else transform.rotation = pourRotation;
+                    Vector3 point = player.GroundPoint;
+                    point.y += LiquidSurface.LeadingHeight(flight);
+                    foot = transform.InverseTransformPoint(point);
                 }
-                else if (poolAge>=0 && flight<.21f)
-                {
-                    // A new jump can interrupt a half-drained pool. Draw its
-                    // last profile up into the droplet from the old footprint.
-                    point = poolPoint;
-                    cascadeAge = poolAge;
-                    pour = 1-Mathf.SmoothStep(0,1,flight/.21f);
-                    footHeight = (transform.position.y-point.y)*pour;
-                }
-                foot = transform.InverseTransformPoint(point);
+                else footHeight = transform.position.y-player.Feet.y;
             }
             float gather = jumping ? weights[Character] : CharacterScale(weights[Character]);
             if (player && contact!=null)
@@ -382,11 +372,12 @@ namespace WhatWaterBecomes
             // The jump clock continues under the sheet, even through landing.
             // Blend out the streams and tuck as horizontal flow takes over.
             float jet = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.05f,.72f,dashForm));
+            if (dt>0 && hit && jet<.99f)
+                spray.Landing.Begin(surface,player.GroundPoint,pourRotation,-.91f*contact.Current,1-jet,t);
             float collapse = gather*gather;
             if (jumping)
             {
-                // Start a quick re-jump with the liquid already present. A full
-                // launch keeps the new sphere behind the eyes as the feet lift.
+                // Keep a new jump independent of the previous contact.
                 float body = landed<0 ? takeoff*takeoff : collapse;
                 float fill = Mathf.SmoothStep(0,1,(tuck-.25f)/.56f);
                 collapse = (1-Mathf.Sqrt(1-body*body))*(1-fill)*(1-pour);
@@ -399,15 +390,16 @@ namespace WhatWaterBecomes
                 // freely again once the character is inside the droplet.
                 surface.Agitation = jumping && landed<0 ?
                     motion*Mathf.Lerp(.24f,1,Mathf.SmoothStep(0,1,(tuck-.70f)/.30f)) : motion;
-                // Let the tail trail behind a running jump. The core and its
-                // peeling side streams share this curve in their own spaces.
-                Vector3 lag = pour>0 ? -.91f*contact.Current*(1-Mathf.SmoothStep(0,1,cascadeAge/.19f)) : default;
-                surface.Update(Form==Character ? Ball : Form,t,pour,foot,cascadeAge,jumping ? flight : -1,
+                // Only the airborne core is tied to the player. Released
+                // strands inherit its motion at emission, then fall freely.
+                Vector3 lag = pour>0 ? -.91f*contact.Current : default;
+                surface.Update(Form==Character ? Ball : Form,t,pour,foot,landed,jumping ? flight : -1,
                                transform.InverseTransformVector(lag),dashForm,jumping ? jet : 1);
                 if (dashForm>.62f && phase<1)
                     spray.Peel(surface,transform,player.Velocity,player.FloorY,dt);
                 if (pour>0 && spray)
-                    spray.Pour(transform.TransformPoint(foot),surface.Mesh.bounds.size.y,pour*(1-jet),lag);
+                    spray.Pour(transform.TransformPoint(foot),surface.Mesh.bounds.size.y,pour*(1-jet),lag,
+                               player.Velocity,player.FloorY,dt);
                 if (spray && dt>0)
                 {
                     var world = transform.localToWorldMatrix;
@@ -415,7 +407,7 @@ namespace WhatWaterBecomes
                     spray.Emit(flow,surface.Vertices,world,dt);
                 }
             }
-            water.enabled = jumping || dashForm>0 || Form!=Character || flow.Active;
+            water.enabled = (jumping && landed<0) || dashForm>0 || Form!=Character || flow.Active;
             FrameView(dt,elevation);
 
             properties.SetFloat("_Clock",t);

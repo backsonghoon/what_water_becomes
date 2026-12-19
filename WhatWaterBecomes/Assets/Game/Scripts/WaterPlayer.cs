@@ -17,21 +17,20 @@ namespace WhatWaterBecomes
         const float RepeatDelay = .105f;
         const float CoyoteTime = .085f;
         const float JumpBuffer = .13f;
-        static readonly int WetPoint = Shader.PropertyToID("_WetPoint");
-        static readonly int WetNormal = Shader.PropertyToID("_WetNormal");
         static readonly int Idle = Animator.StringToHash("Base Layer.Idle");
         static readonly int Walk = Animator.StringToHash("Base Layer.Walk");
         static readonly int Jump = Animator.StringToHash("Base Layer.Jump");
         static readonly int CoursePlayer = Shader.PropertyToID("_CoursePlayer");
         CharacterController motor;
-        MaterialPropertyBlock footprints;
-        Vector4 launch, landing;
+        MaterialPropertyBlock floorProperties;
+        float landingAge;
         Vector3 dashTravel, blockedNormal, contactPoint, contactNormal;
         bool queuedDash, tracingDash;
         float repeat, blockedHeight, jumpBuffer, grace;
-        float closing, wallHeight;
+        float closing, wallHeight, supportUp;
+        Vector3 supportPoint;
         Collider struck;
-        Vector4 wet;
+        internal Renderer WallSurface { get; private set; }
 
         // Snapshot the strongest side contact during Move. The controller can
         // also report a floor and several bevels in the same step.
@@ -41,6 +40,7 @@ namespace WhatWaterBecomes
             public float floor, energy, tangent, curvature;
         }
         internal Impact WallHit { get; private set; }
+        internal bool JumpStarted { get; private set; }
         internal bool DashStarted { get; private set; }
         internal bool DashStep { get; private set; }
         internal float Turn { get; private set; }
@@ -53,11 +53,12 @@ namespace WhatWaterBecomes
         // Only a jump launched by the player can produce a cascade. Reserve
         // progress 1 for actual contact, even after a low frame rate step.
         public float JumpProgress { get; private set; } = -1;
-        public float LandingAge => JumpProgress==1 ? landing.z : -1;
+        public float LandingAge => JumpProgress==1 ? landingAge : -1;
         public Vector3 GroundPoint { get; private set; }
         internal Vector3 TakeoffPoint { get; private set; }
+        internal Collider TakeoffSupport { get; private set; }
         // The grounded capsule rests one skin width above its support.
-        // Snap the last millimetre so float noise cannot switch off field ripples.
+        // Keep the contact plane stable across tiny changes in capsule height.
         internal Vector3 Feet
         {
             get
@@ -70,6 +71,17 @@ namespace WhatWaterBecomes
                     if (p.y<=floor+.001f) p.y = floor;
                 }
                 return p;
+            }
+        }
+        // At a lip the capsule's centre can be beyond the platform. Put
+        // the source on the point still touching the rounded lower cap.
+        internal Vector3 WaterPoint
+        {
+            get
+            {
+                var feet = Feet;
+                float rise = supportPoint.y-feet.y;
+                return Grounded && Support && rise>.01f && rise<motor.radius ? supportPoint : feet;
             }
         }
         internal Vector3 Velocity { get; private set; }
@@ -87,7 +99,7 @@ namespace WhatWaterBecomes
         void Awake()
         {
             motor = GetComponent<CharacterController>();
-            footprints = new MaterialPropertyBlock();
+            floorProperties = new MaterialPropertyBlock();
         }
 
         void OnEnable()
@@ -109,28 +121,32 @@ namespace WhatWaterBecomes
             WalkLift = 0;
             JumpProgress = -1;
             dashProgress = 1;
-            queuedDash = tracingDash = DashStep = DashStarted = false;
+            queuedDash = tracingDash = DashStep = DashStarted = JumpStarted = false;
             repeat = jumpBuffer = grace = verticalSpeed = Turn = 0;
             blockedNormal = default;
             WallHit = default;
-            wet = default;
-            Shader.SetGlobalVector(WetPoint,Vector4.zero);
+            WallSurface = null;
             Velocity = Vector3.zero;
             ImpactSpeed = 0;
             Support = null;
-            launch = landing = default;
+            supportUp = 0;
+            TakeoffSupport = null;
+            landingAge = 0;
             Shader.SetGlobalVector(CoursePlayer,Vector4.zero);
             if (ground) ground.SetPropertyBlock(null);
         }
 
         void OnControllerColliderHit(ControllerColliderHit hit)
         {
-            if (hit.normal.y>.64f)
+            // Keep the most upward contact, including a glancing edge
+            // reported as Below. Preserve the wall test for side impacts.
+            if (hit.normal.y>supportUp)
             {
+                supportUp = hit.normal.y;
+                supportPoint = hit.point;
                 Support = hit.collider;
-                return;
             }
-            if (!tracingDash || hit.normal.y<-.64f) return;
+            if (!tracingDash || Mathf.Abs(hit.normal.y)>.64f) return;
             var n = new Vector3(hit.normal.x,0,hit.normal.z).normalized;
             float approach = -Vector3.Dot(n,transform.forward);
             if (approach<=Mathf.Max(.06f,closing)) return;
@@ -163,9 +179,8 @@ namespace WhatWaterBecomes
                 tangent = Vector3.Dot(transform.forward,side), curvature = Curvature(point,side),
                 energy = Mathf.Lerp(.23f,1,Mathf.Sqrt(closing*speedFraction))
             };
+            WallSurface = struck.GetComponent<Renderer>();
             struck = null;
-            wet = new Vector4(point.x,point.y,point.z,.001f);
-            Shader.SetGlobalVector(WetNormal,new Vector4(contactNormal.x,contactNormal.z,WallHit.energy,WallHit.tangent));
             blockedNormal = contactNormal;
             blockedHeight = wallHeight;
             dashProgress = 1;
@@ -211,10 +226,10 @@ namespace WhatWaterBecomes
         internal void Step(bool playable, float dt, Vector3 movement, bool jumpPressed, bool dashPressed, bool dashHeld)
         {
             var start = transform.position;
-            launch.z += dt;
-            landing.z += dt;
-            DashStarted = false;
+            landingAge += dt;
+            DashStarted = JumpStarted = false;
             WallHit = default;
+            WallSurface = null;
             Turn = 0;
             repeat -= dt;
             grace = Grounded ? CoyoteTime : grace-dt;
@@ -238,9 +253,10 @@ namespace WhatWaterBecomes
                 if (jumpBuffer>0 && grace>0 && jumpHeight>0)
                 {
                     verticalSpeed = launchSpeed = Mathf.Sqrt(2*gravity*jumpHeight);
+                    JumpStarted = true;
                     JumpProgress = 0;
-                    TakeoffPoint = Feet;
-                    launch = new Vector4(start.x,start.z,0,TakeoffPoint.y<=ground.bounds.max.y ? 1 : 0);
+                    TakeoffPoint = WaterPoint;
+                    TakeoffSupport = Support;
                     jumpBuffer = grace = 0;
                 }
                 // A fresh press can chain out of a dash. Holding repeats after
@@ -281,6 +297,7 @@ namespace WhatWaterBecomes
             closing = 0;
             tracingDash = DashStep;
             Support = null;
+            supportUp = 0;
             CollisionFlags hits = motor.Move(next-start);
             tracingDash = false;
             var delta = transform.position-start;
@@ -288,24 +305,24 @@ namespace WhatWaterBecomes
             if (closing>0) HitWall(speedFraction);
             if (DashStep && !Dashing) repeat = RepeatDelay;
             bool below = (hits & CollisionFlags.Below)!=0;
+            if (!below) Support = null;
             // Only one step crosses the floor, including on a ledge drop
             // or mid-dash. Use the distance actually travelled to contact:
             // integrating the whole frame overstates the force at low FPS.
             ImpactSpeed = below && falling ?
                 Mathf.Sqrt(Mathf.Max(0,verticalSpeed*verticalSpeed-2*gravity*delta.y)) : 0;
             verticalSpeed -= gravity*dt;
-            if (ImpactSpeed>0 && (JumpProgress<0 || JumpProgress>=1))
-            {
-                JumpProgress = -1;
-                var feet = Feet;
-                landing = new Vector4(feet.x,feet.z,0,feet.y<=bounds.max.y ? Mathf.Clamp01(ImpactSpeed/9) : 0);
-            }
+            if (ImpactSpeed>0 && (JumpProgress<0 || JumpProgress>=1)) JumpProgress = -1;
             if (JumpProgress>=0 && JumpProgress<1)
             {
                 var point = Feet;
-                if (below && falling)
+                // A controller may already have been placed on the ground
+                // when a suspended jump resumes. End the pose on contact
+                // even if this step has no new impact energy to transfer.
+                if (below && verticalSpeed<=0)
                 {
-                    landing = new Vector4(point.x,point.z,0,point.y<=bounds.max.y ? 1 : 0);
+                    point = WaterPoint;
+                    landingAge = 0;
                     JumpProgress = 1;
                 }
                 else
@@ -331,24 +348,15 @@ namespace WhatWaterBecomes
             WalkLift = Mathf.MoveTowards(WalkLift,state==Walk ? .07f : 0,dt*.6f);
         }
 
-        // Only takeoff and impact leave a wave behind in world space.
         internal void DrawGround(float dt, bool playable)
         {
             if (dt<=0) return;
             Vector3 p = Feet;
             // The course only cuts away surfaces between the camera and the player.
             Shader.SetGlobalVector(CoursePlayer,new Vector4(p.x,p.y,p.z,1));
-            if (wet.w>0)
-            {
-                wet.w += dt;
-                if (wet.w>1.65f) wet.w = 0;
-                Shader.SetGlobalVector(WetPoint,wet);
-            }
             float height = Mathf.Max(0,p.y-ground.bounds.max.y);
-            footprints.SetVector("_Player",new Vector4(p.x,p.z,height,playable ? 1 : 0));
-            footprints.SetVector("_Takeoff",launch);
-            footprints.SetVector("_Landing",landing);
-            ground.SetPropertyBlock(footprints);
+            floorProperties.SetVector("_Player",new Vector4(p.x,p.z,height,playable ? 1 : 0));
+            ground.SetPropertyBlock(floorProperties);
         }
     }
 }
