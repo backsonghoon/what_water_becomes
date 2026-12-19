@@ -15,12 +15,10 @@ namespace WhatWaterBecomes
 
         const float DashDuration = .26f;
         const float RepeatDelay = .105f;
-        const float Arrival = .065f;
         const float CoyoteTime = .085f;
         const float JumpBuffer = .13f;
         static readonly int WetPoint = Shader.PropertyToID("_WetPoint");
         static readonly int WetNormal = Shader.PropertyToID("_WetNormal");
-        static readonly int CourseTarget = Shader.PropertyToID("_CourseTarget");
         static readonly int Idle = Animator.StringToHash("Base Layer.Idle");
         static readonly int Walk = Animator.StringToHash("Base Layer.Walk");
         static readonly int Jump = Animator.StringToHash("Base Layer.Jump");
@@ -33,10 +31,9 @@ namespace WhatWaterBecomes
         };
         readonly Vector4[] trail = new Vector4[Trail.Length];
         Vector4 launch, landing;
-        readonly RaycastHit[] picks = new RaycastHit[16];
-        Vector3 destination, dashTravel, blockedNormal, contactPoint, contactNormal;
-        bool steering, queuedDash, tracingDash, reachedTarget;
-        float repeat, blockedHeight, pace, stuck, targetAge, jumpBuffer, grace;
+        Vector3 dashTravel, blockedNormal, contactPoint, contactNormal;
+        bool queuedDash, tracingDash;
+        float repeat, blockedHeight, jumpBuffer, grace;
         float closing, wallHeight;
         Collider struck;
         Vector4 wet;
@@ -55,6 +52,7 @@ namespace WhatWaterBecomes
         float dashProgress = 1;
         float verticalSpeed, launchSpeed, sampleAge;
         int animationState;
+        AnimatorCullingMode cullingMode;
 
         public float WalkLift { get; private set; }
         // Only a jump launched by the player can produce a cascade. Reserve
@@ -80,6 +78,8 @@ namespace WhatWaterBecomes
             }
         }
         internal Vector3 Velocity { get; private set; }
+        internal float VerticalSpeed => Grounded ? 0 : verticalSpeed;
+        internal float ImpactSpeed { get; private set; }
         internal Vector3 RunVelocity => Vector3.ClampMagnitude(Velocity/Mathf.Max(.01f,speed),1);
         internal float FloorY => Grounded ? Feet.y : ground.bounds.max.y;
         internal bool Grounded => motor && motor.isGrounded;
@@ -92,56 +92,38 @@ namespace WhatWaterBecomes
             footprints = new MaterialPropertyBlock();
         }
 
+        void OnEnable()
+        {
+            // The rig briefly disappears inside the jump or dash. Continue
+            // sampling its pose so the first visible frame is already current.
+            if (!animator) return;
+            cullingMode = animator.cullingMode;
+            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+        }
+
         // isGrounded reflects the last Move, including on the first input frame.
         void Start() => motor.Move(Vector3.down*.05f);
 
         void OnDisable()
         {
+            if (animator) animator.cullingMode = cullingMode;
             animationState = 0;
             WalkLift = 0;
             JumpProgress = -1;
             dashProgress = 1;
-            steering = queuedDash = tracingDash = reachedTarget = DashStep = DashStarted = false;
-            repeat = pace = stuck = jumpBuffer = grace = verticalSpeed = Turn = 0;
+            queuedDash = tracingDash = DashStep = DashStarted = false;
+            repeat = jumpBuffer = grace = verticalSpeed = Turn = 0;
             blockedNormal = default;
             WallHit = default;
-            Shader.SetGlobalVector(CourseTarget,Vector4.zero);
             wet = default;
             Shader.SetGlobalVector(WetPoint,Vector4.zero);
             Velocity = Vector3.zero;
+            ImpactSpeed = 0;
             launch = landing = default;
             sampleAge = 0;
             System.Array.Clear(trail,0,trail.Length);
             Shader.SetGlobalVector(CoursePlayer,Vector4.zero);
             if (ground) ground.SetPropertyBlock(null);
-        }
-
-        // Pick the nearest course surface, excluding our own capsule. This
-        // works in both camera projections and keeps raised pads selectable.
-        internal void Aim(Camera view, Vector2 pixel, bool pressed)
-        {
-            var ray = view.ScreenPointToRay(pixel);
-            float nearest = float.PositiveInfinity;
-            int count = Physics.RaycastNonAlloc(ray,picks,view.farClipPlane,
-                                                Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore);
-            for (int i=0; i<count; i++)
-            {
-                var hit = picks[i];
-                if (hit.collider==motor || hit.distance>=nearest) continue;
-                nearest = hit.distance;
-            }
-            if (float.IsInfinity(nearest))
-            {
-                var plane = new Plane(Vector3.up,-ground.bounds.max.y);
-                if (!plane.Raycast(ray,out nearest)) return;
-            }
-            if (pressed)
-            {
-                reachedTarget = false;
-                targetAge = stuck = 0;
-            }
-            destination = ray.GetPoint(nearest);
-            steering = true;
         }
 
         void OnControllerColliderHit(ControllerColliderHit hit)
@@ -184,9 +166,7 @@ namespace WhatWaterBecomes
             Shader.SetGlobalVector(WetNormal,new Vector4(contactNormal.x,contactNormal.z,WallHit.energy,WallHit.tangent));
             blockedNormal = contactNormal;
             blockedHeight = wallHeight;
-            steering = false;
             dashProgress = 1;
-            pace = 0;
         }
 
         // The first stroke moves at once, then gathers speed as the crest
@@ -198,25 +178,21 @@ namespace WhatWaterBecomes
             return Mathf.Sin(phase*Mathf.PI*.5f)-.76f*phase*tail*square*square;
         }
 
-        void BeginDash(Vector3 direction, float remaining)
+        void BeginDash(Vector3 direction)
         {
             // One repeat of the prototype floor texture spans two grid squares.
             float tiling = Mathf.Abs(ground.sharedMaterial.GetTextureScale("_BaseMap").x);
             float distance = tiling>0 ? 1/tiling : 5.2f;
             transform.rotation = Quaternion.LookRotation(direction);
-            dashTravel = direction*Mathf.Min(distance,remaining);
+            dashTravel = direction*distance;
             DashStarted = true;
             queuedDash = false;
-            dashProgress = sampleAge = pace = 0;
+            dashProgress = sampleAge = 0;
         }
 
-        Vector3 WalkTowards(Vector3 direction, float remaining, float dt)
+        Vector3 WalkTowards(Vector3 direction, float dt)
         {
-            if (!steering)
-            {
-                pace = 0;
-                return Vector3.zero;
-            }
+            if (direction==Vector3.zero) return Vector3.zero;
             float targetYaw = Mathf.Atan2(direction.x,direction.z)*Mathf.Rad2Deg;
             float yaw = transform.eulerAngles.y;
             float turn = Mathf.DeltaAngle(yaw,targetYaw);
@@ -224,20 +200,17 @@ namespace WhatWaterBecomes
             // Pivot briskly on a reversal. The crown catches up after the hips.
             float step = turnSpeed*dt*(1+.86f*Mathf.Abs(Turn));
             transform.rotation = Quaternion.Euler(0,Mathf.MoveTowardsAngle(yaw,targetYaw,step),0);
-            float brake = Mathf.Sqrt(2*speed*9*remaining);
-            pace = Mathf.MoveTowards(pace,Mathf.Min(speed,brake),speed*dt*8);
             float forward = Mathf.Max(0,Vector3.Dot(transform.forward,direction));
-            return transform.forward*(Mathf.Min(remaining,pace*dt)*forward);
+            return transform.forward*(speed*dt*forward);
         }
 
         // WaterMorph passes one input sample before updating water and camera.
         // Horizontal dashes never reset the jump's vertical trajectory.
-        internal void Step(bool playable, float dt, bool jumpPressed, bool dashPressed, bool dashHeld)
+        internal void Step(bool playable, float dt, Vector3 movement, bool jumpPressed, bool dashPressed, bool dashHeld)
         {
             var start = transform.position;
             launch.z += dt;
             landing.z += dt;
-            targetAge += dt;
             DashStarted = false;
             WallHit = default;
             Turn = 0;
@@ -248,24 +221,16 @@ namespace WhatWaterBecomes
             {
                 JumpProgress = -1;
                 dashProgress = 1;
-                steering = queuedDash = reachedTarget = false;
-                jumpBuffer = pace = 0;
+                movement = Vector3.zero;
+                queuedDash = false;
+                jumpBuffer = 0;
                 blockedNormal = default;
             }
 
-            var to = destination-start;
-            to.y = 0;
-            float distance = to.magnitude;
-            if (steering && distance<=Arrival)
-            {
-                steering = false;
-                reachedTarget = true;
-            }
-            Vector3 direction = steering ? to/distance : transform.forward;
+            Vector3 direction = movement==Vector3.zero ? transform.forward : movement;
             if (!dashHeld || dashPressed || (blockedNormal!=Vector3.zero &&
                 (Feet.y>=blockedHeight || Vector3.Dot(direction,blockedNormal)>-.06f)))
                 blockedNormal = default;
-            if (!dashHeld || dashPressed || steering) reachedTarget = false;
             if (playable)
             {
                 if (jumpBuffer>0 && grace>0 && jumpHeight>0)
@@ -277,11 +242,11 @@ namespace WhatWaterBecomes
                     jumpBuffer = grace = 0;
                 }
                 // A fresh press can chain out of a dash. Holding repeats after
-                // recovery, except against the same wall or at the clicked goal.
+                // recovery, except while pointing into the same wall or edge.
                 queuedDash |= dashPressed;
-                bool repeatDash = dashHeld && repeat<=0 && !reachedTarget && blockedNormal==Vector3.zero;
+                bool repeatDash = dashHeld && repeat<=0 && blockedNormal==Vector3.zero;
                 if (!Dashing && (queuedDash || repeatDash))
-                    BeginDash(direction,steering ? distance : float.PositiveInfinity);
+                    BeginDash(direction);
             }
 
             DashStep = Dashing;
@@ -295,18 +260,19 @@ namespace WhatWaterBecomes
                 next += dashTravel*step;
                 speedFraction = Mathf.Clamp01(dashTravel.magnitude*step/(dt*31.4f));
             }
-            else next += WalkTowards(direction,distance,dt);
+            else next += WalkTowards(movement,dt);
 
             var bounds = ground.bounds;
             float margin = motor.radius+.4f;
             var intended = next;
             next.x = Mathf.Clamp(next.x,bounds.min.x+margin,bounds.max.x-margin);
             next.z = Mathf.Clamp(next.z,bounds.min.z+margin,bounds.max.z-margin);
-            if (next!=intended)
+            if (DashStep && next!=intended)
             {
+                // The field edge blocks repeats like a wall, but cannot be jumped.
+                blockedNormal = (next-intended).normalized;
+                blockedHeight = float.PositiveInfinity;
                 dashProgress = 1;
-                steering = false;
-                reachedTarget = true;
             }
             next.y += (verticalSpeed - .5f*gravity*dt)*dt;
             bool falling = !Grounded && verticalSpeed < 0;
@@ -318,14 +284,19 @@ namespace WhatWaterBecomes
             Velocity = new Vector3(delta.x,0,delta.z)/dt;
             if (closing>0) HitWall(speedFraction);
             if (DashStep && !Dashing) repeat = RepeatDelay;
-            if (steering)
-            {
-                // A single click should not keep pushing a blocked capsule.
-                stuck = !DashStep && Mathf.Abs(Turn)<.05f && Velocity.sqrMagnitude<.01f ? stuck+dt : 0;
-                if (stuck>.14f) steering = false;
-            }
-            verticalSpeed -= gravity*dt;
             bool below = (hits & CollisionFlags.Below)!=0;
+            // Only one step crosses the floor, including on a ledge drop
+            // or mid-dash. Use the distance actually travelled to contact:
+            // integrating the whole frame overstates the force at low FPS.
+            ImpactSpeed = below && falling ?
+                Mathf.Sqrt(Mathf.Max(0,verticalSpeed*verticalSpeed-2*gravity*delta.y)) : 0;
+            verticalSpeed -= gravity*dt;
+            if (ImpactSpeed>0 && (JumpProgress<0 || JumpProgress>=1))
+            {
+                JumpProgress = -1;
+                var feet = Feet;
+                landing = new Vector4(feet.x,feet.z,0,feet.y<=bounds.max.y ? Mathf.Clamp01(ImpactSpeed/9) : 0);
+            }
             if (JumpProgress>=0 && JumpProgress<1)
             {
                 var point = Feet;
@@ -372,8 +343,6 @@ namespace WhatWaterBecomes
                 if (wet.w>1.65f) wet.w = 0;
                 Shader.SetGlobalVector(WetPoint,wet);
             }
-            Shader.SetGlobalVector(CourseTarget,steering ?
-                new Vector4(destination.x,destination.y,destination.z,.001f+targetAge) : Vector4.zero);
             float height = Mathf.Max(0,p.y-ground.bounds.max.y);
             if (height>0) contact = 0;
             for (int i=0; i<trail.Length; i++) trail[i].z += dt;

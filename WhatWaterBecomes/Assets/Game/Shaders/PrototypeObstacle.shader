@@ -19,7 +19,6 @@ Shader "What Water Becomes/Prototype Obstacle"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
             #include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Random.hlsl"
 
-            #include "CourseWater.hlsl"
             TEXTURE2D(_BaseMap);
             SAMPLER(sampler_BaseMap);
             CBUFFER_START(UnityPerMaterial)
@@ -97,7 +96,7 @@ Shader "What Water Becomes/Prototype Obstacle"
                     float glint = pow(saturate(1-abs(edge+.12)*12),2);
                     color = lerp(color,color*half3(.54,.69,.79)+half3(.23,.52,.66)*glint,wet);
                 }
-                return half4(destinationRipple(color,i.world),1);
+                return half4(color,1);
             }
             ENDHLSL
         }

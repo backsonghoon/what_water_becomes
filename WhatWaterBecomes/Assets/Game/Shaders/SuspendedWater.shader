@@ -43,6 +43,7 @@ Shader "What Water Becomes/Suspended Water"
                 float4 _Current;   // filtered motion in XZ, speed, lift-off
                 float4 _Slosh;     // horizontal displacement, agitation, rebound
                 float4 _Balance;   // turn, stride, weight transfer, blink
+                float4 _LiquidMotion; // travelling phase, compression, vertical speed, lateral rebound
                 float4 _Wall;      // normal in XZ, pressure, recoil
                 float4 _Facing;    // forward direction, dash lean
             CBUFFER_END
@@ -66,15 +67,19 @@ Shader "What Water Becomes/Suspended Water"
                 float face = smoothstep(.25,.63,dot(_Facing.xz,p.xz))*
                              (1-smoothstep(.25,.54,abs(p.y+.13)));
                 float moving = _Current.z;
+                float tide = _LiquidMotion.x;
+                float loadWave = _LiquidMotion.y;
+                float vertical = _LiquidMotion.z;
                 float rush = .57*moving+.43*_Slosh.z;
-                float a = 3.8*p.y + 2.64*t + .52*sin(2.6*p.x-1.91*t);
-                float b = 5.1*p.y - 3.39*t + .69*cos(2.3*p.z+2.35*t);
+                float a = 3.8*p.y + 2.64*t + .52*sin(2.6*p.x-1.91*t)+.42*tide;
+                float b = 5.1*p.y - 3.39*t + .69*cos(2.3*p.z+2.35*t)-.71*tide;
                 float2 roll = float2(sin(a)+.41*cos(b),cos(.83*a)-.61*sin(b));
                 float stretch = 1+.036*sin(3.43*t)+.021*sin(5.8*t+.8)
                               - .112*moving-.086*_Slosh.z+.23*_Slosh.w+.13*_Current.w+.10*_Facing.w;
                 // Push off with the lower mass before the crest stretches.
                 float load = smoothstep(0,.085,_JumpTuck)*(1-smoothstep(.085,.23,_JumpTuck));
                 stretch += .037*_Balance.z-.105*load+.055*_Wall.z+.19*_Wall.w;
+                stretch = clamp(stretch-.24*loadWave+.071*abs(vertical),.62,1.39);
                 float3 q = p;
                 float2 right = float2(_Facing.z,-_Facing.x);
                 if (_Character.w>2.5)
@@ -94,11 +99,11 @@ Shader "What Water Becomes/Suspended Water"
                 q.xz += _Current.xy*(.08*dot(p.xz,_Current.xy)-.14*h*h
                                   - draw*smoothstep(.015,.29,h)*(1-_Current.w));
                 q.y += .085*moving*rear*roll.x*smoothstep(.04,.36,h);
-                q.xz += _Slosh.xy*(.18+1.19*h*h);
+                q.xz += _Slosh.xy*(.105+1.12*h*h);
                 // Let the gaze lead, carry weight across the planted foot,
                 // then let the soft tip of the crest trail through the turn.
                 float bank = _Balance.x*(.26*h+.13*face-.54*h*h*h*h);
-                q.xz += right*(bank+.077*_Balance.y*h);
+                q.xz += right*(bank+.102*_Balance.y*h+.18*_LiquidMotion.w*h*h);
                 // A running hand follows the shoulder on the upstroke,
                 // stretching away into a thin curved cuff as the arm drops.
                 float side = dot(p.xz,right);
@@ -106,9 +111,28 @@ Shader "What Water Becomes/Suspended Water"
                 q.xz -= _Current.xy*cuff*(.18+.16*side*_Balance.y);
                 q.y += cuff*(.19*side*_Balance.y-.08*_Balance.z);
                 q.y -= .115*_Balance.x*dot(right,p.xz)*h;
+                // A pressure pulse crosses the body. Keep a smooth, readable
+                // window at the eyes, and give the loose sides more travel.
+                float loose = 1-.89*face;
+                float pulse = sin(6.1*p.y-5.1*t+1.6*side+.62*tide);
+                float second = sin(4.5*p.y+3.8*t-2.2*side-.48*tide);
+                float flex = (.049+.051*rush)*loose;
+                float wave = flex*(pulse+.55*second);
+                q.xz += p.xz*wave+.12*right*(pulse-second)*h*h*loose;
+                q.y += (.86*flex*second+.145*loadWave)*cuff;
+                q.xz += right*side*cuff*(.047*pulse+.12*loadWave);
+                // Flatten the leading edge at the planted foot. On release
+                // its heel stretches into a thread while the toes roll up.
+                float foot = (1-smoothstep(-1.14,-.72,p.y))*(1-_Current.w);
+                float footPhase = _Balance.y*clamp(1.8*side,-1.,1.);
+                float press = max(0,footPhase+.4*_Balance.z+loadWave);
+                float pull = max(0,-footPhase);
+                q.xz += foot*(p.xz*(.18*press+.09*loadWave)-
+                              _Current.xy*(.24*pull+.135*press+.078*pulse));
+                q.y += foot*(.068*pull-.094*press)*smoothstep(-1.34,-1.13,p.y);
                 // Tip the crown into the dash while the lower back streams out.
                 q.xz += _Facing.xz*_Facing.w*(.36*h-.24*rear*(1-h));
-                q.xz += roll*(.027+.061*h*h+.032*rush)*(1-.67*face);
+                q.xz += roll*(.031+.077*h*h+.04*rush)*(1-.76*face);
                 q.y += dot(p.xz,roll)*(.024+.016*rush)*smoothstep(0,.17,h)*(1-.74*face);
                 float3 flow = sin(5.7*p.yzx+2.9*t+sin(3.6*p.zxy-2.1*t))+
                                .41*sin(12.5*p.zxy-4.1*t);
@@ -376,17 +400,25 @@ Shader "What Water Becomes/Suspended Water"
                         c += float3(.48,.84,1.)*(.32*bell((view-.38)*14)+.13*lip);
                         return half4(c,1);
                     }
+                    if (i.label.x>2.5)
+                    {
+                        float3 clear = behindWater(uv,-projection*(.036*i.label.y)*smoothN);
+                        float glint = bell((dot(smoothN,v)-.63)*6);
+                        return half4(clear+float3(.38,.79,1.)*(.09+.46*glint)*i.label.y,1);
+                    }
                     // Detached sheets keep their own rippling surface.
                     // Use world coordinates so a new morph cannot turn the light.
                     if (i.label.x>.5)
                     {
                         float3 w = capillary(i.pos,_Clock);
-                        float3 n = normalize(smoothN+.17*w);
+                        float3 n = normalize(smoothN+.107*w);
                         float3 c = sprayLight(n,v);
                         float rim = 1.-saturate(dot(smoothN,v));
                         float lace = smoothstep(.14,1.1,w.y-.36*w.x+.41*w.z);
                         c = lerp(c,behindWater(uv,-projection*.046*n),_Clarity*.74*(1-rim*rim));
-                        c += float3(.76,.94,1.)*(.01+.54*rim*rim*lace);
+                        float edgeFlash = bell((dot(n,v)-.41+.055*w.z)*11);
+                        c = c*float3(.53,.89,1.04)+float3(.004,.055,.086);
+                        c += float3(.69,.95,1.)*(.014+.73*rim*rim*lace+.18*edgeFlash);
                         if (i.label.x>1.5)
                         {
                             // Clear flowing centre, with pockets of white
@@ -399,8 +431,17 @@ Shader "What Water Becomes/Suspended Water"
                         }
                         return half4(c,1);
                     }
-                    float3 bead = lerp(sprayLight(smoothN,v),behindWater(uv,-projection*.018*smoothN),
-                                       _Clarity*.52*saturate(dot(smoothN,v)));
+                    // A clear centre, a blue internal reflection and a small
+                    // upper glint keep both round and stretched drops readable.
+                    float view = saturate(dot(smoothN,v));
+                    float3 glass = behindWater(uv,-projection*.102*smoothN);
+                    float3 bead = lerp(sprayLight(smoothN,v),glass,_Clarity*.91*smoothstep(.12,.96,view));
+                    float halo = bell((view-.43)*9);
+                    float glint = pow(saturate(dot(smoothN,normalize(v+.64*float3(-.5,.84,.2)))),66);
+                    float arcLight = bell((view-.72+.085*smoothN.y)*12);
+                    bead = bead*float3(.53,.95,1.06)+float3(.004,.048,.070);
+                    bead += float3(.083,.34,.42)*arcLight*saturate(.64-smoothN.y);
+                    bead += float3(.68,.93,1.)*(.39*halo+1.16*glint+.21*pow(1-view,4));
                     return half4(bead,1);
                 }
                 // Fine ripples travel with the two crests in material space,
@@ -432,7 +473,7 @@ Shader "What Water Becomes/Suspended Water"
                     // moves, while fine crossing waves remain on the surface.
                     float3 flow = p;
                     flow.xz += _Current.xy*(.28*p.y)+.11*_Slosh.xy;
-                    flow.y = .53*p.y+.43*_Clock;
+                    flow.y = .52*p.y+.43*_Clock+.104*_LiquidMotion.x+.13*_LiquidMotion.z;
                     flow.xz += .052*sin(7*p.zx+3.3*p.y+2.8*_Clock);
                     w = lerp(w,capillary(flow,_Clock*.47),.32+.44*_Current.z);
                     bump = lerp(bump,w*(_Character.w > 1.5 ? .42 : 1.12+.34*_Slosh.z),expression);
@@ -577,8 +618,16 @@ Shader "What Water Becomes/Suspended Water"
                     // silhouette as the water compresses against the wall.
                     float wash = saturate(.22*edge+.45*_Wall.z+.21*_Facing.w);
                     c = c*lerp(1.,float3(.36,.86,.98),wash)+float3(.004,.054,.082)*wash;
-                    float energy = .16+.14*_Current.z+.26*_Slosh.z;
+                    float energy = .17+.19*_Current.z+.31*_Slosh.z+.16*abs(_LiquidMotion.y);
                     c += float3(.55,.89,1.)*streaks*(.24+lace)*energy;
+                    // A slower current carries tiny air pockets up through
+                    // the belly. Keep these off the face and the outer edge.
+                    float clearCore = smoothstep(.32,.76,nv)*(1-smoothstep(.46,1.12,abs(p.y+.23)));
+                    float2 drift = float2(dot(p.xz,float2(.81,.59)),p.y);
+                    drift += float2(.12*sin(4.*p.y+1.9*_Clock),-.35*_Clock-.055*_LiquidMotion.x);
+                    float lightBand = bell(2.35*sin(3.7*drift.y+1.6*drift.x+.46*w.z));
+                    c += float3(.002,.078,.105)*clearCore*(.39+lightBand)*(.55+energy);
+                    c = bubbles(c,4.1*drift+.085*w.xz,clearCore*(.19+.66*energy)*expression);
                 }
                 float spine = bell(i.label.x * 39) * smoothstep(.29,.4,i.label.y)*_Spine;
                 c += iceBlue*spine*(.57+.26*current);

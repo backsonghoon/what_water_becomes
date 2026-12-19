@@ -14,7 +14,6 @@ namespace WhatWaterBecomes
         float nextBurst, nextDrip, release, releasedSize, size, dash;
         Vector3 wallNormal;
         float turn, stride, wallAge = 1, energy;
-        int bead;
         public Vector3 Current => current;
 
         // Cross section from the water under the ankles out to the rolled lip.
@@ -29,16 +28,182 @@ namespace WhatWaterBecomes
         readonly Vector3[] vertices = new Vector3[Sides*Profile.Length+1];
         readonly Vector3[] directions = new Vector3[Sides];
 
+        // A joint follows its animated position with a small spring in world
+        // space. The body's translation is handled separately by the surface.
+        // Longer delays towards the tips make a change of direction travel
+        // through a limb instead of swinging the whole character as one mass.
+        struct Joint
+        {
+            public Transform bone;
+            public Vector3 rest, target, previous, lag, speed;
+            public float gain, frequency, damping;
+            public int side;
+            public bool foot, raised;
+
+            public void Follow(Vector3 bias, Vector3 origin, float dt, bool reset)
+            {
+                Vector3 sample = target-origin;
+                if (reset)
+                {
+                    lag = speed = Vector3.zero;
+                    previous = sample;
+                }
+                if (dt>0)
+                {
+                    // A snap turn can swap hands in one tick. Bound the
+                    // inherited travel so the hands never cross the body.
+                    lag -= Vector3.ClampMagnitude(sample-previous,.24f)*(foot ? .23f : .54f);
+                    previous = sample;
+                    Vector3 x = lag-bias;
+                    Integrate(ref x,ref speed,damping,frequency,dt);
+                    lag = x+bias;
+                }
+                float limit = foot ? .17f : side==0 ? .38f : .32f;
+                var shift = Vector3.ClampMagnitude(lag,limit)*gain;
+                if (foot) shift.y = Mathf.Max(shift.y,.146f-sample.y);
+                bone.position = target+shift;
+            }
+        }
+
+        readonly SkinnedMeshRenderer skinMesh;
+        readonly Joint[] joints = new Joint[13];
+        int jointCount;
+        bool posed, tracking, shedBead;
+        float impactAge = 2, landingForce, variation;
+        float ripplePhase;
+
+        void AddJoint(Transform bone, int side, float gain, float frequency, bool foot=false)
+        {
+            if (jointCount==joints.Length) return;
+            joints[jointCount++] = new Joint {
+                bone=bone, side=side, gain=gain, foot=foot,
+                frequency=frequency, damping=frequency*.49f+1.25f
+            };
+        }
+
+        public void RestorePose()
+        {
+            if (!posed) return;
+            for (int i=0; i<jointCount; i++)
+            {
+                ref var joint = ref joints[i];
+                if (joint.bone) joint.bone.localPosition = joint.rest;
+            }
+            posed = false;
+        }
+
+        public void FollowPose(WaterPlayer player, WaterSplash spray, float t, float dt)
+        {
+            if (!skinMesh || !skinMesh.enabled || !skinMesh.gameObject.activeInHierarchy)
+            {
+                tracking = false;
+                return;
+            }
+
+            // Read every target before writing its parents. This also works
+            // when some tracks are static or an animation is cross-fading.
+            for (int i=0; i<jointCount; i++)
+            {
+                ref var j = ref joints[i];
+                j.rest = j.bone.localPosition;
+                j.target = j.bone.position;
+            }
+            var origin = player.transform.position;
+            var rightAxis = player.transform.right;
+            var facing = player.transform.forward;
+            float run = current.magnitude;
+            var floor = player.Feet;
+            bool visible = !skinMesh.forceRenderingOff;
+            bool stepping = visible && tracking && dt>0 && player.Grounded && run>.43f &&
+                            size>.98f && dash<.06f && !player.DashStep && impactAge>.23f;
+            float strideSwing = Mathf.Sin(stride)*run;
+            float vertical = Mathf.Clamp(player.VerticalSpeed/9f,-1,1);
+            float heave = landingForce*Mathf.Sin(19*impactAge)*Mathf.Exp(-6*impactAge);
+            float tide = t*4.3f+ripplePhase;
+            var crest = .74f*offset-.21f*current +
+                rightAxis*(.095f*Mathf.Sin(tide)+.061f*Mathf.Cos(t*6.9f)-.31f*turn+.105f*strideSwing)
+              + Vector3.up*(.078f*Mathf.Cos(.89f*tide)+.073f*run-.26f*vertical-.38f*heave);
+            for (int i=0; i<jointCount; i++)
+            {
+                ref var j = ref joints[i];
+                Vector3 bias = crest;
+                if (j.side!=0)
+                {
+                    float swing = j.side*strideSwing;
+                    float roll = Mathf.Sin(tide*1.23f+j.side*1.27f);
+                    if (j.foot)
+                    {
+                        float raised = Mathf.SmoothStep(0,1,(j.target.y-origin.y-.17f)/.23f);
+                        bias = (.28f*offset-.15f*current)*(raised+.14f)
+                             + rightAxis*j.side*(.10f*heave+.055f*swing+.085f*roll*raised)
+                             + Vector3.up*(.063f*raised*roll+.11f*Mathf.Max(0,vertical));
+                    }
+                    else
+                    {
+                        bias = .58f*offset-.14f*current + facing*(.105f*swing-.13f*j.side*turn)
+                             + rightAxis*j.side*(.045f+.055f*roll+.105f*run+.17f*heave)
+                             + Vector3.up*(.083f*roll-.18f*swing-.21f*vertical+.12f*j.side*turn-.17f*heave);
+                    }
+                }
+                Vector3 previous = j.previous;
+                j.Follow(bias,origin,dt,!tracking);
+                if (!j.foot && j.bone!=left && j.bone!=right) continue;
+
+                // Two thresholds keep a foot planted across small changes of
+                // pose. The moving limb sets the timing, the launch sets the arc.
+                float height = j.bone.position.y-floor.y;
+                bool raisedNow = j.raised ? height>(j.foot ? .30f : .82f) : height>(j.foot ? .39f : .95f);
+                if (stepping && raisedNow!=j.raised)
+                {
+                    var outwards = rightAxis*j.side;
+                    if (j.foot)
+                        spray.StepSplash(j.bone.position-.18f*current,outwards,facing,floor.y,run,raisedNow);
+                    else if (!raisedNow)
+                    {
+                        var flick = Vector3.ClampMagnitude((j.target-origin-previous)/dt,3.4f);
+                        var root = j.bone.position+.53f*offset-.42f*current-Vector3.up*.11f;
+                        var throwSpeed = outwards*spray.Range(2.1f,4.3f)+.52f*flick
+                                       - current*spray.Range(.67f,2.3f);
+                        throwSpeed.y = spray.Range(1.35f,3.7f);
+                        spray.Fling(root,.66f*velocity+Vector3.up*.56f,throwSpeed,floor.y,
+                                    spray.Range(.096f,.164f)*run);
+                    }
+                }
+                j.raised = raisedNow;
+            }
+            tracking = posed = true;
+            if (visible && shedBead) Drip(spray,floor,t,run);
+        }
+
         public WaterContact(MeshRenderer source, SkinnedMeshRenderer body)
         {
+            skinMesh = body;
             if (body)
             {
+                // RollIceBody has five weighted curl bones, a rigid end
+                // marker, three links in each arm and one weighted foot.
                 foreach (Transform bone in body.bones)
                 {
                     if (!bone) continue;
-                    if (bone.name=="mixamorigLeftHand") left = bone;
-                    if (bone.name=="mixamorigRightHand") right = bone;
-                    if (bone.name=="HeadTip_end") tip = bone;
+                    int side = bone.name.Contains("Left") ? -1 : 1;
+                    switch (bone.name)
+                    {
+                        case "HeadTip_01": AddJoint(bone,0,.09f,22); break;
+                        case "HeadTip_02": AddJoint(bone,0,.26f,19); break;
+                        case "HeadTip_03": AddJoint(bone,0,.48f,16); break;
+                        case "HeadTip_04": AddJoint(bone,0,.73f,13.5f); break;
+                        case "HeadTip_05": AddJoint(bone,0,1,11.5f); tip = bone; break;
+                        case "mixamorigLeftArm": case "mixamorigRightArm":
+                            AddJoint(bone,side,.22f,23); break;
+                        case "mixamorigLeftForeArm": case "mixamorigRightForeArm":
+                            AddJoint(bone,side,.58f,17); break;
+                        case "mixamorigLeftHand": case "mixamorigRightHand":
+                            AddJoint(bone,side,1,13);
+                            if (side<0) left = bone; else right = bone;
+                            break;
+                        case "mixamorigLeftFoot": case "mixamorigRightFoot":
+                            AddJoint(bone,side,1,19,true); break;
+                    }
                 }
             }
             var root = new GameObject("Water at feet") { layer = source.gameObject.layer };
@@ -70,16 +235,15 @@ namespace WhatWaterBecomes
 
         public void Dispose()
         {
+            RestorePose();
             if (pool) Object.Destroy(pool.gameObject);
             if (mesh) Object.Destroy(mesh);
         }
 
         // Exact underdamped response between consecutive changes in velocity.
         // This keeps the same overshoot at short and long frame intervals.
-        void Slosh(Vector3 impulse, float dt)
+        static void Integrate(ref Vector3 offset, ref Vector3 rate, float damping, float frequency, float dt)
         {
-            const float damping = 6.4f, frequency = 13;
-            rate = Vector3.ClampMagnitude(rate+1.42f*impulse,8);
             Vector3 b = (rate+damping*offset)/frequency;
             float sine = Mathf.Sin(frequency*dt), cosine = Mathf.Cos(frequency*dt);
             float decay = Mathf.Exp(-damping*dt);
@@ -91,11 +255,13 @@ namespace WhatWaterBecomes
         public void Update(WaterPlayer player, WaterSplash spray, MaterialPropertyBlock skin,
                            float t, float dt, bool playable, float gather, bool jumping, bool launched)
         {
+            shedBead = false;
             if (!player.isActiveAndEnabled)
             {
-                pool.enabled = false;
+                pool.enabled = tracking = false;
                 velocity = current = offset = rate = default;
                 dash = turn = energy = 0;
+                skin.SetVector("_LiquidMotion",Vector4.zero);
                 skin.SetVector("_Balance",Vector4.zero);
                 skin.SetVector("_Wall",Vector4.zero);
                 skin.SetVector("_Current",Vector4.zero);
@@ -119,14 +285,34 @@ namespace WhatWaterBecomes
             var motion = Vector3.ClampMagnitude(player.Velocity,5.5f);
             Vector3 impulse = velocity-motion;
             velocity = motion;
-            Slosh(impulse,dt);
+            impactAge += dt;
+            if (dt>0 && playable && player.ImpactSpeed>2.1f)
+            {
+                impactAge = 0;
+                landingForce = Mathf.Clamp(player.ImpactSpeed/9.25f,.28f,1.2f);
+                variation = spray.Range(-1,1);
+                var carried = Vector3.ClampMagnitude(player.Velocity,7);
+                spray.Impact(ground,carried,player.transform.forward,landingForce);
+                nextBurst = t+.11f;
+                impulse += (carried*.38f+player.transform.right*variation)*landingForce;
+            }
+            if (dt>0)
+            {
+                rate = Vector3.ClampMagnitude(rate+1.52f*impulse,8.4f);
+                Integrate(ref offset,ref rate,5.5f,12.6f,dt);
+                ripplePhase += dt*(.66f*motion.magnitude+.71f*turn);
+            }
             current = Vector3.Lerp(current,player.RunVelocity,1-Mathf.Exp(-12*dt));
             float run = current.magnitude;
             float heave = Mathf.Clamp01(3.2f*offset.magnitude+.052f*rate.magnitude);
             float flight = jumping ? player.JumpProgress : -1;
             float lift = flight<0 ? 0 : Mathf.SmoothStep(0,1,flight/.11f)*(1-Mathf.SmoothStep(0,1,(flight-.11f)/.17f));
-            float age = player.LandingAge;
-            float rebound = age<.22f ? 0 : Mathf.Sin(22*(age-.22f))*Mathf.Exp(-8*(age-.22f));
+            // Compression on contact, then a delayed second pulse as
+            // the shoulders and crown are drawn back out of the pool.
+            float age = impactAge;
+            float rebound = age<.215f ? 0 : landingForce*Mathf.Sin(20*(age-.215f))*Mathf.Exp(-6.1f*(age-.215f));
+            float squash = landingForce*Mathf.Sin(19*age)*Mathf.Exp(-6*age);
+            skin.SetVector("_LiquidMotion",new Vector4(ripplePhase,squash,Mathf.Clamp(player.VerticalSpeed/9f,-1,1),variation*rebound));
             skin.SetVector("_Current",new Vector4(current.x,current.z,run,lift));
             skin.SetVector("_Slosh",new Vector4(offset.x,offset.z,heave,rebound));
             var facing = player.transform.forward;
@@ -171,7 +357,7 @@ namespace WhatWaterBecomes
                 // Only the water at the feet spreads until the shoulders reappear.
                 float emerged = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.78f,1,touch));
                 spray.Wake(ground,player.Velocity,touch*player.RunVelocity.magnitude,emerged*run,dt,player.DashStep);
-                if (t>=nextDrip && touch>.98f) Drip(spray,ground,t,run);
+                shedBead = t>=nextDrip && touch>.98f && !player.DashStep;
             }
 
             // The last of the film stays at the launch point, pulled into
@@ -193,28 +379,33 @@ namespace WhatWaterBecomes
         {
             // Follow the animated extremities instead of a bounding box.
             // A small bead occasionally pinches away from the top curl.
-            bool crown = bead%5==3;
-            Transform joint = crown ? tip : bead%2==0 ? left : right;
-            bead++;
-            nextDrip = t+(.46f+.17f*Mathf.Sin(bead*2.4f))*(1-.61f*run);
+            bool crown = spray.Range(0,1)<.28f;
+            Transform joint = crown ? tip : spray.Range(0,1)<.5f ? left : right;
+            nextDrip = t+spray.Range(.32f,.74f)*(1-.54f*run);
             if (!joint) return;
             Vector3 p = joint.position;
             Vector3 outwards = Vector3.ProjectOnPlane(p-ground,Vector3.up).normalized;
-            p += crown ? offset-.23f*current : .4f*offset+.12f*outwards;
-            Vector3 speed = .68f*velocity + outwards*(crown ? 2.35f : .83f);
-            speed.y = crown ? 2.85f : .48f;
-            spray.Drip(p,speed,ground.y,crown ? .081f : .061f);
+            p += crown ? offset-.23f*current : .49f*offset+.08f*outwards-.42f*current;
+            var side = Vector3.Cross(outwards,Vector3.up);
+            Vector3 speed = velocity*spray.Range(.2f,.65f) + side*spray.Range(-1.15f,1.15f)
+                          + outwards*spray.Range(1.1f,2.85f);
+            speed.y = crown ? spray.Range(1.22f,3.48f) : spray.Range(.18f,2.1f);
+            if (run>.3f && spray.Range(0,1)<.72f)
+                spray.Fling(p,velocity+Vector3.up*.62f,speed,ground.y,spray.Range(.078f,.137f));
+            else
+                spray.Drip(p,speed,ground.y,spray.Range(.043f,.086f));
         }
 
         void Film(Vector3 ground, float t, float heave, float run, float crown, float press)
         {
             pool.transform.SetPositionAndRotation(ground,Quaternion.identity);
             vertices[0] = Vector3.up*(.19f*size);
+            Vector3 stepSide = pool.transform.parent.right*Mathf.Sin(stride);
             for (int j=0; j<Sides; j++)
             {
                 Vector3 dir = directions[j];
                 float a = j*(2*Mathf.PI/Sides);
-                float roll = Mathf.Sin(3*a+2.7f*t)+.62f*Mathf.Sin(5*a-3.9f*t);
+                float roll = Mathf.Sin(3*a+2.7f*t+ripplePhase)+.62f*Mathf.Sin(5*a-3.9f*t);
                 float edge = Mathf.Sin(9*a+4.6f*t+roll)+.5f*Mathf.Cos(16*a-5.7f*t);
                 float forward = Vector3.Dot(dir,current);
                 float tail = Mathf.Max(0,-forward);
@@ -224,7 +415,10 @@ namespace WhatWaterBecomes
                 float wall = Vector3.Dot(wallNormal,dir);
                 reach += press*(.88f*(1-wall*wall)+.21f*wall);
                 float lobes = Mathf.Max(0,.54f*roll+.59f*edge);
-                float height = .044f+.17f*surge+.075f*lobes*lobes
+                float heel = Mathf.Max(0,Vector3.Dot(dir,stepSide));
+                float wash = heel*heel*run*(1-dash);
+                reach += .31f*wash+.17f*heave;
+                float height = .044f+.16f*wash+.17f*surge+.075f*lobes*lobes
                              + .10f*Mathf.Max(0,forward)+.08f*(run+heave)*lobes;
                 // The opening rim stretches out under the jets and breaks
                 // into uneven points before the remaining film drains.

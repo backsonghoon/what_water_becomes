@@ -29,6 +29,43 @@ namespace WhatWaterBecomes
         readonly Vector4[] angular = new Vector4[Sides];
         readonly Vector4[] folds = new Vector4[Sides];
 
+        // A crest keeps its own outline for the entire event. Advance the
+        // flow through these angular samples instead of re-rolling a vertex.
+        readonly Vector2[] jets = new Vector2[Sides];
+        readonly Vector2[] splashRim = new Vector2[Sides];
+        Vector2 tipOffset;
+        float jumpPhase, dashPhase, dashLean;
+
+        public void BeginDash(float phase, float lean)
+        {
+            dashPhase = phase;
+            dashLean = lean;
+            for (int j=0; j<Sides; j++)
+            {
+                float a = j*(2*Mathf.PI/Sides);
+                float fold = .48f*Mathf.Cos(3*a+phase)+.34f*Mathf.Sin(5*a-1.6f*phase)
+                           + .25f*Mathf.Sin(8*a+.63f*phase);
+                float lobes = .51f*Mathf.Sin(4*a+phase)+.36f*Mathf.Sin(7*a-1.63f*phase)
+                            + .15f*Mathf.Cos(11*a+.72f*phase);
+                jets[j] = new Vector2(fold,lobes);
+            }
+        }
+
+        public void BeginJump(float phase)
+        {
+            jumpPhase = phase;
+            tipOffset = new Vector2(Mathf.Sin(phase),Mathf.Cos(phase));
+            for (int j=0; j<Sides; j++)
+            {
+                float a = j*(2*Mathf.PI/Sides);
+                float edge = .12f*Mathf.Sin(3*a+phase)+.083f*Mathf.Cos(5*a-1.42f*phase)
+                           + .052f*Mathf.Sin(8*a+.57f*phase)+.039f*Mathf.Cos(13*a-2.3f*phase);
+                float fingers = .54f*Mathf.Cos(5*a+phase)+.41f*Mathf.Cos(8*a-.67f*phase)
+                               +.31f*Mathf.Sin(13*a-.87f*phase);
+                splashRim[j] = new Vector2(edge,Mathf.Max(0,fingers));
+            }
+        }
+
         public Mesh Mesh { get; }
         public Vector3[] Vertices => vertices;
         public float Agitation { get; set; } = 1;
@@ -145,7 +182,9 @@ namespace WhatWaterBecomes
             float crouch = Ease(.12f,.43f,amount)*(1-Ease(.49f,.78f,amount));
             var center = new Vector3(0,(airborne ? -.16f : -.48f)*sink-.26f*crouch,.355f*pull+.08f*crouch);
             var axis = new Vector3(0,.13f*sink,-.96f+.105f*pull);
-            float flick = .23f*Mathf.Sin(8*time);
+            float flick = .36f*dashLean+.28f*Mathf.Sin(10*time+dashPhase);
+            float curl = .5f+.5f*Mathf.Cos(12*time-dashPhase);
+            float stride = .84f+.33f*curl;
             var plume = new Vector2(flick,1).normalized;
             const float rim = DashRim/(float)Rings;
             transient[0] = Vector3.LerpUnclamped(source[0],center-axis,jet);
@@ -158,31 +197,44 @@ namespace WhatWaterBecomes
                 float radius = sphere[i].x*(.96f-pull*(.17f+.26f*(1-Ease(.12f,.49f,s))));
                 float lip = pull*Ease(.32f,rim,s)*(1-Ease(rim,.98f,s));
                 // Carry fine folds back from the smooth nose into the sheet.
-                float wave = 19*s-13*time;
+                float wave = 17*s-14*time+dashPhase;
                 float a = wave+.47f*Mathf.Sin(1.41f*wave);
                 float b = 1.81f*wave+.58f*Mathf.Cos(a);
                 var roll = new Vector4(Mathf.Sin(a),Mathf.Cos(a),Mathf.Cos(b),Mathf.Sin(b));
                 float churn = pull*Agitation*Ease(.13f,.49f,s);
+                // Leave a broad neck behind the nose. The flank bulges just
+                // before the return rim, like a wave beginning to overturn.
+                origin.x += pull*radius*(.17f*dashLean*s+.14f*Mathf.Sin(7*s-.57f*wave));
+                origin.y += lip*.14f*Mathf.Cos(8*s-.76f*wave);
+                float lipRoll = lip*Ease(.50f,.71f,s);
+                float hook = lip*Ease(.48f,.68f,s)*(1-Ease(.71f,.92f,s));
+                // Separate the upper and returning faces along the normal
+                // to the plume. A rolled lip has volume even in profile.
+                float rollDepth = lip*(1-2*Ease(rim-.115f,rim+.115f,s));
                 for (int j=0; j<Sides; j++,index++)
                 {
                     var dir = circle[j];
                     float ridge = Vector4.Dot(angular[j],roll);
                     float crease = Vector4.Dot(folds[j],roll);
-                    float r = radius*(1+churn*(.068f*ridge+.043f*crease)*(.81f+.35f*dir.y));
-                    // One high curling plume and smaller points spilling to
-                    // either side. Stretch the lip further than its base.
+                    float r = radius*(1+churn*(.077f*ridge+.041f*crease+.13f*jets[j].x)*(.81f+.35f*dir.y));
+                    // A broad crest folds back onto itself. Secondary lobes
+                    // round off as the pressure reaches the returning lip.
                     float crest = Mathf.Max(0,Vector2.Dot(dir,plume));
                     crest *= crest;
                     crest *= crest;
-                    float points = Mathf.Max(0,.42f*angular[j].w+.40f*folds[j].x+
-                                                 .37f*folds[j].w+.12f*ridge);
-                    float plumeTip = crest*crest*crest*crest;
-                    float fringe = lip*(.28f+.42f*dir.x*dir.x+.18f*crest)
-                                 + lip*lip*(1.49f*plumeTip+(1.23f-.8f*plumeTip)*points*points*points);
-                    float x = dir.x*(r+.46f*fringe)+lip*(.08f*ridge+flick*crest);
-                    float lift = crest*(.48f*fringe+.65f*lip*(1-lip))+.19f*lip*(1+dir.y+.53f*crease);
-                    float y = (dir.y*r+lift)*(1-.34f*crouch);
-                    var p = origin+new Vector3(x,y,-.44f*lip-fringe);
+                    float points = Ease(-.27f,.84f,jets[j].y+.10f*ridge);
+                    float plumeTip = Ease(.25f,.976f,crest);
+                    float wing = .5f+.5f*dir.x*dashLean;
+                    float fringe = lip*(.23f+.38f*dir.x*dir.x+.12f*crest+.13f*jets[j].x)
+                                 + lip*lip*stride*(1.18f*plumeTip+(1.08f-.70f*plumeTip)*points);
+                    float thickness = rollDepth*(.13f+.125f*plumeTip+.061f*points);
+                    float x = dir.x*(r+.5f*fringe+thickness)+lip*(.075f*ridge+flick*crest)
+                            + lipRoll*dir.x*(.16f+.23f*wing);
+                    float lift = crest*(.47f*fringe+.84f*lip*(1-lip))+.28f*hook*plumeTip
+                               + .19f*lip*(1+dir.y+.37f*crease)+lipRoll*(.14f+.28f*wing);
+                    float y = (dir.y*(r+thickness)+lift)*(1-.34f*crouch);
+                    float rollBack = hook*(.11f+.26f*plumeTip+.08f*points)+1.28f*thickness;
+                    var p = origin+new Vector3(x,y,rollBack-.53f*lip-fringe);
                     transient[index] = jet==1 ? p : Vector3.LerpUnclamped(source[index],p,jet);
                 }
             }
@@ -203,7 +255,10 @@ namespace WhatWaterBecomes
         {
             float cap = Mathf.Clamp01((h-.967f)/.033f);
             float waist = Mathf.Sin(Mathf.PI*h);
-            return (.135f+.29f*(1-h*h)-.14f*waist*waist)*Mathf.Sqrt(1-cap*cap);
+            float bulb = 1-Ease(.045f,.37f,h);
+            float shoulder = Ease(.46f,.74f,h)*(1-Ease(.74f,.96f,h));
+            return (.135f+.29f*(1-h*h)-.144f*waist*waist+.16f*bulb+.09f*shoulder)
+                 * Mathf.Sqrt(1-cap*cap);
         }
 
         // From the bottom pole the rings run out under the splash, curl
@@ -212,12 +267,12 @@ namespace WhatWaterBecomes
         {
             float spread = 1-Mathf.Pow(1-Mathf.Clamp01(age/.145f),2);
             float drain = 1-Ease(.16f,RecoveryTime,age);
-            float column = 1-Ease(0,.208f,age);
+            float column = 1-Ease(0,.176f,age);
             float crown = Ease(.012f,.105f,age)*(1-Ease(.13f,.26f,age));
             // Stretch downwards from the apex. The shrinking column flows
             // into a low mound, overlapping the returning character.
             float mound = Ease(.07f,.17f,age)*(1-Ease(.19f,.295f,age));
-            float height = .21f+(3.76f-noseHeight)*column+.36f*mound;
+            float height = .21f+(3.76f-noseHeight)*column+.52f*mound;
             foot.y += .012f;
             transient[0] = Vector3.Lerp(vertices[0],foot,pour);
             transient[Top] = Vector3.Lerp(vertices[Top],foot+(Vector3.up*height+lag)*drain,pour);
@@ -232,12 +287,12 @@ namespace WhatWaterBecomes
                 // Round the leading drop in flight, then flatten it on impact.
                 float nose = .15f*(1-Mathf.Cos(angle)) + .04f*Mathf.Min(1,s/.32f);
                 float y = Mathf.Lerp(nose,.19f*Ease(0,.32f,s),spread) + (height-.19f)*h;
-                float radius = StreamRadius(h)*under + 1.475f*spread*rim
+                float radius = StreamRadius(h)*under + 1.52f*spread*rim
                              + .28f*mound*Mathf.Sin(Mathf.PI*h);
 
                 // Move folds down the stream, with smaller rolling creases
                 // tearing off its silhouette. Keep a smooth rounded tip.
-                float current = y + 5.6f*time;
+                float current = y + 5.6f*time + .1f*jumpPhase;
                 float a = 2.4f*current + .56f*Mathf.Sin(3.9f*current);
                 float b = 4.2f*current + .31f*Mathf.Cos(2.5f*current);
                 float c = 7.2f*current + .42f*Mathf.Sin(a);
@@ -247,8 +302,13 @@ namespace WhatWaterBecomes
                 float turbulence = (1-Ease(.81f,.99f,h))*column*Ease(0,.055f,h);
                 float splash = rim*spread;
                 float ridgeHeight = crown*Ease(.065f,.14f,s)*(1-Ease(.15f,.245f,s));
-                float shift = .058f*turbulence;
-                var center = StreamBend(h)*lag+new Vector3(shift*Mathf.Sin(.63f*a),y,shift*Mathf.Cos(.57f*b));
+                // A travelling constriction separates two lobes of the
+                // falling stream. Preserve its anchored foot and free tip.
+                float shift = .086f*turbulence;
+                float curlBias = .21f*Mathf.Sin(2*Mathf.PI*h)*turbulence;
+                radius *= 1+turbulence*(.16f*Mathf.Sin(12*h+1.2f*a)+.068f*Mathf.Cos(27*h+.7f*b));
+                var center = StreamBend(h)*lag + new Vector3(
+                    shift*Mathf.Sin(.63f*a)+curlBias*tipOffset.x, y, shift*Mathf.Cos(.57f*b)+curlBias*tipOffset.y);
                 for (int j=0; j<Sides; j++,index++)
                 {
                     var dir = circle[j];
@@ -256,13 +316,13 @@ namespace WhatWaterBecomes
                     float crease = Vector4.Dot(folds[j],fine);
                     float curl = Mathf.Max(0,.57f*ridge+.43f*crease);
                     float ripple = .067f*ridge+.039f*crease+.032f*curl*curl;
-                    float edge = .066f*angular[j].x+.078f*angular[j].w+.055f*folds[j].x+.042f*folds[j].w;
+                    float edge = splashRim[j].x;
                     float r = radius*(1+turbulence*ripple+splash*edge);
-                    float lip = splash*Ease(.04f,.13f,s)*(.045f+.24f*edge+.032f*curl);
+                    float lip = splash*Ease(.04f,.13f,s)*Mathf.Max(0,.061f+.26f*edge+.038f*curl);
                     // The rim decelerates before the water behind it, forcing
                     // narrow fingers upwards and then inwards as it drains.
-                    float fingers = Mathf.Max(0,.56f*folds[j].z+.32f*angular[j].y+.38f*folds[j].y);
-                    lip += ridgeHeight*(.076f+.32f*fingers*fingers);
+                    float fingers = splashRim[j].y;
+                    lip += ridgeHeight*(.113f+.63f*fingers*fingers);
                     var p = center + new Vector3(dir.x*r,lip,dir.y*r);
                     transient[index] = Vector3.LerpUnclamped(vertices[index],foot+p*drain,pour);
                 }
@@ -346,8 +406,9 @@ namespace WhatWaterBecomes
             float half = length*.5f;
             // Stretch the trailing pole upon release, then flatten briefly at
             // the apex. Reverse the taper before feeding the falling column.
-            float pull = flight<0 ? 0 : .066f*Ease(.13f,.29f,flight)*(1-Ease(.29f,.47f,flight))
-                         -.071f*Ease(.28f,.47f,flight)+.44f*Ease(.5f,.8f,flight);
+            float pull = flight<0 ? 0 : .235f*Ease(.19f,.315f,flight)*(1-Ease(.315f,.48f,flight))
+                         -.186f*Ease(.33f,.49f,flight)+.66f*Ease(.49f,.79f,flight);
+            float split = Ease(.28f,.44f,flight)*(1-Ease(.51f,.71f,flight));
             float taper = pull*(.36f-.72f*Ease(.4f,.66f,flight));
             vertices[0] = new Vector3(form==Bow ? BowArc(1) : 0,-half,0);
             vertices[Top] = new Vector3(form==Bow ? BowArc(1) : 0,half,0);
@@ -370,6 +431,13 @@ namespace WhatWaterBecomes
                     // axial stretch. PreserveVolume corrects the residual.
                     size /= Mathf.Sqrt(1+pull-2*taper*y);
                     y += pull*y-taper*(y*y-.2f);
+                    // The sphere still carries angular momentum at the apex.
+                    // Swell one cheek before its satellite tears free.
+                    float twist = split*r*Mathf.Sin(5.8f*s-7.4f*time+jumpPhase);
+                    section.drift += new Vector3(tipOffset.x,0,tipOffset.y)*(.22f*twist);
+                    section.roll += tipOffset*(.14f*split*r);
+                    section.lobes *= 1+1.29f*split;
+                    section.shear += .11f*twist;
                 }
                 float ridges = form switch
                 {

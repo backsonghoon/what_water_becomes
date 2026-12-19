@@ -35,16 +35,15 @@ namespace WhatWaterBecomes
         Vector3 anchor, poolPoint;
         Vector3 cameraTarget, initialOffset, pitchAxis;
         Quaternion initialRotation;
-        Vector2 orbit, goalOrbit, pitchLimits, lastPointer, pressPoint;
+        Vector2 orbit, goalOrbit, pitchLimits, lastPointer;
         float targetHeight, initialSize;
         float simulationTime, zoom, goalZoom;
         float lastFlight = -1, takeoff, poolAge = -1, dashForm;
         const float PourStart = .54f;
         const int NoHit = -1;
         int hover = NoHit;
-        bool viewInitialized, dragging, orbitMoved, aiming, hidden;
+        bool viewInitialized, dragging, orbitMoved, hidden;
         bool jumpPressed, dashPressed, dashHeld, dashButton, dashReturn, skim;
-        float heldTime;
 
         void OnEnable()
         {
@@ -88,7 +87,7 @@ namespace WhatWaterBecomes
 
         void OnDisable()
         {
-            jumpPressed = dashPressed = dashHeld = dashButton = aiming = dragging = false;
+            jumpPressed = dashPressed = dashHeld = dashButton = dragging = false;
             if (Application.IsPlaying(gameObject) && spray)
             {
                 transform.localPosition = anchor;
@@ -162,17 +161,23 @@ namespace WhatWaterBecomes
             goalZoom = 1;
         }
 
+        // Keep the free spray, body and controller on the same clock
+        // when a slow frame would otherwise skip a short contact.
+        internal static float FrameDelta => Mathf.Min(Time.deltaTime,.08f);
+
         void Update()
         {
             if (!Application.IsPlaying(gameObject) || surface == null) return;
-            ReadControls();
-            float dt = Mathf.Min(Time.deltaTime,.08f);
+            contact?.RestorePose();
+            var movement = ReadControls();
+            float dt = FrameDelta;
             if (player && player.isActiveAndEnabled && dt>0)
             {
                 if (dashPressed || dashHeld) SelectForm(Character,true);
                 else if (jumpPressed) SelectForm(Character);
-                player.Step(Form==Character,dt,jumpPressed,dashPressed,dashHeld);
+                player.Step(Form==Character,dt,movement,jumpPressed,dashPressed,dashHeld);
                 dashPressed = jumpPressed = false;
+                if (player.DashStarted) surface.BeginDash(spray.Range(0,64),spray.Range(-1,1));
                 if (player.DashStarted && surface.Flow.Active)
                 {
                     dashReturn = true;
@@ -181,6 +186,14 @@ namespace WhatWaterBecomes
                 if (player.WallHit.energy>0) spray.Wall(player.WallHit);
             }
             Advance(dt);
+        }
+
+        // Skin the animated pose after the Animator, without feeding our
+        // displacement back into the following frame's reference pose.
+        void LateUpdate()
+        {
+            if (contact!=null && player && player.isActiveAndEnabled)
+                contact.FollowPose(player,spray,simulationTime,FrameDelta);
         }
 
         // Keep the pointer bounds in sync with the vector shapes in KeyHints.hlsl.
@@ -199,8 +212,9 @@ namespace WhatWaterBecomes
             return dx*dx+dy*dy <= 13*13 ? key : NoHit;
         }
 
-        void ReadControls()
+        Vector3 ReadControls()
         {
+            Vector3 movement = Vector3.zero;
             var keys = Keyboard.current;
             dashHeld = false;
             if (keys != null)
@@ -208,6 +222,11 @@ namespace WhatWaterBecomes
 #if UNITY_STANDALONE && !UNITY_EDITOR
                 if (keys.escapeKey.wasPressedThisFrame) Application.Quit();
 #endif
+                float x = keys.dKey.ReadValue()-keys.aKey.ReadValue();
+                float z = keys.wKey.ReadValue()-keys.sKey.ReadValue();
+                // Follow the visible camera even while it is orbiting.
+                Vector3 right = Vector3.ProjectOnPlane(view.transform.right,Vector3.up);
+                movement = (x*right + z*Vector3.Cross(right,Vector3.up)).normalized;
                 dashHeld = keys.leftShiftKey.isPressed || keys.rightShiftKey.isPressed;
                 dashPressed |= keys.leftShiftKey.wasPressedThisFrame || keys.rightShiftKey.wasPressedThisFrame;
                 jumpPressed |= keys.spaceKey.wasPressedThisFrame;
@@ -218,34 +237,17 @@ namespace WhatWaterBecomes
             }
 
             var mouse = Mouse.current;
-            if (mouse == null) return;
+            if (mouse == null) return movement;
             Vector2 pointer = mouse.position.ReadValue();
             hover = hidden ? NoHit : HitTest(pointer);
-            bool pressed = mouse.leftButton.wasPressedThisFrame;
-            if (pressed)
+            if (mouse.leftButton.wasPressedThisFrame)
             {
-                aiming = hover==NoHit && player && player.isActiveAndEnabled;
-                pressPoint = pointer;
-                heldTime = 0;
                 dashButton = hover==1;
                 if (hover==11) ResetView();
                 else if (hover==2) jumpPressed = true;
                 else if (hover==1) dashPressed = true;
                 else if (hover==0) SelectForm(Form==Ball ? Character : Ball);
             }
-            // Preserve the world point of a tap as the camera follows. Only
-            // a sustained press steers continuously under the moving cursor.
-            if (aiming && (pressed || mouse.leftButton.isPressed))
-            {
-                if ((pointer-pressPoint).sqrMagnitude>25) heldTime = .15f;
-                if (hover==NoHit && (pressed || heldTime>.14f))
-                {
-                    SelectForm(Character,dashHeld || dashPressed);
-                    player.Aim(view,pointer,pressed);
-                }
-                heldTime += Time.unscaledDeltaTime;
-            }
-            aiming &= mouse.leftButton.isPressed;
             dashButton &= mouse.leftButton.isPressed;
             dashHeld |= dashButton;
 
@@ -280,6 +282,7 @@ namespace WhatWaterBecomes
                 float steps = Mathf.Abs(wheel) >= 120 ? wheel/120f : Mathf.Clamp(wheel,-3,3);
                 goalZoom = Mathf.Clamp(goalZoom*Mathf.Exp(-steps*.09f),.48f,2.1f);
             }
+            return movement;
         }
 
         static float CharacterScale(float weight) =>
@@ -302,9 +305,13 @@ namespace WhatWaterBecomes
             bool jumping = flight>=0 && landed<LiquidSurface.RecoveryTime && !skim;
             // A second jump may start while the water is still gathering.
             bool launched = jumping && flight<1 && (lastFlight<0 || flight<lastFlight);
-            if (launched) takeoff = lastFlight<0 ? CharacterScale(weights[Character]) : weights[Character];
+            if (launched)
+            {
+                takeoff = lastFlight<0 ? CharacterScale(weights[Character]) : weights[Character];
+                surface.BeginJump(spray.Range(0,64));
+            }
             if (!jumping) poolAge = -1;
-            if (jumping && lastFlight<PourStart && flight>=PourStart && flight<1 && !player.DashStep)
+            if (jumping && lastFlight<.353f && flight>=.353f && flight<1 && !player.DashStep)
                 spray.Shed(player.GroundPoint,transform.position.y-player.GroundPoint.y,player.Velocity);
             lastFlight = jumping ? flight : -1;
             var flow = surface.Flow;
@@ -351,7 +358,6 @@ namespace WhatWaterBecomes
                 point.y += LiquidSurface.LeadingHeight(flight);
                 if (landed>=0)
                 {
-                    if (landed==0 && dt>0 && dashForm<.45f) spray.Impact(point);
                     // Leave the burst at contact while the pool follows the
                     // feet as they emerge, including during a running jump.
                     point = Vector3.Lerp(point,player.Feet,Mathf.SmoothStep(0,1,(landed-.038f)/.19f));
