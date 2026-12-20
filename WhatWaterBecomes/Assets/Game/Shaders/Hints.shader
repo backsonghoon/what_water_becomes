@@ -2,8 +2,7 @@ Shader "What Water Becomes/Controls"
 {
     Properties
     {
-        [HideInInspector] _Control("Control state", Vector) = (1,0,0,0)
-        [HideInInspector] _Surge("Motion energy", Float) = 0
+        [HideInInspector] _Control("Control state", Vector) = (0,0,0,0)
     }
 
     SubShader
@@ -24,7 +23,9 @@ Shader "What Water Becomes/Controls"
 
             CBUFFER_START(UnityPerMaterial)
                 float4 _Control;
-                float _Surge;
+                float4 _MoveKeys;
+                float4 _JumpKey;
+                float4 _DashKey;
             CBUFFER_END
             #include "KeyHints.hlsl"
 

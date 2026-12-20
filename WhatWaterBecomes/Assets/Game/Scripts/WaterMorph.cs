@@ -36,6 +36,7 @@ namespace WhatWaterBecomes
         LineRenderer filament;
         MaterialPropertyBlock properties;
         MaterialPropertyBlock overlap;
+        MaterialPropertyBlock hints;
         Vector3 anchor;
         Quaternion dropRotation = Quaternion.identity;
         Vector3 cameraTarget, initialOffset, pitchAxis;
@@ -44,8 +45,13 @@ namespace WhatWaterBecomes
         float targetHeight, initialSize, terrainHeight;
         float simulationTime, zoom, goalZoom;
         float lastFlight = -1, takeoff, launchTuck, launchGap, dashForm;
-        const int NoHit = -1;
-        int hover = NoHit;
+        enum Button { None, Dash, Jump }
+        Button hover;
+        // Centre and half-size, measured from the lower left of the panel.
+        static readonly Vector4 JumpKey = new Vector4(207,67,55,17);
+        static readonly Vector4 DashKey = new Vector4(207,27,55,17);
+        Vector4 moveKeys;
+        bool spaceHeld;
         bool viewInitialized, dragging, orbitMoved, hidden;
         bool jumpPressed, dashPressed, dashHeld, dashButton, dashReturn, skim;
 
@@ -69,6 +75,9 @@ namespace WhatWaterBecomes
             }
 
             overlap = new MaterialPropertyBlock();
+            hints = new MaterialPropertyBlock();
+            hints.SetVector("_JumpKey",JumpKey);
+            hints.SetVector("_DashKey",DashKey);
             anchor = transform.localPosition;
             InitializeView();
             simulationTime = 0;
@@ -104,7 +113,9 @@ namespace WhatWaterBecomes
         {
             RenderPipelineManager.beginCameraRendering -= DrawOutline;
             outline = null;
-            jumpPressed = dashPressed = dashHeld = dashButton = dragging = false;
+            jumpPressed = dashPressed = dashHeld = dashButton = dragging = spaceHeld = false;
+            moveKeys = Vector4.zero;
+            hover = Button.None;
             if (Application.IsPlaying(gameObject) && spray)
             {
                 transform.localPosition = anchor;
@@ -217,38 +228,46 @@ namespace WhatWaterBecomes
                 ApplySkin();
         }
 
-        // Keep the pointer bounds in sync with the vector shapes in KeyHints.hlsl.
-        static int HitTest(Vector2 pixel)
+        static bool InsideKey(Vector2 p, Vector4 key)
         {
-            float scale = Mathf.Max(.01f,Mathf.Min(Screen.width/700f,Mathf.Max(.68f,Screen.height/900f)));
-            Vector2 size = new Vector2(Screen.width,Screen.height)/scale;
-            Vector2 pos = pixel/scale;
-            Vector2 tool = pos - size + new Vector2(52,51);
-            if (tool.sqrMagnitude <= 22*22) return 11;
-            float x = pos.x - size.x*.5f;
-            int key = x < -32.5f ? 2 : x < 53.5f ? 1 : 0;
-            float center = key==2 ? -75.5f : key==1 ? 10.5f : 86;
-            float dx = Mathf.Max(0,Mathf.Abs(x-center)-(key==0 ? 16 : 26.5f));
-            float dy = Mathf.Max(0,Mathf.Abs(pos.y-60)-22);
-            return dx*dx+dy*dy <= 13*13 ? key : NoHit;
+            const float radius = 5;
+            float dx = Mathf.Max(0,Mathf.Abs(p.x-key.x)-key.z+radius);
+            float dy = Mathf.Max(0,Mathf.Abs(p.y-key.y)-key.w+radius);
+            return dx*dx+dy*dy <= radius*radius;
+        }
+
+        static Button HitTest(Vector2 pixel)
+        {
+            // Match the FPS margin and the panel coordinates in KeyHints.hlsl.
+            float unit = Mathf.Clamp(Screen.height/64,14,32)/16f;
+            unit = Mathf.Max(.01f,Mathf.Min(unit,Mathf.Min(Screen.width/400f,Screen.height/200f)));
+            Vector2 panel = pixel/unit-Vector2.one*16;
+            if (InsideKey(panel,JumpKey)) return Button.Jump;
+            if (InsideKey(panel,DashKey)) return Button.Dash;
+            return Button.None;
         }
 
         Vector3 ReadControls()
         {
             Vector3 movement = Vector3.zero;
             var keys = Keyboard.current;
-            dashHeld = false;
+            moveKeys = Vector4.zero;
+            spaceHeld = dashHeld = false;
             if (keys != null)
             {
 #if UNITY_STANDALONE && !UNITY_EDITOR
                 if (keys.escapeKey.wasPressedThisFrame) Application.Quit();
 #endif
-                float x = keys.dKey.ReadValue()-keys.aKey.ReadValue();
-                float z = keys.wKey.ReadValue()-keys.sKey.ReadValue();
+                // Show opposing inputs independently even when movement cancels.
+                moveKeys = new Vector4(keys.wKey.ReadValue(),keys.aKey.ReadValue(),
+                                       keys.sKey.ReadValue(),keys.dKey.ReadValue());
+                float x = moveKeys.w-moveKeys.y;
+                float z = moveKeys.x-moveKeys.z;
                 // Follow the visible camera even while it is orbiting.
                 Vector3 right = Vector3.ProjectOnPlane(view.transform.right,Vector3.up);
                 movement = (x*right + z*Vector3.Cross(right,Vector3.up)).normalized;
                 dashHeld = keys.leftShiftKey.isPressed || keys.rightShiftKey.isPressed;
+                spaceHeld = keys.spaceKey.isPressed;
                 dashPressed |= keys.leftShiftKey.wasPressedThisFrame || keys.rightShiftKey.wasPressedThisFrame;
                 jumpPressed |= keys.spaceKey.wasPressedThisFrame;
                 if (keys.digit0Key.wasPressedThisFrame || keys.numpad0Key.wasPressedThisFrame)
@@ -258,21 +277,25 @@ namespace WhatWaterBecomes
             }
 
             var mouse = Mouse.current;
-            if (mouse == null) return movement;
+            bool visible = !hidden && controls.enabled && controls.gameObject.activeInHierarchy;
+            if (mouse == null)
+            {
+                hover = Button.None;
+                dashButton = dragging = false;
+                return movement;
+            }
             Vector2 pointer = mouse.position.ReadValue();
-            hover = hidden ? NoHit : HitTest(pointer);
+            hover = visible ? HitTest(pointer) : Button.None;
             if (mouse.leftButton.wasPressedThisFrame)
             {
-                dashButton = hover==1;
-                if (hover==11) ResetView();
-                else if (hover==2) jumpPressed = true;
-                else if (hover==1) dashPressed = true;
-                else if (hover==0) SelectForm(Form==Ball ? Character : Ball);
+                dashButton = hover==Button.Dash;
+                if (hover==Button.Jump) jumpPressed = true;
+                else if (dashButton) dashPressed = true;
             }
-            dashButton &= mouse.leftButton.isPressed;
+            dashButton &= visible && mouse.leftButton.isPressed;
             dashHeld |= dashButton;
 
-            if (mouse.rightButton.wasPressedThisFrame && hover==NoHit)
+            if (mouse.rightButton.wasPressedThisFrame && hover==Button.None)
             {
                 lastPointer = pointer;
                 dragging = true;
@@ -485,9 +508,10 @@ namespace WhatWaterBecomes
             PlaceFace(showDrop || returning,airborne || returning,tuck,skin,jet,plant,collapse);
             water.SetPropertyBlock(properties);
             ShowCharacter(skin,footHeight);
-            int activeKey = rushing ? 1 : jumping ? 2 : Form==Ball ? 0 : NoHit;
-            properties.SetVector("_Control",new Vector4(activeKey,hover,0,hidden ? 0 : 1));
-            controls.SetPropertyBlock(properties);
+            hints.SetVector("_MoveKeys",moveKeys);
+            hints.SetVector("_Control",new Vector4(spaceHeld || jumping ? 1 : 0,
+                dashHeld || rushing ? 1 : 0,(float)hover,hidden ? 0 : 1));
+            controls.SetPropertyBlock(hints);
             float thread = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.84f,1,weights[Bow]));
             filament.enabled = thread > .001f;
             if (filament.enabled)

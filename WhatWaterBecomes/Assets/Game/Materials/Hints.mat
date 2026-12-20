@@ -24,9 +24,8 @@ Material:
     serializedVersion: 3
     m_TexEnvs: []
     m_Ints: []
-    m_Floats:
-    - _Surge: 0
+    m_Floats: []
     m_Colors:
-    - _Control: {r: 1, g: 0, b: 0, a: 0}
+    - _Control: {r: 0, g: 0, b: 0, a: 0}
   m_BuildTextureStacks: []
   m_AllowLocking: 1
