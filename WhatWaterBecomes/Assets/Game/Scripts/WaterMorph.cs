@@ -39,7 +39,7 @@ namespace WhatWaterBecomes
         Vector3 cameraTarget, initialOffset, pitchAxis;
         Quaternion initialRotation;
         Vector2 orbit, goalOrbit, pitchLimits, lastPointer;
-        float targetHeight, initialSize;
+        float targetHeight, initialSize, terrainHeight;
         float simulationTime, zoom, goalZoom;
         float lastFlight = -1, takeoff, launchTuck, launchGap, dashForm;
         const int NoHit = -1;
@@ -135,10 +135,11 @@ namespace WhatWaterBecomes
         void InitializeView()
         {
             cameraTarget = transform.position - Vector3.up*.32f;
+            terrainHeight = player ? player.transform.position.y : 0;
             // Re-enabling the player must not turn a zoomed or rotated view into the default.
             if (!viewInitialized)
             {
-                targetHeight = cameraTarget.y;
+                targetHeight = cameraTarget.y-terrainHeight;
                 initialOffset = view.transform.position - cameraTarget;
                 initialRotation = view.transform.rotation;
                 initialSize = view.orthographicSize;
@@ -148,7 +149,7 @@ namespace WhatWaterBecomes
                 pitchLimits = new Vector2(Mathf.Min(0,25-pitch),Mathf.Max(0,65-pitch));
                 viewInitialized = true;
             }
-            else cameraTarget.y = targetHeight;
+            else cameraTarget.y = targetHeight+terrainHeight;
             ResetView();
             orbit = goalOrbit;
             zoom = goalZoom;
@@ -566,7 +567,9 @@ namespace WhatWaterBecomes
             Quaternion turn = Quaternion.AngleAxis(orbit.x,Vector3.up)*Quaternion.AngleAxis(orbit.y,pitchAxis);
             // Track the feet on the ground. A jump should rise in the frame.
             Vector3 target = transform.position;
-            target.y = targetHeight + elevation;
+            if (player && player.isActiveAndEnabled)
+                terrainHeight = player.Grounded ? player.Feet.y : Mathf.Min(terrainHeight,player.SoleY);
+            target.y = targetHeight + terrainHeight + elevation;
             cameraTarget = Vector3.Lerp(cameraTarget,target,gain);
             // Rotate the offset with the camera to preserve off-centre framing.
             Vector3 offset = turn*initialOffset;

@@ -22,7 +22,6 @@ namespace WhatWaterBecomes
         static readonly int Jump = Animator.StringToHash("Base Layer.Jump");
         static readonly int CoursePlayer = Shader.PropertyToID("_CoursePlayer");
         CharacterController motor;
-        MaterialPropertyBlock floorProperties;
         float landingAge;
         Vector3 dashTravel, blockedNormal, contactPoint, contactNormal;
         bool queuedDash, tracingDash;
@@ -91,6 +90,8 @@ namespace WhatWaterBecomes
         internal bool LandedHard => ImpactSpeed>2.1f;
         internal float LaunchSpeed => launchSpeed;
         internal float SoleY => transform.position.y-motor.skinWidth;
+        Vector3 LowerCap => transform.TransformPoint(motor.center)
+                          - Vector3.up*(motor.height*.5f-motor.radius);
 
         // The gas cushion vents sideways at a lip. A glancing contact
         // should not load the entire underside as we clear a platform.
@@ -107,10 +108,7 @@ namespace WhatWaterBecomes
         {
             if (Grounded) return Support ? Coverage(supportPoint) : 1;
             float floor = 1-Mathf.SmoothStep(0,1,(SoleY-FieldBounds.max.y)/reach);
-            float radius = motor.radius;
-            var center = transform.TransformPoint(motor.center)
-                       - Vector3.up*(motor.height*.5f-radius);
-            if (Physics.SphereCast(center,radius,Vector3.down,out var hit,reach+motor.skinWidth,
+            if (Physics.SphereCast(LowerCap,motor.radius,Vector3.down,out var hit,reach+motor.skinWidth,
                                    Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
                 && hit.collider!=motor && hit.normal.y>.38f)
             {
@@ -122,7 +120,18 @@ namespace WhatWaterBecomes
 
         internal Vector3 RunVelocity => Vector3.ClampMagnitude(Velocity/Mathf.Max(.01f,speed),1);
         internal Bounds FieldBounds => ground.bounds;
-        internal float FloorY => Grounded ? Feet.y : FieldBounds.max.y;
+        internal float FloorY
+        {
+            get
+            {
+                if (Grounded) return WaterPoint.y;
+                // Cast from inside the capsule, below any overhead crossing.
+                if (Physics.Raycast(transform.position+Vector3.up*.1f,Vector3.down,out var hit,
+                                    Mathf.Infinity,Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
+                    && hit.collider!=motor) return hit.point.y;
+                return FieldBounds.max.y;
+            }
+        }
         internal Collider Support { get; private set; }
         internal bool Grounded => motor && motor.isGrounded;
         internal bool MovingOnGround => Grounded && Velocity.sqrMagnitude>.01f;
@@ -132,7 +141,6 @@ namespace WhatWaterBecomes
         void Awake()
         {
             motor = GetComponent<CharacterController>();
-            floorProperties = new MaterialPropertyBlock();
         }
 
         void OnEnable()
@@ -166,7 +174,6 @@ namespace WhatWaterBecomes
             TakeoffSupport = null;
             landingAge = 0;
             Shader.SetGlobalVector(CoursePlayer,Vector4.zero);
-            if (ground) ground.SetPropertyBlock(null);
         }
 
         void OnControllerColliderHit(ControllerColliderHit hit)
@@ -204,7 +211,12 @@ namespace WhatWaterBecomes
         void HitWall(float speedFraction)
         {
             var point = contactPoint;
-            float floor = ground.bounds.max.y;
+            float floor = FloorY;
+            // The high end of an incline can be far above the struck edge.
+            var above = contactPoint-contactNormal*.04f;
+            above.y = wallHeight+.1f;
+            if (struck.Raycast(new Ray(above,Vector3.down),out var wall,wallHeight-floor+.2f))
+                wallHeight = wall.point.y;
             point.y = Mathf.Clamp(Feet.y+.91f,floor+.15f,Mathf.Max(floor+.15f,wallHeight-.09f));
             var side = Vector3.Cross(Vector3.up,contactNormal);
             WallHit = new Impact {
@@ -252,6 +264,47 @@ namespace WhatWaterBecomes
             transform.rotation = Quaternion.Euler(0,Mathf.MoveTowardsAngle(yaw,targetYaw,step),0);
             float forward = Mathf.Max(0,Vector3.Dot(transform.forward,direction));
             return transform.forward*(speed*dt*forward);
+        }
+
+        bool StepBelow(float reach)
+        {
+            if (!Physics.SphereCast(LowerCap,motor.radius,Vector3.down,out var hit,reach,
+                                    Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
+                || hit.collider==motor || hit.normal.y<=.38f) return false;
+            float walkable = Mathf.Cos(motor.slopeLimit*Mathf.Deg2Rad);
+            if (hit.normal.y>=walkable) return true;
+
+            // On a corner the cast normal points towards the centre of the
+            // capsule. Check the actual tread a skin width inside the edge.
+            var inside = hit.point-hit.normal*motor.skinWidth;
+            inside.y = hit.point.y+motor.skinWidth;
+            return hit.collider.Raycast(new Ray(inside,Vector3.down),out var tread,reach)
+                   && tread.normal.y>=walkable;
+        }
+
+        // Keep a fast stroke within the step solver's reach even when one
+        // frame covers several treads. Only the final contact holds us up.
+        CollisionFlags Move(Vector3 delta)
+        {
+            float run = new Vector2(delta.x,delta.z).magnitude;
+            int count = Mathf.Max(1,Mathf.CeilToInt(run/Mathf.Max(.1f,motor.stepOffset)));
+            var move = delta/count;
+            CollisionFlags hits = CollisionFlags.None;
+            for (int i=0;i<count;i++)
+            {
+                bool follow = Grounded && verticalSpeed<=0;
+                Support = null;
+                supportUp = 0;
+                hits = (hits & CollisionFlags.Above) | motor.Move(move);
+                if (!follow || (hits & CollisionFlags.Below)!=0) continue;
+
+                // A downhill tread can fall away faster than gravity. Sweep
+                // the full heel so the outer edge of a stair also counts.
+                // Only follow a walkable contact within a single riser.
+                float reach = motor.stepOffset+motor.skinWidth;
+                if (StepBelow(reach)) hits |= motor.Move(Vector3.down*reach);
+            }
+            return hits;
         }
 
         // WaterMorph passes one input sample before updating water and camera.
@@ -329,9 +382,7 @@ namespace WhatWaterBecomes
             bool falling = !Grounded && verticalSpeed < 0;
             closing = 0;
             tracingDash = DashStep;
-            Support = null;
-            supportUp = 0;
-            CollisionFlags hits = motor.Move(next-start);
+            CollisionFlags hits = Move(next-start);
             tracingDash = false;
             var delta = transform.position-start;
             Velocity = new Vector3(delta.x,0,delta.z)/dt;
@@ -389,10 +440,7 @@ namespace WhatWaterBecomes
             if (dt<=0) return;
             Vector3 p = Feet;
             // The course only cuts away surfaces between the camera and the player.
-            Shader.SetGlobalVector(CoursePlayer,new Vector4(p.x,p.y,p.z,1));
-            float height = Mathf.Max(0,p.y-ground.bounds.max.y);
-            floorProperties.SetVector("_Player",new Vector4(p.x,p.z,height,playable ? 1 : 0));
-            ground.SetPropertyBlock(floorProperties);
+            Shader.SetGlobalVector(CoursePlayer,new Vector4(p.x,p.y,p.z,playable ? 1 : 2));
         }
     }
 }

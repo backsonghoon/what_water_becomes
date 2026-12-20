@@ -388,6 +388,8 @@ namespace WhatWaterBecomes
             readonly Vector3[] edge = new Vector3[Sides];
             readonly Vector3[] rim = new Vector3[Sides];
             readonly float[] bank = new float[Sides];
+            const int Samples = WaterSplash.Bank.Samples;
+            readonly float[] profile = new float[Samples*Sides];
             float depth;
             Vector3 drift;
             float age, time, scale, tempo;
@@ -439,7 +441,7 @@ namespace WhatWaterBecomes
                     float finger = .5f+.5f*Mathf.Cos(11*a+phase+1.3f*Mathf.Sin(4*a+.61f*phase));
                     float front = Ease(.35f,.95f,Vector3.Dot(dir,facing));
                     var v = dir*(1.57f+ripple+.13f*finger)+drift;
-                    bank[j] = support.Reach(v.normalized);
+                    bank[j] = support.Reach(v.normalized,out _,profile,j*Samples);
                     v.y = (1-.81f*front)*(.18f+(.56f+1.2f*ripple)*finger*finger*finger);
                     edge[j] = v*scale;
                 }
@@ -466,6 +468,10 @@ namespace WhatWaterBecomes
             {
                 if (depth<=0) return p;
                 float r = Mathf.Sqrt(p.x*p.x+p.z*p.z);
+                float sample = Mathf.Min(Samples-1,r/WaterTerrain.Cell);
+                int i = Mathf.Min(Samples-2,(int)sample);
+                int k0 = j*Samples+i;
+                p.y += Mathf.Lerp(profile[k0],profile[k0+1],sample-i);
                 float over = r-bank[j];
                 if (over<=0) return p;
                 float k = (bank[j]+over/(1+1.5f*over))/r;

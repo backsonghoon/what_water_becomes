@@ -22,7 +22,7 @@ namespace WhatWaterBecomes
             public Vector3 root, velocity, along, across, normal;
             public float length, width, bend, curl, roll, seed, spin, age, life, sweep;
             public bool wide, impact, airborne;
-            public float departure, depth;
+            public float departure, depth, grade;
 
             public float Spill(float time)
             {
@@ -66,7 +66,7 @@ namespace WhatWaterBecomes
         }
         struct Ringlet
         {
-            public Vector3 point;
+            public Vector3 point, normal;
             public float age, size, seed;
         }
         readonly Strand[] strands = new Strand[72];
@@ -307,7 +307,7 @@ namespace WhatWaterBecomes
             var end = origin+Offset(velocity,life);
             if (Physics.Raycast(end+Vector3.up*.13f,Vector3.down,out var hit,Mathf.Infinity,
                                 Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) &&
-                hit.normal.y>.94f && hit.collider is not CharacterController && hit.point.y<floor-.05f)
+                hit.normal.y>.7f && hit.collider is not CharacterController && hit.point.y<floor-.05f)
                 life = TimeToFloor(origin.y-hit.point.y,velocity);
             return life;
         }
@@ -389,11 +389,11 @@ namespace WhatWaterBecomes
             Vector3 at = d.origin+Offset(d.velocity,d.life);
             if (!Physics.Raycast(at+Vector3.up*.13f,Vector3.down,out var hit,.26f,
                                  Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) ||
-                hit.normal.y<.94f || hit.collider is CharacterController) return;
+                hit.normal.y<.7f || hit.collider is CharacterController) return;
             Wake.Drop(hit,d.radius,-Velocity(d.velocity,d.life).y);
             if (ringCount==rings.Length) return;
             rings[ringCount++] = new Ringlet {
-                point=hit.point+Vector3.up*.012f, age=d.age-d.life,
+                point=hit.point+Vector3.up*.012f, normal=hit.normal, age=d.age-d.life,
                 size=Mathf.Clamp(d.radius*Range(2.3f,3.8f),.11f,.48f), seed=Range(0,6.28f)
             };
         }
@@ -407,7 +407,7 @@ namespace WhatWaterBecomes
             for (int j=0; j<RingSides; j++)
             {
                 var v = rippleCircle[j];
-                Vector3 along = new Vector3(v.x,0,v.y);
+                var along = Vector3.ProjectOnPlane(new Vector3(v.x,0,v.y),ring.normal).normalized;
                 float crest = Mathf.Sin(6*Mathf.PI*j/RingSides+ring.seed+4*t);
                 float r = radius*(1+.086f*crest);
                 points.Add(ring.point+along*(r-thickness));
@@ -444,26 +444,46 @@ namespace WhatWaterBecomes
             Satellite(drop,new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle))*Range(.48f,.86f));
         }
 
-        // Freeze the edge of the contacted platform at emission. A ray
-        // from outside finds the exit of a convex rail or round landing pad.
+        // Trace out from the landing on the collision profile. A tread or
+        // a seam between two meshes should not release water into free fall.
         internal readonly struct Bank
         {
-            readonly Collider support;
+            readonly WaterTerrain terrain;
             public readonly Vector3 center;
             public readonly float depth;
 
-            public Bank(Vector3 center, Collider support, float field)
+            public Bank(Vector3 center, Collider support, WaterTerrain terrain)
             {
                 this.center = center;
-                this.support = support;
-                depth = support && center.y>field+.06f ? center.y-field : 0;
+                this.terrain = terrain;
+                depth = support && center.y>terrain.floor+WaterTerrain.LevelTolerance ? center.y-terrain.floor : 0;
             }
 
-            public float Reach(Vector3 direction)
+            public const int Samples = 36;
+            public float Reach(Vector3 direction, out float grade, float[] profile=null, int index=0)
             {
+                grade = 0;
                 if (depth==0) return float.PositiveInfinity;
-                var ray = new Ray(center+direction*5-Vector3.up*.04f,-direction);
-                return support.Raycast(ray,out var hit,5.03f) ? Mathf.Max(0,5-hit.distance) : 5;
+                float y = center.y;
+                float end = float.PositiveInfinity;
+                bool stopped = false;
+                for (int i=1;i<Samples;i++)
+                {
+                    float r = i*WaterTerrain.Cell;
+                    if (!stopped)
+                    {
+                        float sample = terrain.Height(center+direction*r);
+                        if (Mathf.Abs(sample-y)>WaterTerrain.Riser)
+                        {
+                            if (sample<y) end = r-.5f*WaterTerrain.Cell;
+                            stopped = true;
+                        }
+                        else y = sample;
+                        if (i<=15) grade = Mathf.Clamp((y-center.y)/r,-.6f,.6f);
+                    }
+                    if (profile!=null) profile[index+i] = y-center.y;
+                }
+                return end;
             }
         }
 
@@ -472,7 +492,9 @@ namespace WhatWaterBecomes
             if (bank.depth==0) return;
             var speed = Vector3.ProjectOnPlane(fan.velocity,Vector3.up);
             var direction = speed.normalized;
-            float span = bank.Reach(direction)-Vector3.Dot(fan.root-bank.center,direction);
+            float offset = Vector3.Dot(fan.root-bank.center,direction);
+            float span = bank.Reach(direction,out fan.grade)-offset;
+            fan.root.y += fan.grade*offset;
             float travel = Mathf.Max(0,span)/Mathf.Max(.01f,speed.magnitude);
             if (travel*Drag>=1) return;
             fan.departure = -Mathf.Log(1-travel*Drag)/Drag;
@@ -628,7 +650,7 @@ namespace WhatWaterBecomes
         public void Takeoff(Vector3 ground, Collider support, Vector3 velocity, Vector3 facing, float age)
         {
             if (draining) return;
-            var bank = new Bank(ground,support,fieldY);
+            var bank = new Bank(ground,support,Wake.Terrain);
             float offset = Range(0,2*Mathf.PI);
             // A few curling, split lips rise from the footprint. Keep most
             // of the displaced water low and send it out along the floor.
@@ -670,7 +692,7 @@ namespace WhatWaterBecomes
         {
             if (draining) return;
             float scale = bounce.SprayScale;
-            var bank = new Bank(floorPoint,support,fieldY);
+            var bank = new Bank(floorPoint,support,Wake.Terrain);
             Landing.Begin(bank,carried,facing,bounce,Range(0,2*Mathf.PI),elapsed,clock);
             // Release beads from the rising tips, slightly before maximum
             // spread. Their launch sites and velocities are now world values.
@@ -1216,7 +1238,7 @@ namespace WhatWaterBecomes
                     {
                         var at = OnWall(f,front.x,floor,0);
                         at.y = f.hit.floor;
-                        Wake.Impulse(at,null,f.hit.energy,WallNormal(f.hit,at));
+                        Wake.Impulse(at,f.hit.energy,WallNormal(f.hit,at));
                         f.reachedFloor = true;
                     }
                 }
@@ -1465,7 +1487,11 @@ namespace WhatWaterBecomes
                                + radial*(.19f*Mathf.Sin(3.7f*u)-.11f*hook)
                                - Vector3.up*(.19f*hook*hook));
             }
-            if (s.impact) center.y = Mathf.Lerp(s.root.y,center.y,Ease(0,.68f,u))-s.Spill(s.age);
+            if (s.impact)
+            {
+                float travel = Vector3.ProjectOnPlane(center-s.root,Vector3.up).magnitude;
+                center.y = Mathf.Lerp(s.root.y,center.y,Ease(0,.68f,u))+s.grade*travel-s.Spill(s.age);
+            }
             float growth = Mathf.Min(1,s.length*2.2f);
             float width = growth*shrink*s.width;
             if (loose)
