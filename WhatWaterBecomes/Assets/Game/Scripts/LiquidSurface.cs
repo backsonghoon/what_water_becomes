@@ -56,24 +56,24 @@ namespace WhatWaterBecomes
             for (int k=0; k<jetCount; k++)
             {
                 bool lead = k==0;
-                float angle = start+(lead ? 0 : k+Range(-.18f,.18f))*Sides/jetCount;
+                float angle = start+(lead ? 0 : k+Range(-.28f,.28f))*Sides/jetCount;
                 int side = Mathf.RoundToInt(angle)%Sides;
                 var dir = circle[side];
-                float width = (.78f+.39f*volume)*(lead ? Range(.97f,1.14f) : Range(.61f,1.02f));
+                float width = (.78f+.39f*volume)*(lead ? Range(.84f,1.15f) : Range(.49f,1.05f));
                 int rows = Mathf.RoundToInt(Rings*.18f*width);
                 int row = Mathf.RoundToInt(Rings*Range(.55f,lead ? .756f : .8f));
-                float fan = Range(.26f,.79f);
-                float lift = Range(.13f,.63f)+Mathf.Max(0,dir.y)*Range(.11f,.62f);
-                float length = lead ? Range(2.56f,3.26f) : Range(.87f,2.67f);
+                float fan = Range(.14f,.91f);
+                float lift = Range(.04f,.68f)+Mathf.Max(0,dir.y)*Range(.04f,.63f);
+                float length = lead ? Range(1.12f,1.81f) : Range(.32f,1.36f);
                 bool wide = lead || Range(0,1)<.36f;
                 jets[k] = new DashJet {
                     side = side, row = Mathf.Min(row,Rings-rows), rows = rows,
                     sides = Mathf.RoundToInt((wide ? 21 : 15)*width),
                     reach = new Vector3(dir.x*fan,lift,-length*(.91f+.18f*volume)),
                     bend = new Vector3(Range(-.32f,.32f),Range(-.21f,.42f),0),
-                    phase = Range(0,2*Mathf.PI), delay = Range(.11f,.39f),
+                    phase = Range(0,2*Mathf.PI), delay = Range(.06f,.47f),
                     pinch = wide ? Range(.12f,.34f) : Range(.36f,.63f),
-                    fork = wide ? Range(.2f,.61f) : 0, split = Range(-.22f,.22f)
+                    fork = wide ? Range(.13f,.72f) : 0, split = Range(-.27f,.27f)
                 };
             }
             // Share only the skirts. Overlapping two full-strength tips
@@ -333,7 +333,7 @@ namespace WhatWaterBecomes
             float phase = 16*time+jet.phase;
             float sway = Mathf.Sin(phase);
             float roll = Mathf.Cos(phase);
-            var reach = jet.reach+new Vector3(.16f*sway,.21f*roll,-.24f*sway);
+            var reach = jet.reach+new Vector3(.16f*sway,.21f*roll,-.12f*sway);
             reach.y += .67f*air*Mathf.Min(0,circle[jet.side].y);
             var bend = jet.bend+new Vector3(.16f*roll,-.15f*sway,0);
             var curl = new Vector3(.18f*sway,.23f*roll,0);

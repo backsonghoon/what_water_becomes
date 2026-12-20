@@ -84,14 +84,14 @@ namespace WhatWaterBecomes
         struct DashRelease
         {
             public int jet;
-            public float at, inward, across;
+            public float at, inward, across, draw;
             public bool heavy;
-            public Vector3 previous;
+            public Vector3 previous, kick;
         }
         // At most 19 strands and 37 smaller beads before satellites.
         readonly DashRelease[] releases = new DashRelease[19+37];
         int pending;
-        float lastDash, dashVolume = -1, dashFan, dashStretch;
+        float lastDash, dashVolume = -1;
 
         struct Spray
         {
@@ -791,20 +791,32 @@ namespace WhatWaterBecomes
             // Skip the neighbourhood of the previous volume on held Shift.
             dashVolume = dashVolume<0 ? Range(0,1) : Mathf.Repeat(dashVolume+Range(.23f,.77f),1);
             int jetCount = surface.BeginDash(random,dashVolume);
-            dashFan = Range(.73f,1.51f);
-            dashStretch = Range(.61f,1.55f);
-            int heavy = random.Next(6,8)+Mathf.RoundToInt(12*dashVolume);
-            int fine = random.Next(11,16)+Mathf.RoundToInt(22*dashVolume);
+            float power = Range(.82f,1.24f), pitch = Range(0,1.48f);
+            float stretch = Range(.56f,1.43f), burst = Range(.17f,.81f);
+            int heavy = random.Next(6,11)+Mathf.RoundToInt(9*dashVolume);
+            int fine = random.Next(13,24)+Mathf.RoundToInt(14*dashVolume);
             pending = heavy+fine;
             lastDash = 0;
             for (int i=0; i<pending; i++)
             {
                 bool strand = i<heavy;
                 float t = ((strand ? i : i-heavy)+Range(.04f,.96f))/(strand ? heavy : fine);
+                // Let a cluster break away together among the steady releases.
+                if (Range(0,1)<.43f) t = Mathf.Lerp(t,burst,.69f);
+                // Heavier strands fan out low. The finer spray can clear
+                // them even on a stroke with a shallow launch angle.
+                float angle = Mathf.Lerp(Range(-.18f,1.56f),pitch,.28f);
+                float speed = power*Range(4.2f,10.6f);
+                if (strand)
+                {
+                    angle *= .86f;
+                    speed *= .91f;
+                }
                 releases[i] = new DashRelease {
                     jet = i<jetCount ? i : random.Next(jetCount), heavy = strand,
-                    at = Mathf.Lerp(.22f,.69f,t),
-                    inward = Range(-.14f,.19f+.46f*Ease(.42f,1,t)), across = Range(-.35f,.35f)
+                    at = Mathf.Lerp(.20f,.69f,t), draw = stretch*Range(.53f,1.46f),
+                    inward = Range(-.14f,.19f+.46f*Ease(.42f,1,t)), across = Range(-.43f,.43f),
+                    kick = new Vector3(speed*Mathf.Cos(angle),speed*Mathf.Sin(angle),-Range(.6f,6.3f))
                 };
             }
         }
@@ -829,22 +841,21 @@ namespace WhatWaterBecomes
                 float age = (1-fraction)*dt;
                 var origin = lastDash>0 ? Vector3.Lerp(e.previous,point,fraction) : point-velocity*age;
                 float size = .87f+.31f*dashVolume;
-                float draw = dashStretch*Range(.64f,1.32f);
+                var kick = e.kick;
+                kick.x *= Mathf.Sign(lip.x);
+                var scatter = world.MultiplyVector(kick);
                 if (e.heavy)
                 {
                     float retract = Ease(.51f,.70f,e.at);
-                    float side = Mathf.Sign(lip.x)*Range(.64f,4.1f)*dashFan;
-                    var tip = world.MultiplyVector(new Vector3(side,Range(.37f,4.3f),-Range(1.1f,5.3f)));
-                    var stem = velocity*Range(.49f,.83f)+Vector3.up*Range(-.24f,2.42f);
-                    Fling(origin,stem+velocity*(.28f*retract),.084f*velocity+tip,
-                          floorY,Range(.078f,.17f)*size*(1-.21f*retract),age,draw);
+                    var tip = .084f*velocity+scatter;
+                    var stem = velocity*(Range(.49f,.83f)+.28f*retract)+Vector3.up*Range(-.24f,2.42f);
+                    // Carry both ends outward together. Only their relative
+                    // velocity draws the short neck behind the leading bead.
+                    Fling(origin,Vector3.Lerp(tip,stem,.5f),tip,
+                          floorY,Range(.078f,.17f)*size*(1-.21f*retract),age,e.draw);
                 }
-                else
-                {
-                    var scatter = new Vector3(lip.x*Range(.71f,3.1f)*dashFan,Range(.25f,4.4f),-Range(.3f,3.6f));
-                    Drip(origin,world.MultiplyVector(scatter)+Range(.06f,.25f)*velocity,
-                         floorY,Range(.026f,.069f)*size,-age,draw);
-                }
+                else Drip(origin,scatter+Range(.03f,.27f)*velocity,
+                          floorY,Range(.024f,.073f)*size,-age,e.draw);
                 releases[i] = releases[--pending];
             }
             lastDash = phase;
