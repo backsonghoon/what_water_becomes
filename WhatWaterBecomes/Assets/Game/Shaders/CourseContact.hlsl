@@ -42,7 +42,7 @@ half3 WetSurface(float3 world, float3 n, half3 color)
         float beam = surface*(1-smoothstep(.14,.38,age))*(.75+.25*trail);
         lightBand = max(lightBand,beam*(.81*crest+1.45*flash));
     }
-    color = lerp(color,.69*waterTransmission(color,1.45),coating);
+    color = lerp(color,.80*waterTransmission(color,1.45),coating);
     color += WaterGlint*(.52*sparkle+.72*lightBand);
     return color;
 }

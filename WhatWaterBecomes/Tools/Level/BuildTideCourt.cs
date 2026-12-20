@@ -16,6 +16,8 @@ public sealed class BuildTideCourt
     const float Base = Low-.06f;
     const float High = 2.4f;
     const float Crest = 4.8f;
+    const float Balcony = 8.4f;
+    const float Peak = 12;
 
     readonly Dictionary<string, Mesh> meshes = new Dictionary<string, Mesh>();
     readonly List<Vector3> vertices = new List<Vector3>();
@@ -55,8 +57,14 @@ public sealed class BuildTideCourt
         Summit();
         LowerCourt();
         Rim();
+        HighLoop();
+        Gallery(-1);
+        Gallery(1);
+        SouthCourt();
         ground.transform.position = new Vector3(0,Low-.5f,0);
-        ground.transform.localScale = new Vector3(128,1,128);
+        // The court lies at 45 degrees to the axis-aligned floor.
+        ground.transform.localScale = new Vector3(256,1,256);
+        Physics.SyncTransforms();
         foreach (var mesh in meshes.Values) EditorUtility.SetDirty(mesh);
         AssetDatabase.SaveAssetIfDirty(AssetDatabase.LoadMainAssetAtPath(Library));
         if (!EditorSceneManager.SaveScene(scene)) throw new Exception("Could not save scene");
@@ -266,7 +274,7 @@ public sealed class BuildTideCourt
             }
             u += length;
         }
-        if (name=="Wellspring" || name=="Crown")
+        if (name=="Wellspring" || name=="Crown" || name=="High spring" || name=="South spring")
         {
             Circlet(center,2.62f,0,1);
             Circlet(center,2.93f,12,4);
@@ -384,7 +392,8 @@ public sealed class BuildTideCourt
         Finish(name);
     }
 
-    void Bridge(string name, Vector3 a, Vector3 b, float width)
+    void Bridge(string name, Vector3 a, Vector3 b, float width,
+                bool pierStart=false, bool pierEnd=false)
     {
         Vector3 half = Vector3.Cross(Vector3.up,b-a).normalized*(.5f*width);
         Section Row(float t)
@@ -393,7 +402,16 @@ public sealed class BuildTideCourt
             float soffit = a.y-2.16f+1.47f*Mathf.Sin(arc);
             return new Section(Vector3.Lerp(a,b,.5f-.5f*Mathf.Cos(arc)),half,soffit);
         }
+        // A terrace already closes its own face. An open run or bend
+        // needs an abutment below the arch to seal the basin passage.
+        void Pier(Section row, bool start)
+        {
+            var l = At(row.l,row.bottom);
+            var r = At(row.r,row.bottom);
+            Wall(start ? l : r,start ? r : l,Base,Base,Vector3.zero,Vector3.zero,0,false);
+        }
         var last = Row(0);
+        if (pierStart) Pier(last,true);
         float u = 0;
         for (int i=1;i<=28;i++)
         {
@@ -402,6 +420,7 @@ public sealed class BuildTideCourt
             u += Flat(next.l-last.l).magnitude;
             last = next;
         }
+        if (pierEnd) Pier(last,false);
         Finish(name);
     }
 
@@ -448,9 +467,9 @@ public sealed class BuildTideCourt
         Bridge("West gate",P(-13.8f,15.4f,High),P(-4.6f,15.4f,High),6);
         Bridge("East gate",P(4.6f,15.4f,High),P(13.8f,15.4f,High),6);
         Terrace("West turn",-22.6f,-13.8f,12.4f,18.4f,High,0,0,
-                ('N',-18.4f,5.6f),('E',15.4f,6),('S',-18.4f,3.2f));
+                ('N',-18.4f,5.6f),('E',15.4f,6),('S',-18.4f,3.2f),('W',15.4f,4.8f));
         Terrace("East turn",13.8f,24.6f,12.4f,18.4f,High,0,0,
-                ('N',18.4f,5.6f),('W',15.4f,6),('S',21.8f,5.6f));
+                ('N',18.4f,5.6f),('W',15.4f,6),('S',21.8f,5.6f),('E',15.4f,4.8f));
     }
 
     void Banks()
@@ -469,9 +488,11 @@ public sealed class BuildTideCourt
     {
         Area("04 - Crown walk");
         Run("Summit incline",P(0,18.4f,High),P(0,25.6f,Crest),5.6f);
-        Terrace("Crown",-4.6f,4.6f,25.6f,33.4f,Crest,1.2f,3.2f,('S',0,5.6f),('W',28.6f,3.2f));
+        Terrace("Crown",-4.6f,4.6f,25.6f,33.4f,Crest,1.2f,1.8f,
+                ('S',0,5.6f),('W',28.6f,3.2f),('N',0,5.6f));
         Run("North stair",P(-18.4f,18.4f,High),P(-18.4f,25.6f,Crest),5.6f,12,1.2f);
-        Terrace("High west landing",-22.6f,-14,25.6f,32.2f,Crest,.9f,1.9f,('S',-18.4f,5.6f),('E',28.6f,3.2f));
+        Terrace("High west landing",-22.6f,-14,25.6f,32.2f,Crest,.9f,1.9f,
+                ('S',-18.4f,5.6f),('E',28.6f,3.2f),('W',28.6f,3.2f));
         Bridge("Spine",P(-14,28.6f,Crest),P(-4.6f,28.6f,Crest),3.2f);
         Run("Ridge ramp",P(18.4f,18.4f,High),P(18.4f,25.6f,Crest),5.6f);
         Terrace("Leap overlook",8.2f,22.6f,25.6f,32.2f,Crest,.9f,3.1f,('S',18.4f,5.6f));
@@ -551,13 +572,120 @@ public sealed class BuildTideCourt
         return p+dir*run;
     }
 
-    // The return circuit dips to the basin on both sides and behind
-    // the crown. Its outer parapet makes the limit physical and visible.
+    // Two rising paths share a summit. The arches let a player
+    // who misses a step in the middle leave the bowl at basin level.
+    void HighLoop()
+    {
+        Area("07 - High spring");
+        Bridge("Crown gate",P(0,33.4f,Crest),P(0,40.8f,Crest),5.6f);
+        Terrace("Fork",-6,6,40.8f,48,Crest,.8f,.8f,
+                ('S',0,5.6f),('E',44.4f,5.6f),('W',44.4f,5.6f));
+        foreach (int s in new[]{-1,1})
+        {
+            string side = s<0 ? "West " : "East ";
+            float turn = s<0 ? -180 : 0;
+            Bend(side+"ascent",P(6*s,53.4f),9,5.6f,-90,turn,Crest,Balcony);
+            Bridge(side+"sky arch",P(15*s,53.4f,Balcony),P(15*s,61.4f,Balcony),5.6f,true,true);
+            Bend(side+"curl",P(6*s,61.4f),9,5.6f,turn,turn+90*s,Balcony,Peak);
+        }
+        Terrace("High spring",-6,6,66.8f,74,Peak,.8f,.8f,('E',70.4f,5.6f),('W',70.4f,5.6f));
+
+        // Five stepping stones, with room to settle before the next jump.
+        const int count = 5;
+        float depth = (66.8f-48)/count;
+        for (int i=0;i<count;i++)
+        {
+            float z = 48+i*depth;
+            float y = Mathf.Lerp(Crest,Peak,(i+1f)/(count+1));
+            float half = 4.4f-.45f*i;
+            Terrace("Cascade "+(i+1),-half,half,z,z+depth,y,1.4f,1.4f);
+        }
+    }
+
+    // The west gallery is walkable all the way from the old crown.
+    // The east gallery offers a shortcut across two stepping stones.
+    void Gallery(int s)
+    {
+        bool west = s<0;
+        string side = west ? "West " : "East ";
+        Area(west ? "08 - West gallery" : "09 - East gallery");
+        char inner = west ? 'E' : 'W', outer = west ? 'W' : 'E';
+        float x = 38*s;
+        Bridge(side+"arcade",P(west ? -22.6f : 24.6f,15.4f,High),P(34.6f*s,15.4f,High),4.8f);
+        Terrace(side+"crossing",x-3.4f,x+3.4f,12,18.8f,High,.6f,.6f,
+                (inner,15.4f,4.8f),('N',x,5.6f),('S',x,5.6f));
+        Run(side+"slip",P(x,-1,Low),P(x,12,High),5.6f);
+        Run(side+"rise",P(x,18.8f,High),P(x,25.2f,Crest),5.6f,west ? 0 : 12);
+        Terrace(side+"rotunda",x-3.4f,x+3.4f,25.2f,32,Crest,.6f,.6f,
+                ('S',x,5.6f),('N',x,5.6f),(outer,28.6f,5.6f),(inner,28.6f,3.2f));
+        if (west)
+            Bridge("West crossing arch",P(-34.6f,28.6f,Crest),P(-22.6f,28.6f,Crest),3.2f);
+        else
+        {
+            Terrace("Near pearl",23.8f,27.4f,26.4f,30.8f,Crest+.8f,1.6f,1.6f);
+            Terrace("Far pearl",29.4f,33,26.4f,30.8f,Crest+1.6f,1.6f,1.6f);
+        }
+        Run(side+"outlet",P(41.4f*s,28.6f,Crest),P(46.4f*s,28.6f,High),5.6f);
+        float dock = 49.2f*s;
+        Terrace(side+"dock",dock-2.8f,dock+2.8f,25.8f,31.4f,High,0,0,
+                (inner,28.6f,5.6f),(outer,28.6f,5.6f),('N',dock,5.6f),('S',dock,5.6f));
+        Bridge(side+"dock arch",P(52*s,28.6f,High),P(58*s,28.6f,High),5.6f);
+        Run(side+"long stair",P(dock,10.2f,Low),P(dock,25.8f,High),5.6f,24,2.4f);
+        Run(side+"dock slope",P(dock,31.4f,High),P(dock,44.6f,Low),5.6f);
+
+        Run(side+"climb",P(x,32,Crest),P(x,39.6f,7.2f),5.6f,west ? 12 : 0,1.6f);
+        Bend(side+"promenade",P(26*s,39.6f),12,5.6f,west ? 180 : 0,90,7.2f,Balcony);
+        Terrace(side+"launch",24*s-2,24*s+2,48.8f,56,Balcony,0,0,
+                (outer,51.6f,5.6f),('N',24*s,4));
+        Bridge(side+"high passage",P(24*s,56,Balcony),P(24*s,67,Balcony),4,pierEnd:true);
+        Run(side+"back slope",P(24*s,67,Balcony),P(24*s,78,9.6f),4);
+
+        // A continuous route out of each deep corner. The final arch
+        // keeps the entrance open to players approaching from the bowl.
+        Bend(side+"eddy",P(42*s,61.4f),9,4.8f,90,90-270*s,Low,7.2f);
+        // Level out before the first riser so its effective step height
+        // under the controller's rounded foot stays below the step limit.
+        Run(side+"eddy landing",P(33*s,61.4f,7.2f),P(33*s,63,7.2f),4.8f);
+        Run(side+"eddy stair",P(33*s,63,7.2f),P(33*s,69.2f,9.6f),4.8f,12);
+        Bridge(side+"eddy gate",P(33*s,69.2f,9.6f),P(33*s,78,9.6f),4.8f,pierStart:true);
+    }
+
+    void SouthCourt()
+    {
+        Area("10 - South spring");
+        Terrace("Fan landing",-11,11,-32.2f,-25.8f,0,.6f,.6f,
+                ('N',0,16.2f),('S',0,6),('E',-29,5.2f),('W',-29,5.2f));
+        Run("South stair",P(0,-32.2f),P(0,-40,High),6,12,1.8f);
+        Terrace("South spring",-6,6,-47,-40,High,1,1,
+                ('N',0,6),('S',0,5.6f),('E',-43.5f,4.8f),('W',-43.5f,4.8f));
+        Bridge("South gate",P(0,-47,High),P(0,-54,High),5.6f);
+        foreach (int s in new[]{-1,1})
+        {
+            string side = s<0 ? "West " : "East ";
+            char inner = s<0 ? 'E' : 'W', outer = s<0 ? 'W' : 'E';
+            float x = 26*s;
+            Run(side+"bank",P(11*s,-29),P(23*s,-29,High),5.2f);
+            Terrace(side+"bend landing",x-3,x+3,-32,-26,High,0,0,
+                    (inner,-29,5.2f),(outer,-29,5.2f),('S',x,4));
+            Bend(side+"inner bend",P(29*s,-20),9,5.2f,-90,s<0 ? -180 : 0,High,High);
+            Run(side+"return slope",P(38*s,-20,High),P(38*s,-6,Low),5.2f);
+            Bridge(side+"south arch",P(6*s,-43.5f,High),P(23*s,-43.5f,High),4.8f);
+            Terrace(side+"jetty",x-3,x+3,-46.5f,-40.5f,High,0,0,
+                    (inner,-43.5f,4.8f),(outer,-43.5f,6),('N',x,4));
+            Bridge(side+"jetty arch",P(x,-40.5f,High),P(x,-32,High),4);
+            Bend(side+"outer bend",P(29*s,-24.5f),19,6,-90,s<0 ? -180 : 0,High,0);
+            Run(side+"beach",P(48*s,-12,Low),P(48*s,-24.5f),6,s<0 ? 12 : 0);
+        }
+    }
+
+    // The playable inside of the wall measures 128.8 by 144.8.
+    // Side entrances at basin level and raised links at either end
+    // let the circuit be joined without crossing a jump gap.
     void Rim()
     {
         Area("06 - Breakwater");
-        const float radius = 11.6f;
-        const float halfWidth = 2.2f;
+        const float radius = 19.2f;
+        const float halfWidth = 3.2f;
         Section last = default;
         float distance = 0;
         bool first = true;
@@ -592,25 +720,23 @@ public sealed class BuildTideCourt
             int n = Mathf.Max(1,Mathf.CeilToInt(Mathf.Abs(end.y-p.y)/.45f));
             for (int i=1;i<=n;i++) Station(Vector3.Lerp(p,end,(float)i/n),normal);
         }
-        Station(P(-18.4f,-28),Vector3.back);
-        Turn(P(-18.4f,-16.4f),-90,0);
-        To(P(-30,-9.2f,Low),Vector3.left);
-        To(P(-30,-4,Low),Vector3.left);
-        To(P(-30,8,High),Vector3.left);
-        To(P(-30,19,High),Vector3.left);
-        To(P(-30,28.4f,3.6f),Vector3.left);
-        Turn(P(-18.4f,28.4f),180,3.6f);
-        To(P(-3.6f,40,Low),Vector3.forward);
-        To(P(3.6f,40,Low),Vector3.forward);
-        To(P(18.4f,40,3.6f),Vector3.forward);
-        Turn(P(18.4f,28.4f),90,3.6f);
-        To(P(30,19,High),Vector3.right);
-        To(P(30,12.4f,High),Vector3.right);
-        To(P(30,-2,Low),Vector3.right);
-        To(P(30,-9.2f,Low),Vector3.right);
-        To(P(30,-16.4f),Vector3.right);
-        Turn(P(18.4f,-16.4f),0,0);
-        To(P(-18.4f,-28),Vector3.back);
+        Station(P(-42,-57.2f,High),Vector3.back);
+        Turn(P(-42,-38),-90,High);
+        To(P(-61.2f,-14,Low),Vector3.left);
+        To(P(-61.2f,2,Low),Vector3.left);
+        To(P(-61.2f,21,High),Vector3.left);
+        To(P(-61.2f,34,High),Vector3.left);
+        To(P(-61.2f,62,9.6f),Vector3.left);
+        Turn(P(-42,62),180,9.6f);
+        To(P(42,81.2f,9.6f),Vector3.forward);
+        Turn(P(42,62),90,9.6f);
+        To(P(61.2f,34,High),Vector3.right);
+        To(P(61.2f,21,High),Vector3.right);
+        To(P(61.2f,2,Low),Vector3.right);
+        To(P(61.2f,-14,Low),Vector3.right);
+        To(P(61.2f,-38,High),Vector3.right);
+        Turn(P(42,-38),0,High);
+        To(P(-42,-57.2f,High),Vector3.back);
         Finish("Encircling walk");
     }
 
@@ -618,16 +744,16 @@ public sealed class BuildTideCourt
     {
         Vector3 Inside(Section row)
         {
-            float seaWall = Mathf.SmoothStep(2.65f,7.1f,(row.l.z+17)/43);
+            float seaWall = Mathf.SmoothStep(5.24f,Peak+2.84f,(row.l.z-2)/60);
             return At(row.l,Mathf.Max(row.l.y+2.84f,seaWall));
         }
         var p = Inside(a); var q = Inside(b);
-        var r = p-1.38f*a.side; var s = q-1.38f*b.side;
+        var r = p-2.76f*a.side; var s = q-2.76f*b.side;
         Top(r,s,q,p);
         Wall(q,p,b.l.y,a.l.y,b.side,a.side,-u-Flat(q-p).magnitude);
         Wall(r,s,Base,Base,-a.side,-b.side,u);
         // Diminish the light on the unplayable ground beyond the seawall.
-        var o = P(0,6,Low+.024f);
+        var o = P(0,12,Low+.024f);
         var nearA = At(r,o.y)+a.side*.08f;
         var nearB = At(s,o.y)+b.side*.08f;
         Draw(nearA,o+6*(nearA-o),o+6*(nearB-o),nearB,-.77f,-.91f);

@@ -2,10 +2,10 @@ Shader "What Water Becomes/Suspended Water"
 {
     Properties
     {
-        _Clarity("Water clarity", Range(0,1)) = .91
+        _Clarity("Water clarity", Range(0,1)) = .98
         _AirPockets("Trapped air", Range(0,1)) = .92
         [NoScaleOffset] _WaterDetail("Water detail (RG slope, B focus, A foam)",2D) = "gray" {}
-        _FoamStrength("Breaking foam", Range(0,2)) = 1
+        _FoamStrength("Breaking foam", Range(0,2)) = .78
         _FocusStrength("Caustic light", Range(0,2)) = 1
         [HideInInspector] _FaceWrite("Face stencil write mask", Float) = 0
         [HideInInspector] _FaceRead("Face stencil read mask", Float) = 0
@@ -559,7 +559,7 @@ Shader "What Water Becomes/Suspended Water"
                 // the large drop, even at sub-pixel fragment thicknesses.
                 light *= 1.-.60*bell((nv-.19)*10.);
                 float rim = .55*bell((nv-.62)*12.)+bell((nv-.11)*16.);
-                light += WaterRim*(.013+.19*rim+.081*pow(saturate(dot(n,sun)),4));
+                light += WaterRim*(.008+.19*rim+.046*pow(saturate(dot(n,sun)),4));
                 light += _MainLightColor.rgb*WaterGlint*(8.*pow(flash,82)+.38*pow(flash,15)
                                                        +1.72*pow(focus,22)+.24*bell((nv-.12)*15.));
                 return light;
@@ -606,7 +606,7 @@ Shader "What Water Becomes/Suspended Water"
                 float lower = saturate(.49-n.y);
                 float horizon = smoothstep(-.24,.15,transmitted.y);
                 float3 sky = lerp(lightField(transmitted),WaterRim,.41*horizon);
-                float3 c = lerp(clear,sky,saturate(1.-_Clarity+.33*horizon));
+                float3 c = lerp(clear,sky,saturate(1.-_Clarity+.21*horizon));
                 float3 sun = skySun();
                 float flash = saturate(dot(ray,sun));
                 float focus = saturate(dot(transmitted,sun));
@@ -620,7 +620,7 @@ Shader "What Water Becomes/Suspended Water"
                 c += WaterGlint*(.013+.093*arc+1.24*pow(key,163.)+.51*pow(1-nv,4));
                 c += WaterGlint*_MainLightColor.rgb*(3.56*pow(flash,92.)+.12*pow(flash,12.)+1.12*pow(focus,28.));
                 // A mist bead covers only a few pixels at the play camera.
-                c += WaterGlint*(.28+.16*nv)*(1.-smoothstep(.007,.021,radius));
+                c += WaterGlint*(.20+.11*nv)*(1.-smoothstep(.007,.021,radius));
                 return half4(c,1);
             }
 
@@ -672,7 +672,7 @@ Shader "What Water Becomes/Suspended Water"
                         float3 ray = reflect(-v,n);
                         float fresnel = .021+.979*pow(1-nv,5);
                         float3 pool = waterTransmission(clear,bedDepth);
-                        float3 c = lerp(pool,lightField(ray),.068+.82*fresnel);
+                        float3 c = lerp(pool,lightField(ray),.035+.82*fresnel);
                         float sun = saturate(dot(ray,skySun()));
                         c += _MainLightColor.rgb*(3.4*pow(sun,172)+.21*pow(sun,27));
                         float glint = bell((ray.y-.09)*21.)+.58*bell((ray.y-.29+.047*detail.y)*32.);
@@ -700,7 +700,7 @@ Shader "What Water Becomes/Suspended Water"
                     {
                         float3 clear = behindWater(uv,-projection*(.036*i.label.y)*smoothN);
                         float glint = bell((dot(smoothN,v)-.63)*6);
-                        return half4(waterTransmission(clear,.13*i.label.y)+WaterGlint*(.082+.42*glint)*i.label.y,1);
+                        return half4(waterTransmission(clear,.13*i.label.y)+WaterGlint*(.045+.31*glint)*i.label.y,1);
                     }
                     if (i.label.x>.5)
                     {
@@ -865,8 +865,8 @@ Shader "What Water Becomes/Suspended Water"
                 c += sunScatter(n,v,outgoing,exitNormal,absorb,depth,w,tir,edge)*(1-.68*clarity);
                 // Limit broad milky reflections head-on while retaining the
                 // sky and caustics around the silhouette and breaking waves.
-                float window = smoothstep(.16,.69,nv)*(1-.51*saturate(surf.y+surf.x));
-                c = lerp(c,transmitted,clarity*window*lerp(.61,.82,hit.coverage));
+                float window = smoothstep(.125,.61,nv)*(1-.51*saturate(surf.y+surf.x));
+                c = lerp(c,transmitted,clarity*window*lerp(.72,.86,hit.coverage));
                 // A thin dark band just inside the grazing highlight separates
                 // the water from a bright background.
                 float contour = bell((nv-.19)*10);

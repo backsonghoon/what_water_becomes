@@ -3,7 +3,7 @@ Shader "What Water Becomes/Prototype Floor"
     Properties
     {
         _BaseMap("Prototype texture", 2D) = "white" {}
-        _BaseColor("Tint", Color) = (.54,.7,.81,1)
+        _BaseColor("Tint", Color) = (.72,.88,.98,1)
     }
     SubShader
     {
@@ -54,16 +54,18 @@ Shader "What Water Becomes/Prototype Floor"
                 // Unroll it around a curved wall at the very same scale.
                 float2 metres = abs(n.y)>.7 ? i.world.xz : float2(i.edge.x,i.world.y);
                 half3 tile = SAMPLE_TEXTURE2D(_BaseMap,sampler_BaseMap,TRANSFORM_TEX(metres,_BaseMap)).rgb;
-                half3 color = _BaseColor.rgb*(.112 + tile*1.38);
+                half3 color = _BaseColor.rgb*(.13 + tile*1.48);
                 float2 d = i.world.xz-_CoursePlayer.xz;
                 float r2 = dot(d,d);
-                color *= .72+.28*exp2(-.009*r2);
+                color *= .81+.19*exp2(-.009*r2);
 
                 // Raking light defines the risers and the curved soffits.
                 float light = .54+.32*dot(n,skySun())+.26*n.y;
-                float sky = saturate((i.world.y+2.4)/7.2);
-                color *= max(.2,light)*(.56+1.72*sky)*(1+i.edge.y);
-                color *= lerp(half3(.77,.92,1),half3(1,1.06,1.08),sky);
+                // Keep the basin, the original crown and the high loop distinct.
+                float elevation = saturate((i.world.y+2.4)/14.4);
+                float sky = .46*saturate(2*elevation)+.54*elevation;
+                color *= max(.25,light)*(.74+1.89*sky)*(1+i.edge.y);
+                color *= lerp(half3(.76,.94,1),half3(1.04,1.06,1.08),sky);
                 color += max(0,i.edge.y)*half3(.085,.16,.19);
                 float4 coord = TransformWorldToShadowCoord(i.world,false);
                 half shade = SampleMainLightRealtimeShadow(coord,false);
