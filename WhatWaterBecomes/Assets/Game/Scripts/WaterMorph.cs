@@ -45,15 +45,17 @@ namespace WhatWaterBecomes
         float targetHeight, initialSize, terrainHeight;
         float simulationTime, zoom, goalZoom;
         float lastFlight = -1, takeoff, launchTuck, launchGap, dashForm;
-        enum Button { None, Dash, Jump }
+        WaterSpin spin;
+        enum Button { None, Dash, Jump, Spin }
         Button hover;
         // Centre and half-size, measured from the lower left of the panel.
         static readonly Vector4 JumpKey = new Vector4(207,67,55,17);
         static readonly Vector4 DashKey = new Vector4(207,27,55,17);
+        static readonly Vector4 SpinKey = new Vector4(290,47,21,37);
         Vector4 moveKeys;
-        bool spaceHeld;
+        bool spaceHeld, spinPressed;
         bool viewInitialized, dragging, orbitMoved, hidden;
-        bool jumpPressed, dashPressed, dashHeld, dashButton, dashReturn, skim;
+        bool jumpPressed, dashPressed, dashHeld, dashButton, quickReturn, skim;
 
         void OnEnable()
         {
@@ -78,12 +80,13 @@ namespace WhatWaterBecomes
             hints = new MaterialPropertyBlock();
             hints.SetVector("_JumpKey",JumpKey);
             hints.SetVector("_DashKey",DashKey);
+            hints.SetVector("_SpinKey",SpinKey);
             anchor = transform.localPosition;
             InitializeView();
             simulationTime = 0;
             lastFlight = -1;
             dashForm = 0;
-            dashReturn = skim = false;
+            quickReturn = skim = false;
             Form = character && characterBody ? Character : Ball;
             for (int i=0; i<Count; i++) weights[i] = i==Form ? 1 : 0;
             water.enabled = Form!=Character;
@@ -114,6 +117,8 @@ namespace WhatWaterBecomes
             RenderPipelineManager.beginCameraRendering -= DrawOutline;
             outline = null;
             jumpPressed = dashPressed = dashHeld = dashButton = dragging = spaceHeld = false;
+            spinPressed = false;
+            spin = default;
             moveKeys = Vector4.zero;
             hover = Button.None;
             if (Application.IsPlaying(gameObject) && spray)
@@ -142,14 +147,22 @@ namespace WhatWaterBecomes
 
         public void SelectForm(int number) => SelectForm(number,false);
 
-        void SelectForm(int number, bool dash)
+        void SelectForm(int number, bool quick)
         {
             if (number < 0 || number >= Count || number == Form) return;
             if (number == Character && (!character || !characterBody)) return;
+            if (Form==Character && spin.Amount>0)
+            {
+                // Start a manual morph from the visible spinning rig, even
+                // if the underlying jump currently has no visible limbs.
+                weights[Character] = Mathf.Lerp(weights[Character],1,spin.Rig);
+                weights[Ball] = 1-weights[Character];
+                spin.Release();
+            }
             Form = number;
             if (surface == null) return;
-            dashReturn = dash;
-            if (spray && !dash) spray.Begin();
+            quickReturn = quick;
+            if (spray && !quick) spray.Begin();
             surface.BeginWave(simulationTime);
             System.Array.Copy(weights,previous,weights.Length);
         }
@@ -202,14 +215,15 @@ namespace WhatWaterBecomes
             float dt = FrameDelta;
             if (player && player.isActiveAndEnabled && dt>0)
             {
-                if (dashPressed || dashHeld) SelectForm(Character,true);
+                if (dashPressed || dashHeld || spinPressed) SelectForm(Character,true);
                 else if (jumpPressed) SelectForm(Character);
                 player.Step(Form==Character,dt,movement,jumpPressed,dashPressed,dashHeld);
-                dashPressed = jumpPressed = false;
+                spin.Step(spinPressed,dt,bounce.Tempo);
+                dashPressed = jumpPressed = spinPressed = false;
                 if (player.DashStarted) spray.BeginDash(surface);
                 if (player.DashStarted && surface.Flow.Active)
                 {
-                    dashReturn = true;
+                    quickReturn = true;
                     spray.CutJets();
                 }
                 if (player.WallHit.energy>0) spray.Wall(player.WallHit,player.WallSurface);
@@ -223,7 +237,7 @@ namespace WhatWaterBecomes
         {
             if (contact==null) return;
             if (player && player.isActiveAndEnabled)
-                contact.FollowPose(player,simulationTime,FrameDelta);
+                contact.FollowPose(player,simulationTime,FrameDelta,spin);
             if (characterBody && characterBody.enabled && characterBody.gameObject.activeInHierarchy && !characterBody.forceRenderingOff)
                 ApplySkin();
         }
@@ -244,6 +258,7 @@ namespace WhatWaterBecomes
             Vector2 panel = pixel/unit-Vector2.one*16;
             if (InsideKey(panel,JumpKey)) return Button.Jump;
             if (InsideKey(panel,DashKey)) return Button.Dash;
+            if (InsideKey(panel,SpinKey)) return Button.Spin;
             return Button.None;
         }
 
@@ -270,6 +285,7 @@ namespace WhatWaterBecomes
                 spaceHeld = keys.spaceKey.isPressed;
                 dashPressed |= keys.leftShiftKey.wasPressedThisFrame || keys.rightShiftKey.wasPressedThisFrame;
                 jumpPressed |= keys.spaceKey.wasPressedThisFrame;
+                spinPressed |= keys.digit1Key.wasPressedThisFrame || keys.numpad1Key.wasPressedThisFrame;
                 if (keys.digit0Key.wasPressedThisFrame || keys.numpad0Key.wasPressedThisFrame)
                     SelectForm(Form==Ball ? Character : Ball);
                 if (keys.hKey.wasPressedThisFrame) hidden = !hidden;
@@ -290,6 +306,7 @@ namespace WhatWaterBecomes
             {
                 dashButton = hover==Button.Dash;
                 if (hover==Button.Jump) jumpPressed = true;
+                else if (hover==Button.Spin) spinPressed = true;
                 else if (dashButton) dashPressed = true;
             }
             dashButton &= visible && mouse.leftButton.isPressed;
@@ -371,9 +388,9 @@ namespace WhatWaterBecomes
             bool shed = dt>0 && airborne && lastFlight>=0 && lastFlight<.447f && flight>=.447f && !player.DashStep;
             lastFlight = jumping ? flight : -1;
             var flow = surface.Flow;
-            // Complete a manual return inside the dash, under the crest.
-            flow.Advance(jumping ? duration : dt,dashReturn ? .14f : duration,progress);
-            if (!flow.Active) dashReturn = false;
+            // A dash or spin pulls the player back through the crest quickly.
+            flow.Advance(jumping ? duration : dt,quickReturn ? .14f : duration,progress);
+            if (!flow.Active) quickReturn = false;
             float reach = flow.Reach;
             for (int i=0; i<Count; i++)
                 weights[i] = Mathf.Lerp(previous[i],i==Form ? 1 : 0,reach);
@@ -420,8 +437,16 @@ namespace WhatWaterBecomes
                 if (!airborne) footHeight = transform.position.y-player.Feet.y;
             }
             float gather = jumping ? weights[Character] : CharacterScale(weights[Character]);
+            if (!player || !player.isActiveAndEnabled) spin = default;
             if (player && contact!=null)
-                contact.Update(player,spray,properties,t,dt,Form==Character,jumping,launched);
+                contact.Update(player,spray,properties,t,dt,Form==Character,jumping,launched,spin);
+            if (spin.Amount>0)
+            {
+                var shape = properties.GetVector("_Shape");
+                var pivot = transform.position+Vector3.up*(shape.w+shape.x*(1-shape.z));
+                spin.Follow(pivot,player.transform.right,dt);
+            }
+            if (dt>0) spray.Spin(Form==Character ? spin : default,player,dt);
             // A horizontal dash can take over at any point in the oscillation.
             float jet = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.05f,.72f,dashForm));
             float collapse = gather*gather;
@@ -439,6 +464,12 @@ namespace WhatWaterBecomes
             tuck *= 1-jet;
             float plant = 0;
             bool showDrop = jumping && collapse<1;
+            // Keep sampling the jump and dash surfaces for the wake and
+            // the landing. Fill the rig before reducing the free surface,
+            // otherwise the core would halve in size during the handoff.
+            float whirl = Form==Character ? spin.Amount : 0;
+            float foldDrop = Mathf.SmoothStep(0,1,(whirl-.48f)/.52f);
+            float visibleCollapse = Mathf.Lerp(collapse,1-.71f*jet,foldDrop);
             // The motor already accepts movement on the first frame back
             // from the plain ball, before the skinned body has grown in.
             bool returning = Form==Character && flow.Active && !jumping && dashForm==0;
@@ -477,7 +508,7 @@ namespace WhatWaterBecomes
                 if (spray && dt>0)
                 {
                     var world = transform.localToWorldMatrix;
-                    if (collapse>0) world *= Matrix4x4.Scale(Vector3.one*(1-collapse));
+                    if (visibleCollapse>0) world *= Matrix4x4.Scale(Vector3.one*(1-visibleCollapse));
                     if (rushing && phase<1)
                     {
                         var dashWorld = world;
@@ -487,28 +518,32 @@ namespace WhatWaterBecomes
                     spray.Emit(flow,surface.Vertices,world,dt);
                 }
             }
-            water.enabled = showDrop || dashForm>0 || Form!=Character || flow.Active;
+            tuck *= 1-whirl;
+            water.enabled = (showDrop || dashForm>0 || Form!=Character || flow.Active) && visibleCollapse<1;
             FrameView(dt,elevation);
 
             properties.SetFloat("_Clock",t);
             properties.SetFloat("_Spray",0);
+            properties.SetVector("_Spin",spin.Surface);
             // Turn the skinned surface clear before the two meshes meet.
             properties.SetFloat("_Phase",Blend*(1-Mathf.SmoothStep(0,1,(tuck-.36f)/.32f)));
             properties.SetFloat("_Filament",0);
             properties.SetFloat("_Spine",weights[Sword]+weights[Spear]);
             properties.SetFloat("_Surge",flow.Surge);
             properties.SetFloat("_Travel",flow.Travel);
-            properties.SetFloat("_Contraction",collapse);
+            properties.SetFloat("_Contraction",visibleCollapse);
             properties.SetFloat("_Cascade",0);
             properties.SetFloat("_PlayerJump",jumping ? 1 : 0);
             properties.SetFloat("_JumpTuck",tuck);
-            properties.SetFloat("_DashForm",dashForm);
+            properties.SetFloat("_DashForm",dashForm*(1-whirl));
             properties.SetFloat("_FootHeight",plant);
             float skin = gather*(1-Mathf.SmoothStep(0,1,(dashForm-.46f)/.34f));
-            PlaceFace(showDrop || returning,airborne || returning,tuck,skin,jet,plant,collapse);
+            if (whirl>0) skin = Mathf.Lerp(skin,1,spin.Rig);
+            PlaceFace(showDrop || returning,airborne || returning,tuck,skin,jet*(1-whirl),plant,visibleCollapse);
             water.SetPropertyBlock(properties);
             ShowCharacter(skin,footHeight);
             hints.SetVector("_MoveKeys",moveKeys);
+            hints.SetFloat("_Spinning",spin.Turning && Form==Character ? 1 : 0);
             hints.SetVector("_Control",new Vector4(spaceHeld || jumping ? 1 : 0,
                 dashHeld || rushing ? 1 : 0,(float)hover,hidden ? 0 : 1));
             controls.SetPropertyBlock(hints);
@@ -574,7 +609,7 @@ namespace WhatWaterBecomes
             Vector3 center = transform.position;
             contact?.FaceFrame(properties,center);
             float handoff = properties.GetVector("_FaceAnchor").w;
-            if (water && water.enabled && handoff>0 && handoff<1)
+            if (water && water.enabled && handoff>0 && (handoff<1 || spin.Turning))
             {
                 // Two surfaces briefly meet. Use the very same head pose on
                 // both sides, even if the Animator just switched to running.

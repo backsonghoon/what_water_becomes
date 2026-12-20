@@ -24,6 +24,30 @@ namespace WhatWaterBecomes
             public float gain, frequency, damping;
             public int side;
             public bool foot;
+            public bool Arm => side!=0 && !foot;
+            public Quaternion restRotation, targetRotation, spread;
+            public Vector3 restScale, axis;
+            public float reach;
+
+            // Map the centre of this cross section in the bind pose to
+            // the arm curve. The last point is the end of the mitten,
+            // not the wrist joint inside it.
+            public void BindArm(Matrix4x4 bind, float u, float x)
+            {
+                reach = u;
+                axis = bind.MultiplyPoint3x4(new Vector3(side*x,-.094f,.454f));
+                spread = Quaternion.Euler(-90,-31*u,0)*bind.inverse.rotation;
+            }
+
+            public void Extend(in WaterSpin spin, Quaternion heading)
+            {
+                // Parent scales propagate through the chain. Keep the arm
+                // and forearm full, narrowing only the rounded hand.
+                if (reach==1) bone.localScale = restScale*(1-.2f*spin.Amount);
+                bone.rotation = Quaternion.Slerp(targetRotation,heading*spread,spin.Amount);
+                var point = spin.Arm(side,reach)-bone.TransformVector(axis);
+                bone.position = Vector3.Lerp(bone.position,point,spin.Amount);
+            }
 
             public void Follow(Vector3 bias, Vector3 origin, float dt, bool reset)
             {
@@ -57,17 +81,20 @@ namespace WhatWaterBecomes
         readonly Material faceMaterial;
         readonly Joint[] joints = new Joint[13];
         int jointCount;
-        bool posed, tracking;
+        bool posed, tracking, extended;
         float variation;
         float ripplePhase, dashExit = 1, laggedStretch, followThrough;
 
-        void AddJoint(Transform bone, int side, float gain, float frequency, bool foot=false)
+        void AddJoint(Transform bone, int side, float gain, float frequency, bool foot=false,
+                      Matrix4x4 bind=default, float reach=0, float section=0)
         {
             if (jointCount==joints.Length) return;
-            joints[jointCount++] = new Joint {
+            ref var joint = ref joints[jointCount++];
+            joint = new Joint {
                 bone=bone, side=side, gain=gain, foot=foot,
                 frequency=frequency, damping=frequency*.49f+1.25f
             };
+            if (joint.Arm) joint.BindArm(bind,reach,section);
         }
 
         public void RestorePose()
@@ -76,12 +103,16 @@ namespace WhatWaterBecomes
             for (int i=0; i<jointCount; i++)
             {
                 ref var joint = ref joints[i];
-                if (joint.bone) joint.bone.localPosition = joint.rest;
+                if (!joint.bone) continue;
+                joint.bone.localPosition = joint.rest;
+                if (!extended || !joint.Arm) continue;
+                joint.bone.localRotation = joint.restRotation;
+                joint.bone.localScale = joint.restScale;
             }
             posed = false;
         }
 
-        public void FollowPose(WaterPlayer player, float t, float dt)
+        public void FollowPose(WaterPlayer player, float t, float dt, in WaterSpin spin)
         {
             if (!skinMesh || !skinMesh.enabled || !skinMesh.gameObject.activeInHierarchy)
             {
@@ -91,11 +122,16 @@ namespace WhatWaterBecomes
 
             // Read every target before writing its parents. This also works
             // when some tracks are static or an animation is cross-fading.
+            extended = spin.Amount>0;
             for (int i=0; i<jointCount; i++)
             {
                 ref var j = ref joints[i];
                 j.rest = j.bone.localPosition;
                 j.target = j.bone.position;
+                if (!extended || !j.Arm) continue;
+                j.restRotation = j.bone.localRotation;
+                j.restScale = j.bone.localScale;
+                j.targetRotation = j.bone.rotation;
             }
             var origin = player.transform.position;
             var rightAxis = player.transform.right;
@@ -134,6 +170,7 @@ namespace WhatWaterBecomes
                     }
                 }
                 j.Follow(bias,origin,dt,!tracking);
+                if (extended && j.Arm) j.Extend(spin,player.transform.rotation);
             }
             tracking = posed = true;
         }
@@ -161,8 +198,11 @@ namespace WhatWaterBecomes
                 }
                 // RollIceBody has five weighted curl bones, a rigid end
                 // marker, three links in each arm and one weighted foot.
-                foreach (Transform bone in body.bones)
+                var bones = body.bones;
+                var bind = body.sharedMesh.bindposes;
+                for (int i=0; i<bones.Length; i++)
                 {
+                    var bone = bones[i];
                     if (!bone) continue;
                     int side = bone.name.Contains("Left") ? -1 : 1;
                     switch (bone.name)
@@ -174,11 +214,11 @@ namespace WhatWaterBecomes
                         case "HeadTip_04": AddJoint(bone,0,.73f,13.5f); break;
                         case "HeadTip_05": AddJoint(bone,0,1,11.5f); break;
                         case "mixamorigLeftArm": case "mixamorigRightArm":
-                            AddJoint(bone,side,.22f,23); break;
+                            AddJoint(bone,side,.22f,23,false,bind[i],0,.44f); break;
                         case "mixamorigLeftForeArm": case "mixamorigRightForeArm":
-                            AddJoint(bone,side,.58f,17); break;
+                            AddJoint(bone,side,.58f,17,false,bind[i],.32f,.51f); break;
                         case "mixamorigLeftHand": case "mixamorigRightHand":
-                            AddJoint(bone,side,1,13); break;
+                            AddJoint(bone,side,1,13,false,bind[i],1,.68f); break;
                         case "mixamorigLeftFoot": case "mixamorigRightFoot":
                             AddJoint(bone,side,1,19,true); break;
                     }
@@ -228,7 +268,7 @@ namespace WhatWaterBecomes
         // Shape the visible mass, independently of the motor. x is vertical
         // strain, y is extra extension along travel, z blends the pivot from
         // the feet to the centre. w plants the wind-up at the launch point.
-        Vector4 Shape(WaterPlayer player, float flight, float dt)
+        Vector4 Shape(WaterPlayer player, float flight, float dt, in WaterSpin spin)
         {
             bool inJump = flight>=0 && flight<1;
             float stretch = bounce.Stretch;
@@ -255,13 +295,17 @@ namespace WhatWaterBecomes
             float takeover = active ? Mathf.SmoothStep(0,1,phase/.171f)
                                     : 1-Mathf.SmoothStep(0,1,dashExit/.15f);
             stretch = Mathf.Clamp(stretch*(1-takeover)+stroke,-.562f,.62f);
+            // A new launch or impact absorbs the remaining spin recoil.
+            stretch *= 1-.43f*spin.Amount;
+            stretch += spin.Rebound*(1-Mathf.Clamp01(1.8f*Mathf.Abs(stretch)+takeover));
+            along *= 1-.62f*spin.Amount;
             laggedStretch = Mathf.Lerp(laggedStretch,stretch,1-Mathf.Exp(-19*dt));
             followThrough = laggedStretch-stretch;
             return new Vector4(stretch,along,lift,pin*(1-takeover));
         }
 
         public void Update(WaterPlayer player, WaterSplash spray, MaterialPropertyBlock skin,
-                           float t, float dt, bool playable, bool jumping, bool launched)
+                           float t, float dt, bool playable, bool jumping, bool launched, in WaterSpin spin)
         {
             bounce.Advance(player,playable,launched,dt);
             if (!player.isActiveAndEnabled)
@@ -312,7 +356,7 @@ namespace WhatWaterBecomes
             float run = current.magnitude;
             float heave = Mathf.Clamp01(3.2f*offset.magnitude+.052f*rate.magnitude);
             float flight = jumping ? player.JumpProgress : -1;
-            var shape = Shape(player,flight,dt);
+            var shape = Shape(player,flight,dt,spin);
             skin.SetVector("_Shape",shape);
             skin.SetFloat("_DropTaper",bounce.Taper);
             float lift = flight<0 ? 0 : Mathf.SmoothStep(0,1,(flight-.058f)/.11f)
@@ -338,7 +382,7 @@ namespace WhatWaterBecomes
             float blink = 1-Mathf.SmoothStep(0,1,Mathf.Abs(Mathf.Repeat(t,3.74f)-2.41f)/.084f);
             // Blinks belong to the resting pose. A hard impact or a turn
             // must not squeeze shut the eyes with the rest of the water.
-            if (jumping || player.DashStep || !player.Grounded) blink = 0;
+            if (jumping || player.DashStep || spin.Turning || !player.Grounded) blink = 0;
             else blink *= 1-Mathf.SmoothStep(0,1,run*4);
             skin.SetVector("_Balance",new Vector4(turn,strideWeight*Mathf.Sin(stride),
                 strideWeight*Mathf.Cos(2*stride),blink));

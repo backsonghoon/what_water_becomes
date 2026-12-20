@@ -53,6 +53,7 @@ Shader "What Water Becomes/Suspended Water"
                 float4 _LiquidMotion; // travelling phase, compression, vertical speed, lateral rebound
                 float4 _Wall;      // normal in XZ, pressure, recoil
                 float4 _Facing;    // forward direction, dash lean
+                float4 _Spin;      // cosine, sine, spread, turning
             CBUFFER_END
 
             struct WaterPoint
@@ -64,6 +65,12 @@ Shader "What Water Becomes/Suspended Water"
                 float2 label : TEXCOORD3;
                 float2 surf : TEXCOORD4;
             };
+
+            float3 spinYaw(float3 v)
+            {
+                if (_Spin.w>0) v.xz = _Spin.x*v.xz+_Spin.y*float2(v.z,-v.x);
+                return v;
+            }
 
             // Carry the cheek with the eye midpoint, then let the looser
             // parts travel farther as the body squashes and stretches.
@@ -189,6 +196,19 @@ Shader "What Water Becomes/Suspended Water"
                     q.xz *= rsqrt(1+taper*(2.75*fourth-1.16*y));
                     q.y -= taper*(.58*(y*y-.2)+.55*tail*fourth);
                 }
+                if (_Spin.z>0)
+                {
+                    // Narrow the base and roll the crest slightly behind
+                    // the cheeks. Let a shallow helical ripple climb the core.
+                    float2 axis = p.xz*rsqrt(.04+dot(p.xz,p.xz));
+                    float phase = 7.4*p.y-9*t;
+                    float wave = dot(axis,float2(cos(phase),sin(phase)));
+                    float twist = (.46-h)*.78*(1-.87*face);
+                    float2 swirl = p.xz+twist*float2(p.z,-p.x);
+                    swirl *= 1+(.21*(h-.42)+.052*wave)*(1-.76*face);
+                    q.xz = lerp(q.xz,swirl,.83*_Spin.z);
+                    q.y = lerp(q.y,p.y+.04*wave*loose,.65*_Spin.z);
+                }
                 // Stretch after rounding so the liquid mesh and rig overlap
                 // with the same aspect ratio. Opposing cross-section scales
                 // preserve volume, including at the most compressed pose.
@@ -210,7 +230,10 @@ Shader "What Water Becomes/Suspended Water"
                     q.xz *= 1+(.48-.57*_Current.w)*_Contraction;
                     q.y *= 1-(.56-.51*_Current.w)*_Contraction;
                 }
-                return q+held;
+                // Beyond the shoulder the bones already describe the fluid
+                // curve, including its exact outlet position in world space.
+                q = lerp(q,p,_Spin.z*smoothstep(1.02,1.52,abs(side)));
+                return spinYaw(q+held);
             }
 
             struct Face
@@ -224,11 +247,11 @@ Shader "What Water Becomes/Suspended Water"
             {
                 Face f;
                 float load = _FaceAnchor.w;
-                f.center = _FaceAnchor.xyz;
+                f.center = _Spin.w>0 ? _Character.xyz+spinYaw(_FaceAnchor.xyz-_Character.xyz) : _FaceAnchor.xyz;
                 if (load<1)
                     f.center = lerp(_Character.xyz+waterBody(_EyeCenter.xyz),f.center,load);
-                f.right = normalize(lerp(_EyeRight,float3(_Facing.z,0,-_Facing.x),load));
-                f.forward = normalize(cross(f.right,lerp(_EyeUp,_FaceUp,load)));
+                f.right = spinYaw(normalize(lerp(_EyeRight,float3(_Facing.z,0,-_Facing.x),load)));
+                f.forward = normalize(cross(f.right,spinYaw(lerp(_EyeUp,_FaceUp,load))));
                 // Keep the chin off the chest through the lowest stride.
                 // The player's heading and the head's roll still lead.
                 f.forward = normalize(f.forward+cross(f.forward,f.right)*max(0.,.155-f.forward.y));
@@ -249,7 +272,7 @@ Shader "What Water Becomes/Suspended Water"
                 // A high rear camera can see over the compressed water.
                 // Hide the inset as it turns out of view, never turn it back.
                 float2 viewer = GetWorldSpaceViewDir(_Character.xyz).xz;
-                float rear = -dot(viewer,_Facing.xz)/max(.001,length(viewer));
+                float rear = -dot(viewer,spinYaw(_Facing.xyz).xz)/max(.001,length(viewer));
                 if (rear>=.32)
                 {
                     o.pos = _Character.xyz;
@@ -899,6 +922,14 @@ Shader "What Water Becomes/Suspended Water"
                     float streaks = bell(8.7*(nv-.54+.17*w.y+.066*w.x));
                     float energy = .15+.12*_Current.z+.18*_Slosh.z+.14*abs(_LiquidMotion.y);
                     c += WaterGlint*streaks*(.19+lace)*energy*.41;
+                    if (_Spin.z>0)
+                    {
+                        float2 radial = p.xz*rsqrt(.04+dot(p.xz,p.xz));
+                        float helix = 7.4*p.y-9*_Clock+.11*w.y;
+                        float roll = dot(radial,float2(cos(helix),sin(helix)));
+                        float thread = smoothstep(.73,.99,roll+.07*lace);
+                        c += WaterGlint*_Spin.z*(.21*thread+.11*edge+.07*streaks);
+                    }
                     // A slower current carries tiny air pockets up through
                     // the belly. Keep these off the face and the outer edge.
                     float clearCore = smoothstep(.32,.76,nv)*(1-smoothstep(.46,1.12,abs(p.y+.23)));

@@ -26,6 +26,8 @@ Shader "What Water Becomes/Controls"
                 float4 _MoveKeys;
                 float4 _JumpKey;
                 float4 _DashKey;
+                float4 _SpinKey;
+                float _Spinning;
             CBUFFER_END
             #include "KeyHints.hlsl"
 
