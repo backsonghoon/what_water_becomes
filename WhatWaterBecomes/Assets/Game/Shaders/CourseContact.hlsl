@@ -1,29 +1,11 @@
 #ifndef WWB_COURSE_CONTACT
 #define WWB_COURSE_CONTACT
 #include "SkyLighting.hlsl"
-#include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Random.hlsl"
 
 float4 _CoursePlayer;
 float _WetCount;
 float4 _WetPoint[6];  // world-space contact, age in seconds
 float4 _WetNormal[6]; // horizontal normal, energy, tangential speed
-
-void RevealPlayer(float3 world, float2 pixel)
-{
-    // Keep the landing splash visible behind a wall, from any orbit.
-    float3 view = GetWorldSpaceNormalizeViewDir(world);
-    float3 offset = world - _CoursePlayer.xyz;
-    float front = dot(offset.xz,view.xz);
-    float3 ray = offset - float3(0,1.05,0);
-    float radius = length(ray-view*dot(ray,view));
-    // Rising treads in front of the feet are still part of the walk.
-    // Give the silhouette and its wake more room under a high crossing.
-    float clearance = offset.y - min(1.15,.56*length(offset.xz));
-    float opening = .8*smoothstep(.78,2.2,clearance);
-    float reveal = saturate(_CoursePlayer.w)*smoothstep(.12,.44,clearance)
-                 * smoothstep(.06,.55,front)*(1-smoothstep(1.29,1.98,radius-opening));
-    clip(InterleavedGradientNoise(pixel,0)-reveal);
-}
 
 half3 WetSurface(float3 world, float3 n, half3 color)
 {

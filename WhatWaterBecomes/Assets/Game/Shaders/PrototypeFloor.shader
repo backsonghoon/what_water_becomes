@@ -49,7 +49,6 @@ Shader "What Water Becomes/Prototype Floor"
 
             half4 FloorFragment(FloorPoint i) : SV_Target
             {
-                RevealPlayer(i.world,i.clip.xy);
                 float3 n = normalize(i.normal);
                 // Keep the floor grid continuous over the walks and ramps.
                 // Unroll it around a curved wall at the very same scale.

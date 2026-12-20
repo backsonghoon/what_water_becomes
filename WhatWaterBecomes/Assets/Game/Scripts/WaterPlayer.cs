@@ -439,7 +439,7 @@ namespace WhatWaterBecomes
         {
             if (dt<=0) return;
             Vector3 p = Feet;
-            // The course only cuts away surfaces between the camera and the player.
+            // The hovering forms cast a softer contact shadow.
             Shader.SetGlobalVector(CoursePlayer,new Vector4(p.x,p.y,p.z,playable ? 1 : 2));
         }
     }

@@ -13,30 +13,8 @@ Shader "What Water Becomes/Suspended Water"
     SubShader
     {
         Tags { "RenderPipeline"="UniversalPipeline" "RenderType"="Transparent" "Queue"="Transparent" }
-        Pass
-        {
-            Name "Liquid"
-            Tags { "LightMode"="UniversalForwardOnly" }
-            // Resolve transmission from the opaque scene once at the nearest
-            // water surface. Keep depth for overlapping limbs, face and eyes.
-            ZWrite On
-            Blend Off
-            // The depth-tested inset marks its own visible pixels. Detached
-            // water skips just those pixels, never a rectangle over the player.
-            Stencil
-            {
-                Ref [_FaceWrite]
-                ReadMask [_FaceRead]
-                WriteMask [_FaceWrite]
-                Comp Equal
-                Pass Replace
-            }
-            HLSLPROGRAM
-            #pragma vertex WaterVertex
-            #pragma fragment WaterFragment
-            #pragma target 3.5
+        HLSLINCLUDE
             #include "SkyLighting.hlsl"
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
 
             TEXTURE2D(_WaterDetail);
             SAMPLER(sampler_WaterDetail);
@@ -401,6 +379,31 @@ Shader "What Water Becomes/Suspended Water"
                 o.clip = TransformWorldToHClip(o.pos);
                 return o;
             }
+        ENDHLSL
+
+        Pass
+        {
+            Name "Liquid"
+            Tags { "LightMode"="UniversalForwardOnly" }
+            // Resolve transmission from the opaque scene once at the nearest
+            // water surface. Keep depth for overlapping limbs, face and eyes.
+            ZWrite On
+            Blend Off
+            // The depth-tested inset marks its own visible pixels. Detached
+            // water skips just those pixels, never a rectangle over the player.
+            Stencil
+            {
+                Ref [_FaceWrite]
+                ReadMask [_FaceRead]
+                WriteMask [_FaceWrite]
+                Comp Equal
+                Pass Replace
+            }
+            HLSLPROGRAM
+            #pragma vertex WaterVertex
+            #pragma fragment WaterFragment
+            #pragma target 3.5
+            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
 
             // A travelling capillary wave field. A few larger waves move the
             // geometry, these much smaller waves alter the interface normal only.
@@ -954,6 +957,79 @@ Shader "What Water Becomes/Suspended Water"
                 }
                 if (_Filament > .5) c = WaterGlint;
                 return half4(c,1);
+            }
+            ENDHLSL
+        }
+        Pass
+        {
+            Name "PlayerMask"
+            Tags { "LightMode"="PlayerMask" }
+            ZTest Always
+            ZWrite Off
+            Blend One One
+            BlendOp Max
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex WaterVertex
+            #pragma fragment Visibility
+            TEXTURE2D_X_FLOAT(_PlayerSceneDepth);
+
+            float EyeDistance(float z)
+            {
+                return IsPerspectiveProjection() ? LinearEyeDepth(z,_ZBufferParams) : LinearDepthToEyeDepth(z);
+            }
+
+            half Visibility(WaterPoint i) : SV_Target
+            {
+                // 0 outside, .5 behind scenery, 1 visible. Max lets any visible
+                // surface win. Allow a little penetration at planted feet.
+                float scene = EyeDistance(LOAD_TEXTURE2D_X(_PlayerSceneDepth,uint2(i.clip.xy)).r);
+                return EyeDistance(i.clip.z) > scene+.08 ? .5 : 1;
+            }
+            ENDHLSL
+        }
+        Pass
+        {
+            Name "PlayerOutline"
+            Tags { "LightMode"="PlayerOutline" }
+            Cull Off
+            ZTest Always
+            ZWrite Off
+            Blend SrcAlpha OneMinusSrcAlpha
+            ColorMask RGB
+            HLSLPROGRAM
+            #pragma target 3.5
+            #pragma vertex Vert
+            #pragma fragment Outline
+            #include "Packages/com.unity.render-pipelines.core/Runtime/Utilities/Blit.hlsl"
+
+            // Measure the edge of the entire player, including the visible
+            // portion. A wall crossing the body must not draw a line across it.
+            half Edge(float2 uv, float radius)
+            {
+                const float2 directions[4] = {
+                    float2(1,0), float2(0,1), float2(.7071,.7071), float2(.7071,-.7071)
+                };
+                half inside = 1;
+                [unroll] for (int j=0; j<4; j++)
+                {
+                    float2 delta = directions[j]*radius*_BlitTexture_TexelSize.xy;
+                    inside = min(inside,SAMPLE_TEXTURE2D_X_LOD(_BlitTexture,sampler_LinearClamp,uv+delta,0).r);
+                    inside = min(inside,SAMPLE_TEXTURE2D_X_LOD(_BlitTexture,sampler_LinearClamp,uv-delta,0).r);
+                }
+                return 1-saturate(2*inside);
+            }
+
+            half4 Outline(Varyings i) : SV_Target
+            {
+                float2 uv = i.texcoord;
+                half mask = SAMPLE_TEXTURE2D_X_LOD(_BlitTexture,sampler_PointClamp,uv,0).r;
+                clip(.25-abs(mask-.5));
+                float scale = max(.65,_ScaledScreenParams.y/1080.);
+                // A dark inner rim keeps the bright stroke distinct from the grid.
+                half rim = Edge(uv,4.5*scale);
+                half glint = Edge(uv,2.85*scale);
+                return half4(lerp(half3(.002,.025,.065),half3(.4,2.35,3.45),glint),rim*.97);
             }
             ENDHLSL
         }

@@ -50,7 +50,6 @@ Shader "What Water Becomes/Prototype Obstacle"
 
             half4 ObstacleFragment(Point i) : SV_Target
             {
-                RevealPlayer(i.world,i.clip.xy);
                 float3 weight = i.axis*i.axis;
                 weight *= weight;
                 weight /= max(.001,weight.x+weight.y+weight.z);

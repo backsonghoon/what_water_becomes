@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.Rendering;
 using static WhatWaterBecomes.WaterForms;
 
 namespace WhatWaterBecomes
@@ -29,6 +30,7 @@ namespace WhatWaterBecomes
         readonly float[] weights = new float[Count];
         LiquidSurface surface;
         MeshRenderer water;
+        WaterOutline outline;
         WaterSplash spray;
         WaterContact contact;
         LineRenderer filament;
@@ -53,6 +55,8 @@ namespace WhatWaterBecomes
             surface = new LiquidSurface();
             GetComponent<MeshFilter>().sharedMesh = surface.Mesh;
             water = GetComponent<MeshRenderer>();
+            outline = new WaterOutline();
+            RenderPipelineManager.beginCameraRendering += DrawOutline;
             properties = new MaterialPropertyBlock();
             if (!Application.IsPlaying(gameObject))
             {
@@ -91,8 +95,15 @@ namespace WhatWaterBecomes
             Advance(0);
         }
 
+        void DrawOutline(ScriptableRenderContext context, Camera camera)
+        {
+            if (camera == view) outline.Enqueue(camera,characterBody,water,filament);
+        }
+
         void OnDisable()
         {
+            RenderPipelineManager.beginCameraRendering -= DrawOutline;
+            outline = null;
             jumpPressed = dashPressed = dashHeld = dashButton = dragging = false;
             if (Application.IsPlaying(gameObject) && spray)
             {

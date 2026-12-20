@@ -1,5 +1,18 @@
 # 개발 상태
 
+## 2026-12-20 가려진 쭈디의 윤곽선
+
+- 바닥과 장애물 셰이더에서 쭈디 주변을 비우던 `RevealPlayer`를 제거했다. 벽과 다리의 격자, 바닥 그림자, 충돌 후 물자국은 유지한다. [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)가 게임 카메라에 [WaterOutline](../Assets/Game/Scripts/WaterOutline.cs)을 등록한다.
+- [SuspendedWater](../Assets/Game/Shaders/SuspendedWater.shader)의 `PlayerMask`는 본체와 얼굴, 변신하는 물 표면에 원래 정점 변형을 적용한다. 화면의 각 픽셀에 배경 0, 가려진 몸 0.5, 보이는 몸 1 중 최댓값을 기록한다. `PlayerOutline`은 몸 전체의 경계를 구하고 가려진 픽셀에만 청록색 선과 어두운 안쪽 테두리를 그린다. 별도로 튀는 물보라와 바닥 물결은 제외한다.
+- 첫 시험에서 일반 물체 뒤에는 선이 보였지만 서쪽 아치 밑에서는 보이지 않았다. 지형 셰이더가 초기 깊이 계산에서 빠지므로 불투명 물체를 모두 그린 시점의 깊이 버퍼를 읽도록 수정했다. 발이 지면에 살짝 잠길 때는 카메라 방향으로 0.08유닛까지 허용한다. 깊이를 기록하지 않는 반투명 물체는 가림 판정에서 제외된다.
+
+### 검증 결과
+
+- Unity 6000.7.0f1 에디터와 Windows x64 Direct3D 11·12에서 복사 씬을 1920×1080으로 렌더링했다. 환경별로 같은 프레임에서 윤곽선을 켜고 끈 35쌍을 비교했다. 가림이 없는 17쌍은 모든 픽셀이 같았고 부분·전체 가림 18쌍에서는 윤곽선이 나타났다. 원근·직교 카메라, 회전과 줌, 물방울 변신, 점프·착지·대시, 서쪽 아치 통과를 포함했다.
+- Windows 검사용 큐브의 기본 재질이 분홍색으로 표시된 경우가 있어 에디터에서 `BlockGrid`, `JumpGrid`, `PrototypeFloor`를 지정해 본체와 물방울의 부분·전체 가림 12건을 다시 확인했다. 실제 아치 아래에서도 변신, 점프, 대시를 확인했다. 검사용 큐브와 스크립트는 배포본에 없다. 모바일 기기와 실물 키 입력은 검사하지 않았다.
+- 원본 씬만 포함한 `Windows-JJudy-Outline`의 빌드 오류는 0건이고 경고 210건은 모두 기존 Unity AI Inference 패키지에서 나왔다. C#과 게임 셰이더 5개에서 오류가 없었고 배포 파일 217개의 SHA-256을 대조했다. 처음에는 숨긴 게임 창이 자동으로 닫히지 않아 실행 검사를 다시 했다. 두 그래픽 모드 모두 씬을 불러온 뒤 창 닫기 요청으로 정상 종료했다. Direct3D 12에서 기존 정보 큐 조회 실패가 기록됐다. 빌드가 바꾼 설정 파일 7개와 게임 창 설정을 복원했다.
+- `JJudy-Outline-Partial.png`와 `JJudy-Outline.png`는 각각 서쪽 다리에 쭈디가 일부 가려진 모습과 전부 가려진 모습이다.
+
 ## 2026-12-20 쭈디 지형 플레이 테스트 맵
 
 [InGameScene](../Assets/Game/Scenes/InGameScene.unity)에서 `Splash Course`의 임시 장애물 28개를 제거하고 `Tide Court` 아래 6개 구역을 배치했다. 쭈디의 출발점과 초기 카메라, 이동 속도 3.6, 점프 높이 1.65, 대시 거리 5.2는 유지했다. 출발 광장을 0으로 놓고 아래층 바닥을 −2.4, 다리를 +2.4, 정상을 +4.8로 정했다.
@@ -13,7 +26,7 @@
 
 ### 편집과 동작
 
-- 32개 지형이 원래 바닥의 [PrototypeFloor](../Assets/Game/Materials/PrototypeFloor.mat)와 `g1630.png`를 공유한다. [바닥 셰이더](../Assets/Game/Shaders/PrototypeFloor.shader)는 윗면의 격자를 월드 좌표에 맞추고 옆면에서는 벽을 따라 잰 거리를 쓴다. 높이와 표면 방향, 모서리의 작은 빗면으로 단차를 구분한다. 카메라와 쭈디 사이의 벽과 다리는 [가림 처리](../Assets/Game/Shaders/CourseContact.hlsl)로 부분적으로 비운다.
+- 32개 지형이 원래 바닥의 [PrototypeFloor](../Assets/Game/Materials/PrototypeFloor.mat)와 `g1630.png`를 공유한다. [바닥 셰이더](../Assets/Game/Shaders/PrototypeFloor.shader)는 윗면의 격자를 월드 좌표에 맞추고 옆면에서는 벽을 따라 잰 거리를 쓴다. 높이와 표면 방향, 모서리의 작은 빗면으로 단차를 구분한다.
 - [TideCourt.asset](../Assets/Game/Models/TideCourt.asset)에 표시용 메시 32개와 충돌 메시 32개를 저장했다. 실제 디딤판과 아치 천장까지 충돌에 포함하고 가장자리 장식은 제외했다. 각 구역의 물체는 씬에서 개별 편집할 수 있다. [생성 코드](../Tools/Level/BuildTideCourt.cs)를 고친 뒤에는 저장된 원본 씬을 편집 모드로 열고 프로젝트 루트의 PowerShell에서 `unity command --project-path "$($PWD.Path)" --caller plugin --skill unity-pipeline script run --file Tools/Level/BuildTideCourt.cs`로 재생성한다. 생성 대상의 위치와 메시, 재질은 코드 값으로 돌아간다. 동일한 이름의 오브젝트와 메시 참조, 별도로 추가한 자식은 유지한다. Unity가 주 메시를 파일 이름으로 바꾸는 점을 반영해 중복을 제거했다. 연속 재생성 시 씬과 메시 파일의 해시가 같았다.
 - [WaterPlayer](../Assets/Game/Scripts/WaterPlayer.cs)는 빠른 이동을 한 단 이내로 나눠 처리한다. 내리막에서는 발밑의 둥근 캡을 아래로 검사하고, 모서리에서는 조금 안쪽 디딤판의 실제 경사도 확인한다. [카메라](../Assets/Game/Scripts/WaterMorph.cs)는 지면 높이와 낙하를 따라가고 점프는 화면 안에서 위로 솟는다.
 - [WaterTerrain](../Assets/Game/Scripts/WaterTerrain.cs)이 재생을 시작할 때 읽기 가능한 고정 MeshCollider를 0.1유닛 간격으로 투영한다. 같은 수평 위치에서 아래층과 다리 위의 [물결](../Assets/Game/Scripts/WaterContact.cs)을 구분한다. [착지 물막](../Assets/Game/Scripts/LiquidSurface.cs)과 [물보라](../Assets/Game/Scripts/WaterSplash.cs)는 계단과 비탈을 따라가며 낭떠러지에서 흘러내린다. 현재 높이 데이터는 아래층과 그 위 한 겹을 지원한다. 실행 도중 옮기는 지형과 세 층 이상 겹치는 통로는 지원 범위에 없다.
