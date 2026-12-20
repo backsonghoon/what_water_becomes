@@ -120,7 +120,7 @@ namespace WhatWaterBecomes
                                second*Mathf.Cos(b),second*Mathf.Sin(b));
         }
 
-        public void Deform(Vector3[] points, Vector2[] circle, Vector4[] angular, Vector2[] sphere)
+        public void Deform(Vector3[] points, Vector2[] circle, Vector4[] angular, Vector2[] sphere, bool revealFace)
         {
             SampleCurrents();
             float p = Front;
@@ -217,6 +217,14 @@ namespace WhatWaterBecomes
                     // region. The signed curl reverses on the opposite flank.
                     v.y += wave*cap*(.18f*collision*current.w - .16f*u*returning
                                      + .055f*ripple*(lip+returning));
+                    // As the character returns, split the two crests around
+                    // its cheeks. Keep this part of the original ball intact
+                    // so the face can ride the core instead of a breaking lip.
+                    if (revealFace)
+                    {
+                        float window = Ease(.12f,.71f,dir.y)*(1-Ease(.39f,.86f,Mathf.Abs(u)));
+                        v = Vector3.LerpUnclamped(v,points[index],window);
+                    }
                     points[index] = v;
                     // x marks the breaking rim, y the retreating, aerated water.
                     Surf[index] = oldSurf[index]*(1-Reach) + wave*cap*new Vector2(

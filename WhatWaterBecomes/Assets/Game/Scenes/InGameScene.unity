@@ -643,6 +643,10 @@ MonoBehaviour:
     m_PostInfinity: 2
     m_RotationOrder: 4
   motion: 1
+  bounce:
+    surfaceTension: 1
+    viscosity: 1
+    airCushion: 1
 --- !u!23 &193841473
 MeshRenderer:
   m_ObjectHideFlags: 0
@@ -1112,8 +1116,8 @@ Camera:
     height: 1
   near clip plane: 0.3
   far clip plane: 1000
-  field of view: 26
-  orthographic: 1
+  field of view: 25
+  orthographic: 0
   orthographic size: 7
   m_Depth: -1
   m_CullingMask:
@@ -4170,7 +4174,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1974678982}
-  m_Enabled: 0
+  m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 361f07abc49e4482afcbf6bb4416aec7, type: 3}
   m_Name: 

@@ -50,8 +50,8 @@ namespace WhatWaterBecomes
         AnimatorCullingMode cullingMode;
 
         public float WalkLift { get; private set; }
-        // Only a jump launched by the player can produce a cascade. Reserve
-        // progress 1 for actual contact, even after a low frame rate step.
+        // Only a jump launched by the player tucks the rig into a drop.
+        // Reserve progress 1 for contact, including on a short landing.
         public float JumpProgress { get; private set; } = -1;
         public float LandingAge => JumpProgress==1 ? landingAge : -1;
         public Vector3 GroundPoint { get; private set; }
@@ -87,6 +87,39 @@ namespace WhatWaterBecomes
         internal Vector3 Velocity { get; private set; }
         internal float VerticalSpeed => Grounded ? 0 : verticalSpeed;
         internal float ImpactSpeed { get; private set; }
+        internal float ImpactAge { get; private set; }
+        internal bool LandedHard => ImpactSpeed>2.1f;
+        internal float LaunchSpeed => launchSpeed;
+        internal float SoleY => transform.position.y-motor.skinWidth;
+
+        // The gas cushion vents sideways at a lip. A glancing contact
+        // should not load the entire underside as we clear a platform.
+        float Coverage(Vector3 point)
+        {
+            var offset = point-transform.position;
+            offset.y = 0;
+            return 1-Mathf.SmoothStep(0,1,(offset.magnitude/motor.radius-.05f)/.77f);
+        }
+
+        // Probe the same lower cap that will land. This is a visual
+        // pressure sample only. Move still owns every collision.
+        internal float FilmSupport(float reach)
+        {
+            if (Grounded) return Support ? Coverage(supportPoint) : 1;
+            float floor = 1-Mathf.SmoothStep(0,1,(SoleY-FieldBounds.max.y)/reach);
+            float radius = motor.radius;
+            var center = transform.TransformPoint(motor.center)
+                       - Vector3.up*(motor.height*.5f-radius);
+            if (Physics.SphereCast(center,radius,Vector3.down,out var hit,reach+motor.skinWidth,
+                                   Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
+                && hit.collider!=motor && hit.normal.y>.38f)
+            {
+                float near = 1-Mathf.SmoothStep(0,1,(hit.distance-motor.skinWidth)/reach);
+                return Mathf.Lerp(floor,near,Coverage(hit.point));
+            }
+            return floor;
+        }
+
         internal Vector3 RunVelocity => Vector3.ClampMagnitude(Velocity/Mathf.Max(.01f,speed),1);
         internal Bounds FieldBounds => ground.bounds;
         internal float FloorY => Grounded ? Feet.y : FieldBounds.max.y;
@@ -104,8 +137,8 @@ namespace WhatWaterBecomes
 
         void OnEnable()
         {
-            // The rig briefly disappears inside the jump or dash. Continue
-            // sampling its pose so the first visible frame is already current.
+            // Keep sampling the head and eyes even when the rest of
+            // the rig is tucked inside a jumping or dashing drop.
             if (!animator) return;
             cullingMode = animator.cullingMode;
             animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
@@ -127,7 +160,7 @@ namespace WhatWaterBecomes
             WallHit = default;
             WallSurface = null;
             Velocity = Vector3.zero;
-            ImpactSpeed = 0;
+            ImpactSpeed = ImpactAge = 0;
             Support = null;
             supportUp = 0;
             TakeoffSupport = null;
@@ -312,6 +345,9 @@ namespace WhatWaterBecomes
             ImpactSpeed = below && falling ?
                 Mathf.Sqrt(Mathf.Max(0,verticalSpeed*verticalSpeed-2*gravity*delta.y)) : 0;
             verticalSpeed -= gravity*dt;
+            // Only the remainder after first contact belongs to the recoil
+            // and the detached splash, even if the whole cushion fits in dt.
+            ImpactAge = ImpactSpeed>0 ? Mathf.Clamp((-verticalSpeed-ImpactSpeed)/gravity,0,dt) : 0;
             if (ImpactSpeed>0 && (JumpProgress<0 || JumpProgress>=1)) JumpProgress = -1;
             if (JumpProgress>=0 && JumpProgress<1)
             {
@@ -322,13 +358,13 @@ namespace WhatWaterBecomes
                 if (below && verticalSpeed<=0)
                 {
                     point = WaterPoint;
-                    landingAge = 0;
+                    landingAge = ImpactAge;
                     JumpProgress = 1;
                 }
                 else
                 {
-                    // Keep the stream relative to its launch plane until contact.
-                    // If the jump drops below that plane, follow the falling feet.
+                    // Keep the public ground reference level with takeoff
+                    // until the player drops below the launch plane.
                     point.y = Mathf.Min(point.y,TakeoffPoint.y);
                     JumpProgress = Mathf.Clamp(.5f*(1-verticalSpeed/launchSpeed),0,.999f);
                 }

@@ -22,6 +22,13 @@ namespace WhatWaterBecomes
             public Vector3 root, velocity, along, across, normal;
             public float length, width, bend, curl, roll, seed, spin, age, life, sweep;
             public bool wide, impact, airborne;
+            public float departure, depth;
+
+            public float Spill(float time)
+            {
+                float t = Mathf.Max(0,time-departure);
+                return Mathf.Min(depth,9*t*t);
+            }
         }
         struct WallFilm
         {
@@ -93,8 +100,9 @@ namespace WhatWaterBecomes
 
         Mesh mesh;
         MeshRenderer display;
+        Material sprayMaterial;
         MaterialPropertyBlock properties;
-        float clock, dashDrops;
+        float clock, dashDrops, fieldY;
         bool draining;
         public static WaterSplash Create(MeshRenderer emitter, Bounds field)
         {
@@ -109,12 +117,20 @@ namespace WhatWaterBecomes
             root.AddComponent<MeshFilter>().sharedMesh = system.mesh;
             system.display = root.AddComponent<MeshRenderer>();
             system.display.enabled = false;
-            system.display.sharedMaterial = emitter.sharedMaterial;
+            // The face writes one bit only where it passes the scene depth
+            // test. Passing beads still cross the rest of the silhouette.
+            Material source = emitter.sharedMaterial;
+            system.sprayMaterial = new Material(source) {
+                name="Detached water", hideFlags=HideFlags.DontSave, renderQueue=source.renderQueue+2
+            };
+            system.sprayMaterial.SetFloat("_FaceRead",1);
+            system.display.sharedMaterial = system.sprayMaterial;
             system.display.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             system.properties = new MaterialPropertyBlock();
             system.properties.SetFloat("_Spray",1);
-            system.Wake = new WaterWake(system,emitter.sharedMaterial,field);
-            system.Landing = new LiquidSurface.Landing(system,emitter.sharedMaterial);
+            system.fieldY = field.max.y;
+            system.Wake = new WaterWake(system,system.sprayMaterial,field);
+            system.Landing = new LiquidSurface.Landing(system,system.sprayMaterial);
             return system;
         }
 
@@ -123,6 +139,7 @@ namespace WhatWaterBecomes
             foreach (var stain in coatings) stain.Clear();
             Wake?.Dispose();
             Landing?.Dispose();
+            if (sprayMaterial) Destroy(sprayMaterial);
             if (mesh) Destroy(mesh);
         }
 
@@ -410,6 +427,41 @@ namespace WhatWaterBecomes
             Satellite(drop,new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle))*Range(.48f,.86f));
         }
 
+        // Freeze the edge of the contacted platform at emission. A ray
+        // from outside finds the exit of a convex rail or round landing pad.
+        internal readonly struct Bank
+        {
+            readonly Collider support;
+            public readonly Vector3 center;
+            public readonly float depth;
+
+            public Bank(Vector3 center, Collider support, float field)
+            {
+                this.center = center;
+                this.support = support;
+                depth = support && center.y>field+.06f ? center.y-field : 0;
+            }
+
+            public float Reach(Vector3 direction)
+            {
+                if (depth==0) return float.PositiveInfinity;
+                var ray = new Ray(center+direction*5-Vector3.up*.04f,-direction);
+                return support.Raycast(ray,out var hit,5.03f) ? Mathf.Max(0,5-hit.distance) : 5;
+            }
+        }
+
+        static void ReleaseEdge(ref Sheet fan, Bank bank)
+        {
+            if (bank.depth==0) return;
+            var speed = Vector3.ProjectOnPlane(fan.velocity,Vector3.up);
+            var direction = speed.normalized;
+            float span = bank.Reach(direction)-Vector3.Dot(fan.root-bank.center,direction);
+            float travel = Mathf.Max(0,span)/Mathf.Max(.01f,speed.magnitude);
+            if (travel*Drag>=1) return;
+            fan.departure = -Mathf.Log(1-travel*Drag)/Drag;
+            fan.depth = bank.depth;
+        }
+
         // Sample the same growing sheet we render, including its scalloped lip.
         static Vector3 Lip(Sheet fan, float age, float u, float edge)
         {
@@ -417,14 +469,14 @@ namespace WhatWaterBecomes
             fan.length *= Ease(0,FanRise,age);
             Section(fan,u,out var center,out var side,out var depth);
             var origin = Edge(fan,u,edge,center,side,depth);
-            if (fan.impact) origin.y = Mathf.Max(fan.root.y,origin.y);
+            if (fan.impact) origin.y = Mathf.Max(fan.root.y-fan.Spill(age),origin.y);
             return origin;
         }
 
         // The root either slides over the floor or falls from an airborne
         // starting height. Droplets leave the moving edge at different times.
         void Crest(Vector3 ground, Vector3 reach, Vector3 drift, float width, float life,
-                   int beads, float age=0, float height=0, float sweep=0)
+                   int beads, float age=0, float height=0, float sweep=0, Bank bank=default)
         {
             if (sheetCount>=MaxSheets) return;
             var across = Vector3.Cross(reach,Vector3.up).normalized;
@@ -438,6 +490,7 @@ namespace WhatWaterBecomes
                 bend = Range(.04f,.25f), curl = Range(-.33f,.33f),
                 roll = Range(-.64f,.64f), spin = Range(.48f,1.78f), seed = Range(0,2*Mathf.PI)
             };
+            ReleaseEdge(ref fan,bank);
             sheets[sheetCount++] = fan;
             reach.y = 0;
             for (int i=0; i<beads && dropCount<MaxDrops; i++)
@@ -446,8 +499,9 @@ namespace WhatWaterBecomes
                 float release = Range(.052f,.44f*life);
                 var origin = Lip(fan,release,Range(.58f,1),edge);
                 var end = ground+drift+reach*Range(.81f,1.78f)+across*(edge*Range(.1f,2.2f)*width);
+                if (fan.departure<life) end.y -= fan.depth;
                 float flight = fan.airborne ? life-release+Range(.02f,.16f) :
-                               Mathf.Sqrt((origin.y-ground.y)/9)+Range(.07f,.22f);
+                               Mathf.Sqrt(Mathf.Max(0,origin.y-end.y)/9)+Range(.07f,.22f);
                 bool large = i%4==0;
                 float radius = large ? Range(.044f,.078f) : Range(.014f,.038f);
                 var drop = new Drop {
@@ -505,34 +559,28 @@ namespace WhatWaterBecomes
             }
         }
 
-        // At the apex the outer skin keeps travelling while the core pours
-        // down. The exposed lips curl upward and separate into falling beads.
-        public void Shed(Vector3 ground, float height, Vector3 velocity)
+        // A handful of beads carry the last upward impulse beyond the apex.
+        // Start their necks inside the actual bulge, not at a nominal radius.
+        public void Shed(LiquidSurface surface, Transform source, float plant, Vector3 velocity, float floor)
         {
-            int count = random.Next(7,13);
-            float offset = Range(0,2*Mathf.PI);
+            int count = random.Next(5,9);
+            float offset = Range(0,RingSize);
             Vector3 carried = Vector3.ClampMagnitude(velocity,5);
             for (int i=0; i<count; i++)
             {
-                float a = offset+(i+Range(-.27f,.27f))*2*Mathf.PI/count;
-                var radial = new Vector3(Mathf.Cos(a),0,Mathf.Sin(a));
-                float bulge = Range(.72f,1.24f);
-                var reach = radial*Range(.19f,.61f)+Vector3.up*Range(.37f,1.09f);
-                float life = Range(.28f,.43f);
-                var drift = radial*Range(.36f,.92f)+carried*(life*.76f);
-                float h = Mathf.Max(.1f,height+Range(-.64f,.51f));
-                var root = ground+radial*.66f;
-                if (Range(0,1)<.48f)
-                    Crest(root,reach,drift,Range(.09f,.23f),life,7,height:h);
-                var v = carried*Range(.47f,1.05f)+radial*(3.26f*bulge)+Vector3.up*Range(.25f,3.44f);
-                Fling(root+Vector3.up*h,carried+Vector3.up*Range(-2.2f,.54f),v,
-                      ground.y,Range(.098f,.182f)*bulge,-Range(0,.067f));
+                int side = (int)(offset+(i+Range(-.24f,.24f))*RingSize/count+RingSize)%RingSize;
+                var p = surface.DropPoint(Range(.42f,.72f),side);
+                var radial = source.TransformDirection(new Vector3(p.x,0,p.z).normalized);
+                var root = source.TransformPoint(p)-Vector3.up*plant;
+                var v = carried*Range(.58f,1)+radial*Range(1.05f,2.3f)+Vector3.up*Range(1.1f,3.36f);
+                Fling(root,carried+Vector3.down*Range(0,.9f),v,floor,Range(.062f,.134f));
             }
         }
 
-        public void Takeoff(Vector3 ground, Vector3 velocity, float age)
+        public void Takeoff(Vector3 ground, Collider support, Vector3 velocity, Vector3 facing, float age)
         {
             if (draining) return;
+            var bank = new Bank(ground,support,fieldY);
             float offset = Range(0,2*Mathf.PI);
             // A few curling, split lips rise from the footprint. Keep most
             // of the displaced water low and send it out along the floor.
@@ -547,30 +595,51 @@ namespace WhatWaterBecomes
                 if (random.Next(count-i)<spires)
                 {
                     spires--;
-                    float h = Range(1.52f,2.57f);
+                    // Leave the front open while the toes pull free. The
+                    // higher cords frame the folding arms on either side.
+                    float lift = 1-.74f*Ease(.19f,.9f,Vector3.Dot(radial,facing));
+                    float h = Range(1.52f,2.57f)*lift;
                     var reach = radial*Range(.38f,.68f)+Vector3.up*h;
                     var drift = carried*Range(.12f,.23f)+radial*Range(.24f,.64f);
                     Crest(ground+radial*.34f,reach,drift,Range(.16f,.24f),Range(.38f,.46f),18,
-                          age,sweep:(random.Next(2)==0 ? 1 : -1)*Range(.56f,1.11f));
+                          age,sweep:(random.Next(2)==0 ? 1 : -1)*Range(.56f,1.11f),bank:bank);
                     // A rising cord connects the launch pool to the drop.
                     Vector3 v = carried*Range(.53f,1.04f)+radial*Range(.74f,2.37f);
-                    Fling(ground+radial*.55f+Vector3.up*.12f,v*.25f+Vector3.up*2.6f,
-                          v+Vector3.up*Range(7.15f,10.1f),ground.y,Range(.10f,.19f),age);
+                    Fling(ground+radial*.55f+Vector3.up*.12f,v*.25f+Vector3.up*(2.6f*lift),
+                          v+Vector3.up*(Range(7.15f,10.1f)*Mathf.Sqrt(lift)),ground.y,Range(.10f,.19f),age);
                 }
                 else
                 {
                     var reach = radial*Range(.52f,1.16f)+Vector3.up*Range(.16f,.85f);
                     var drift = carried*.04f+radial*Range(.52f,.97f);
-                    Crest(ground+radial*.53f,reach,drift,Range(.09f,.27f),Range(.26f,.36f),10,age);
+                    Crest(ground+radial*.53f,reach,drift,Range(.09f,.27f),Range(.26f,.36f),10,age,bank:bank);
                 }
             }
         }
 
-        public void Impact(Vector3 floorPoint, Vector3 carried, Vector3 facing, float force)
+        public void Impact(Vector3 floorPoint, Collider support, Vector3 carried, Vector3 facing, WaterBounce bounce,
+                           float elapsed, float clock)
         {
             if (draining) return;
-            // The base runs along the floor as the edge rolls up and fragments.
-            // At .18 seconds the tips reach the puddle's 1.9 m rim.
+            float scale = bounce.SprayScale;
+            var bank = new Bank(floorPoint,support,fieldY);
+            Landing.Begin(bank,carried,facing,bounce,Range(0,2*Mathf.PI),elapsed,clock);
+            // Release beads from the rising tips, slightly before maximum
+            // spread. Their launch sites and velocities are now world values.
+            for (int j=0; j<RingSize; j++)
+            {
+                if (!Landing.Peak(j)) continue;
+                float release = Range(.065f,.104f)/bounce.Tempo;
+                var root = Landing.Release(j,release);
+                var radial = Vector3.ProjectOnPlane(root-floorPoint,Vector3.up).normalized;
+                var tangent = Vector3.Cross(radial,Vector3.up);
+                float lift = Mathf.Clamp01((root.y-floorPoint.y)*1.48f);
+                var push = carried*.16f + radial*(scale*Range(1.82f,3.68f));
+                var v = push + Vector3.up*(lift*Range(2.3f,5.22f)*scale) + tangent*Range(-.7f,.7f);
+                float floor = root.y>floorPoint.y ? floorPoint.y : fieldY;
+                Fling(root,push*.57f+Vector3.up*lift,v,floor,Range(.075f,.143f)*scale,elapsed-release);
+                Drip(root,v*.82f+tangent*Range(-1.5f,1.5f),floor,.041f*scale,release-elapsed);
+            }
             // Spread the weight into a different set of lobes on each
             // impact. The leading lip carries more water than the lee side.
             float bias = Mathf.Clamp01(carried.magnitude/5);
@@ -579,7 +648,6 @@ namespace WhatWaterBecomes
             int lobes = random.Next(2,6);
             float offset = Range(0,2*Mathf.PI);
             float crest = Range(0,2*Mathf.PI);
-            float scale = Mathf.Sqrt(force);
             for (int i=0; i<fans && sheetCount<MaxSheets; i++)
             {
                 float yaw = offset + (i+Range(-.32f,.32f))*2*Mathf.PI/fans;
@@ -597,13 +665,14 @@ namespace WhatWaterBecomes
                 float life = Range(.28f,.38f)-.055f*front;
                 Vector3 drift = carried*(.046f*scale);
                 var fan = new Sheet {
-                    wide = true, impact = true, root = root, life = life,
+                    wide = true, impact = true, root = root, life = life, age = elapsed,
                     along = axis, across = tangent, normal = Vector3.Cross(tangent,axis),
                     velocity = Launch(radial*((Range(1.22f,1.67f)+.24f*front)*power)+drift,life),
                     length = Range(.81f,1.18f)*power, width = Range(.29f,.54f)*scale,
                     bend = Range(.05f,.22f), curl = Range(-.22f,.22f),
                     roll = Range(-.2f,.2f), spin = Range(-.95f,-.36f), seed = Range(0,2*Mathf.PI)
                 };
+                ReleaseEdge(ref fan,bank);
                 sheets[sheetCount++] = fan;
 
                 // Shed beads from the moving scalloped edges. Negative ages
@@ -618,9 +687,14 @@ namespace WhatWaterBecomes
                     if (mist) origin.y += Range(.055f,.14f);
                     var end = floorPoint+radial*(Range(2.02f,3.06f)*power)+tangent*(edge*Range(.08f,.71f))+drift;
                     float flight = mist ? Range(.135f,.23f) : Range(.22f,.49f)*(1-.36f*front);
+                    if (fan.departure<life && fan.depth>0)
+                    {
+                        end.y -= fan.depth;
+                        flight += .11f*Mathf.Sqrt(fan.depth);
+                    }
                     drops[dropCount++] = new Drop {
                         origin = origin, velocity = Launch(end-origin,flight),
-                        age = -release, life = flight, stretch = Range(.45f,1.35f),
+                        age = elapsed-release, life = flight, stretch = Range(.45f,1.35f),
                         radius = scale*(k<4 ? Range(.049f,.087f) : Range(.016f,.041f))
                     };
                 }
@@ -629,14 +703,14 @@ namespace WhatWaterBecomes
                 {
                     var reach = radial*(Range(.85f,1.47f)+.33f*front)+Vector3.up*(lift*Range(.86f,1.68f));
                     Crest(floorPoint+radial*.36f+tangent*.17f,reach*power,radial*(Range(1.18f,1.91f)*power)+drift,
-                          Range(.18f,.42f)*scale,Range(.35f,.49f)-.11f*front,14,-Range(.023f,.083f),sweep:Range(-.9f,.9f));
+                          Range(.18f,.42f)*scale,Range(.35f,.49f)-.11f*front,14,elapsed-Range(.023f,.083f),sweep:Range(-.9f,.9f),bank:bank);
                 }
                 if (Range(0,1)<.33f+.42f*gust)
                 {
                     var v = radial*Range(3.6f,6.68f)+tangent*Range(-1.37f,1.37f);
                     v.y = lift*Range(3.1f,6.04f);
                     Fling(root,radial*(2.1f*power)+Vector3.up*1.3f,
-                          v*power+carried*.18f,floorPoint.y,Range(.092f,.166f)*scale,-Range(.024f,.112f));
+                          v*power+carried*.18f,floorPoint.y,Range(.092f,.166f)*scale,elapsed-Range(.024f,.112f));
                 }
             }
         }
@@ -986,26 +1060,23 @@ namespace WhatWaterBecomes
             }
         }
 
-        // Peel short ribbons from the falling column. Their launch site,
-        // lateral inertia and fall are fixed before the next input sample.
-        public void Pour(Vector3 foot, float height, float amount, Vector3 lag,
-                         Vector3 carried, float floor, float dt)
+        // Viscous threads pinch off the trailing cap on descent. A bead is
+        // released in world space and cannot be steered after separation.
+        public void Trail(LiquidSurface surface, Transform source, float plant, float fall,
+                          Vector3 carried, float floor, float dt)
         {
-            float strength = Ease(.65f,1,amount)*Ease(1.1f,3.2f,height);
-            if (dt<=0 || strength<.03f) return;
+            if (dt<=0) return;
             nextStream -= dt;
             while (nextStream<=0)
             {
                 float age = -nextStream;
-                nextStream += Range(.011f,.026f);
-                float a = Range(0,2*Mathf.PI);
-                Vector3 radial = new Vector3(Mathf.Cos(a),0,Mathf.Sin(a));
-                var drift = Vector3.ClampMagnitude(carried,5)*Range(.43f,.86f);
-                float h = Range(.18f,.89f);
-                var p = foot+Vector3.up*(h*height)+LiquidSurface.StreamBend(h)*lag
-                      + radial*LiquidSurface.StreamRadius(h)-drift*age;
-                var tip = drift+radial*Range(.69f,2.24f)-Vector3.up*Range(5.27f,9.2f);
-                Fling(p,drift+Vector3.down*Range(1.7f,3.93f),tip,floor,Range(.064f,.13f)*strength,age);
+                nextStream += Range(.025f,.051f);
+                var p = surface.DropPoint(Range(.65f,.91f),random.Next(RingSize));
+                var radial = source.TransformDirection(new Vector3(p.x,0,p.z).normalized);
+                var drift = Vector3.ClampMagnitude(carried,5)*Range(.53f,.91f);
+                var root = source.TransformPoint(p)-Vector3.up*plant+(Vector3.up*(9.26f*fall)-drift)*age;
+                var tip = drift + radial*Range(1.26f,2.17f) + Vector3.up*Range(-1.36f,.33f);
+                Fling(root,drift+Vector3.down*(fall*8.14f),tip,floor,Range(.055f,.11f),age);
             }
         }
 
@@ -1275,7 +1346,7 @@ namespace WhatWaterBecomes
                                + radial*(.19f*Mathf.Sin(3.7f*u)-.11f*hook)
                                - Vector3.up*(.19f*hook*hook));
             }
-            if (s.impact) center.y = Mathf.Lerp(s.root.y,center.y,Ease(0,.68f,u));
+            if (s.impact) center.y = Mathf.Lerp(s.root.y,center.y,Ease(0,.68f,u))-s.Spill(s.age);
             float growth = Mathf.Min(1,s.length*2.2f);
             float width = growth*shrink*s.width;
             if (loose)

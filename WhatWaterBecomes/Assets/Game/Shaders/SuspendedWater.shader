@@ -4,6 +4,8 @@ Shader "What Water Becomes/Suspended Water"
     {
         _Clarity("Water clarity", Range(0,1)) = .91
         _AirPockets("Trapped air", Range(0,1)) = .92
+        [HideInInspector] _FaceWrite("Face stencil write mask", Float) = 0
+        [HideInInspector] _FaceRead("Face stencil read mask", Float) = 0
     }
     SubShader
     {
@@ -16,6 +18,16 @@ Shader "What Water Becomes/Suspended Water"
             // water surface. Keep depth for overlapping limbs, face and eyes.
             ZWrite On
             Blend Off
+            // The depth-tested inset marks its own visible pixels. Detached
+            // water skips just those pixels, never a rectangle over the player.
+            Stencil
+            {
+                Ref [_FaceWrite]
+                ReadMask [_FaceRead]
+                WriteMask [_FaceWrite]
+                Comp Equal
+                Pass Replace
+            }
             HLSLPROGRAM
             #pragma vertex WaterVertex
             #pragma fragment WaterFragment
@@ -37,6 +49,7 @@ Shader "What Water Becomes/Suspended Water"
                 float _Cascade;
                 float _PlayerJump;
                 float _JumpTuck;
+                float _DropTaper;
                 float _DashForm;
                 float _FootHeight;
                 float4 _Character; // world centre, then 0 = ordinary water, 1..3 = body, face, eyes
@@ -45,6 +58,9 @@ Shader "What Water Becomes/Suspended Water"
                 float4 _EyeCenter; // head-space eye midpoint in world axes, inverse scale
                 float3 _EyeRight;
                 float3 _EyeUp;
+                float4 _FaceAnchor; // front of the free surface, rig-to-drop handoff
+                float3 _FaceUp;
+                float3 _FaceScale;
                 float4 _Shape;     // vertical strain, axial strain, free pivot, planted offset
                 float4 _Balance;   // turn, stride, weight transfer, blink
                 float4 _LiquidMotion; // travelling phase, compression, vertical speed, lateral rebound
@@ -62,12 +78,11 @@ Shader "What Water Becomes/Suspended Water"
                 float2 surf : TEXCOORD4;
             };
 
-            // One continuous displacement field for body, inset and eyes.
-            // Attenuate short waves near the expression without pinning it.
+            // Carry the cheek with the eye midpoint, then let the looser
+            // parts travel farther as the body squashes and stretches.
             float3 waterBody(float3 p)
             {
                 float t = _Clock;
-                float h = saturate((p.y+1.29)/2.35);
                 float3 eyeOffset = p-_EyeCenter.xyz;
                 float eyeHeight = dot(eyeOffset,_EyeUp);
                 float eyeSide = dot(eyeOffset,_EyeRight);
@@ -77,6 +92,9 @@ Shader "What Water Becomes/Suspended Water"
                            * smoothstep(-.24,-.06,eyeDepth*_EyeCenter.w);
                 if (_EyeCenter.w==0)
                     face = smoothstep(.25,.63,dot(_Facing.xz,p.xz))*(1-smoothstep(.25,.54,abs(p.y+.13)));
+                float3 held = _EyeCenter.w>0 ? eyeOffset*(face*(1-_FaceAnchor.w)) : 0;
+                p -= held;
+                float h = saturate((p.y+1.29)/2.35);
                 float moving = _Current.z;
                 float tide = _LiquidMotion.x;
                 float loadWave = _LiquidMotion.y;
@@ -91,12 +109,6 @@ Shader "What Water Becomes/Suspended Water"
                 stretch = lerp(stretch,1.,saturate(1.61*abs(_Shape.x)+_JumpTuck));
                 float3 q = p;
                 float2 right = float2(_Facing.z,-_Facing.x);
-                if (_Character.w>2.5)
-                {
-                    q -= _EyeUp*(.91*eyeHeight*_Balance.w);
-                    eyeHeight *= 1-.91*_Balance.w;
-                    q += _EyeRight*(.032*_Balance.x);
-                }
                 // Trade height for girth, with the floor as pivot until
                 // release. The curl has more freedom than the planted feet.
                 q.y += (stretch-1)*(p.y+1.29*(1-_Shape.z));
@@ -162,17 +174,33 @@ Shader "What Water Becomes/Suspended Water"
                 {
                     // Pull the toes up first, then draw the outstretched hands
                     // into the flanks. The crown and expression stay up longer.
-                    float lateral = abs(dot(p.xz,float2(_Facing.z,-_Facing.x)));
-                    float feet = smoothstep(.42,1.11,-p.y)*smoothstep(0,.48,_JumpTuck);
-                    float arms = smoothstep(.70,1.30,lateral)*smoothstep(.10,.62,_JumpTuck);
-                    float crown = smoothstep(.55,1.15,p.y)*smoothstep(.34,.75,_JumpTuck);
+                    float lateral = abs(side);
+                    float feet = smoothstep(.46,1.09,-p.y)*smoothstep(0,.42,_JumpTuck);
+                    float arms = smoothstep(.68,1.23,lateral)*smoothstep(.14,.61,_JumpTuck);
+                    float crown = smoothstep(.49,1.16,p.y)*smoothstep(.34,.76,_JumpTuck);
+                    // Sweep the wrists up and in behind the toes. Let the
+                    // outer joints disappear through the flank before the
+                    // shoulders round over, then reverse it on rebound.
+                    float toes = smoothstep(.84,1.16,-p.y)*_Current.w*(1-smoothstep(.12,.37,_JumpTuck));
+                    q.y += .22*feet+.13*arms-.17*crown-.19*toes;
+                    q.xz -= right*dot(q.xz,right)*(.39*feet+.35*arms-.22*toes);
                     float fold = max(max(feet,arms),crown);
                     float invRadius = rsqrt(max(dot(q,q),.0001));
-                    float limbScale = lerp(1.,min(1.,.86*invRadius),fold);
-                    // Round the skin in the same space as the rising droplet.
-                    // Retain a little relief until the core covers the seams.
-                    float roundness = .94*smoothstep(.26,.71,_JumpTuck);
-                    q *= lerp(limbScale,.98*invRadius,roundness);
+                    float limbScale = lerp(1.,min(1.,.81*invRadius),fold);
+                    float roundness = .97*smoothstep(.28,.71,_JumpTuck);
+                    q *= lerp(limbScale,.985*invRadius,roundness);
+                    // A rounded drop has no extended feet. Keep its underside
+                    // in the pool as the rig takes over from the moving core.
+                    q.y -= .305*roundness*(1-_Shape.z);
+
+                    // Carry the free surface's rising profile through the
+                    // transfer. A fuller shoulder draws out a tapering heel.
+                    float taper = max(0.,_DropTaper)*_Shape.z*(1-smoothstep(.04,.5,_DashForm));
+                    float y = clamp(q.y,-1.,1.);
+                    float tail = max(0.,-y);
+                    float fourth = tail*tail*tail*tail;
+                    q.xz *= rsqrt(1+taper*(2.75*fourth-1.16*y));
+                    q.y -= taper*(.58*(y*y-.2)+.55*tail*fourth);
                 }
                 // Stretch after rounding so the liquid mesh and rig overlap
                 // with the same aspect ratio. Opposing cross-section scales
@@ -185,26 +213,91 @@ Shader "What Water Becomes/Suspended Water"
                 float breadth = dot(q.xz,right);
                 q.xz += _Facing.xz*depth*_Shape.y-right*breadth*(_Shape.y/longitudinal);
 
-                // The face bows with the body but resists extreme strain.
-                // Apply one continuous field to skin, inset and both eyes.
-                float hold = face*(1-smoothstep(.23,.60,_JumpTuck))*(1-smoothstep(.14,.54,_DashForm));
-                q.y -= .56*hold*_Shape.x*eyeHeight*_EyeUp.y;
-                float lateralScale = rsqrt(verticalScale)/longitudinal;
-                q.xz += _EyeRight.xz*(.38*hold*eyeSide*(1-lateralScale));
-
                 // Flatten against the contact plane, bulge along the wall
                 // and spring back. The capsule itself stays at the contact.
                 float2 tangent = float2(_Wall.y,-_Wall.x);
                 q.xz += tangent*dot(tangent,q.xz)*(.46*_Wall.z-.29*_Wall.w);
                 q.xz += _Wall.xy*((-.38-.54*dot(_Wall.xy,q.xz))*_Wall.z+.74*_Wall.w)*smoothstep(0,.28,h);
-                q.xz *= 1+(.48-.57*_Current.w)*_Contraction;
-                q.y *= 1-(.56-.51*_Current.w)*_Contraction;
-                return q;
+                if (_FaceAnchor.w==0)
+                {
+                    q.xz *= 1+(.48-.57*_Current.w)*_Contraction;
+                    q.y *= 1-(.56-.51*_Current.w)*_Contraction;
+                }
+                return q+held;
+            }
+
+            struct Face
+            {
+                float3 center, right, up, forward;
+            };
+
+            // Follow the animated head until the free surface takes over.
+            // Both draw calls use the same frame without squash or stretch.
+            Face faceFrame()
+            {
+                Face f;
+                float load = _FaceAnchor.w;
+                f.center = _FaceAnchor.xyz;
+                if (load<1)
+                    f.center = lerp(_Character.xyz+waterBody(_EyeCenter.xyz),f.center,load);
+                f.right = normalize(lerp(_EyeRight,float3(_Facing.z,0,-_Facing.x),load));
+                f.forward = normalize(cross(f.right,lerp(_EyeUp,_FaceUp,load)));
+                // Keep the chin off the chest through the lowest stride.
+                // The player's heading and the head's roll still lead.
+                f.forward = normalize(f.forward+cross(f.forward,f.right)*max(0.,.155-f.forward.y));
+                f.up = cross(f.forward,f.right);
+                return f;
+            }
+
+            float3 faceVector(Face f, float3 delta, float3 scale)
+            {
+                float3 normal = cross(_EyeRight,_EyeUp);
+                return f.right*(dot(delta,_EyeRight)*scale.x)
+                     + f.up*(dot(delta,_EyeUp)*scale.y)
+                     + f.forward*(dot(delta,normal)*scale.z);
+            }
+
+            void expressionVertex(float3 p, inout WaterPoint o)
+            {
+                // A high rear camera can see over the compressed water.
+                // Hide the inset as it turns out of view, never turn it back.
+                float2 viewer = GetWorldSpaceViewDir(_Character.xyz).xz;
+                float rear = -dot(viewer,_Facing.xz)/max(.001,length(viewer));
+                if (rear>=.32)
+                {
+                    o.pos = _Character.xyz;
+                    return;
+                }
+                Face f = faceFrame();
+                float3 delta = faceVector(f,p-_EyeCenter.xyz,_FaceScale);
+                o.normal = faceVector(f,o.normal,1.);
+                if (_Character.w>2.5) delta -= f.up*(.89*_Balance.w*dot(delta,f.up));
+                o.pos = f.center+delta-f.forward*(.095*smoothstep(.04,.32,rear));
+                // Only a deliberate change out of the character form
+                // contracts the expression into the disappearing skin.
+                if (_FaceAnchor.w==0) o.pos = lerp(o.pos,_Character.xyz,_Contraction);
+            }
+
+            // Bed the original convex inset in both surfaces. Ease back
+            // into the moving water just outside the cheek, leaving the
+            // far side of the drop and the detached spray untouched.
+            void seatFace(Face f, inout WaterPoint o)
+            {
+                float3 offset = o.pos-f.center;
+                float x = dot(offset,f.right);
+                float y = dot(offset,f.up);
+                float depth = dot(offset,f.forward);
+                float r = x*x*2.42+y*y*9.5;
+                float cap = .002-.48*x*x-.33*y*y;
+                float weight = (1-smoothstep(1.,2.1,r))*smoothstep(-.53,-.17,depth-cap);
+                o.pos += f.forward*((cap-depth)*weight);
+                float3 normal = normalize(f.forward+.96*x*f.right+.66*y*f.up);
+                o.normal = normalize(lerp(o.normal,normal,weight));
             }
 
             WaterPoint WaterVertex(float3 position : POSITION, float3 normal : NORMAL, float2 uv : TEXCOORD0, float2 surf : TEXCOORD1)
             {
-                WaterPoint o;
+                WaterPoint o = (WaterPoint)0;
                 o.normal = TransformObjectToWorldNormal(normal);
                 if (_Character.w > .5)
                 {
@@ -214,6 +307,18 @@ Shader "What Water Becomes/Suspended Water"
                     o.local = p;
                     o.label = float2(0,.5+p.y/2.6);
                     o.surf = 0;
+                    if (_Character.w>1.5 && _EyeCenter.w>0)
+                    {
+                        expressionVertex(p,o);
+                        o.clip = TransformWorldToHClip(o.pos);
+                        return o;
+                    }
+                    if (_Contraction>=1)
+                    {
+                        o.pos = _Character.xyz;
+                        o.clip = TransformWorldToHClip(o.pos);
+                        return o;
+                    }
                     // Transport both surface tangents through the same field
                     // so that specular highlights follow the changing outline.
                     float3 v = abs(o.normal.y)<.9 ? float3(0,1,0) : float3(1,0,0);
@@ -226,9 +331,17 @@ Shader "What Water Becomes/Suspended Water"
                         // Match the incoming sphere's ripple coordinates and
                         // radial normal before its surface overtakes the rig.
                         float join = smoothstep(.36,.68,_JumpTuck);
-                        float3 drop = float3(dot(q.xz,float2(_Facing.z,-_Facing.x)),q.y,dot(q.xz,_Facing.xz));
+                        float3 radial = q;
+                        float height = 1+_Shape.x;
+                        float sole = .305*.97*smoothstep(.28,.71,_JumpTuck);
+                        // Undo the planted pivot before evaluating the ellipsoid
+                        // normal. Otherwise a deep squash reflects the underside.
+                        radial.y -= _Shape.w+(1-_Shape.z)*(1.29*_Shape.x-height*sole);
+                        float3 drop = float3(dot(radial.xz,float2(_Facing.z,-_Facing.x)),
+                                             radial.y,dot(radial.xz,_Facing.xz));
                         o.local = lerp(p,drop,join);
-                        o.normal = normalize(lerp(o.normal,q,join));
+                        radial.y /= height*height*height;
+                        o.normal = normalize(lerp(o.normal,normalize(radial),join));
                     }
                     o.pos = _Character.xyz + q*(1-_Contraction);
                     // Shrink into the low dash stream, not the standing pivot.
@@ -244,6 +357,8 @@ Shader "What Water Becomes/Suspended Water"
                     o.label = uv;
                     o.surf = surf;
                 }
+                if (_FaceAnchor.w>0 || (_Character.w>.5 && _EyeCenter.w>0 && _Contraction==0))
+                    seatFace(faceFrame(),o);
                 o.clip = TransformWorldToHClip(o.pos);
                 return o;
             }
@@ -531,7 +646,7 @@ Shader "What Water Becomes/Suspended Water"
                 stream.xz *= 1.0 - .23*surf.y;
                 float3 w = lerp(capillary(p,_Clock),capillary(stream,_Clock),
                                 saturate(.52*surge+.48*surf.y));
-                // Narrow falling folds carry entrained air down the column.
+                // The thin rim traps air as the landing sheet turns over.
                 float3 falling = float3(p.x,(i.pos.y+5.6*_Clock)*.24,p.z);
                 if (_Cascade>0)
                     w = lerp(w,capillary(falling,_Clock*.37),_Cascade*smoothstep(.1,.4,i.pos.y));
@@ -544,7 +659,7 @@ Shader "What Water Becomes/Suspended Water"
                 // Keep a travelling ripple on the comparatively still faces.
                 float skin = _Phase*(1.-surge);
                 float3 bump = TransformObjectToWorldDir(w,false)*(1.+.36*skin);
-                float expression = 1-max(smoothstep(.38,.61,_JumpTuck),smoothstep(.31,.54,_DashForm));
+                float expression = _Character.w>1.5 ? 1 : 1-max(smoothstep(.32,.66,_JumpTuck),smoothstep(.31,.54,_DashForm));
                 if (_Character.w > .5)
                 {
                     // Longer currents pour down the flanks as the player
@@ -569,7 +684,7 @@ Shader "What Water Becomes/Suspended Water"
                 float3 radial = normalize(TransformObjectToWorldDir(p));
                 float3 axis = TransformObjectToWorldDir(float3(0,1,0));
                 float3 side = normalize(lerp(radial, n-axis*dot(n,axis)*lerp(.86,.25,surge), _Phase));
-                side = normalize(lerp(side,n,max(_Cascade,_DashForm)));
+                side = normalize(lerp(side,n,max(_PlayerJump,_DashForm)));
                 if (_Character.w > .5) side = normalize(lerp(smoothN,n,.68));
                 float lengthInWater = max(.01,-2*dot(side,enter));
                 float3 exitNormal = normalize(side + enter*lengthInWater + bump.zxy*(.051+.031*surge));
@@ -582,7 +697,7 @@ Shader "What Water Becomes/Suspended Water"
                 float3 ray = refract(-v,normalize(lerp(smoothN,n,.11)),1./1.333);
                 float thickness = lengthInWater*lerp(1.,.44,_Phase);
                 if (_Character.w>.5) thickness = lengthInWater;
-                thickness *= (1-_Contraction)*lerp(1.,.21,_Cascade);
+                if (_Character.w<1.5) thickness *= (1-_Contraction)*lerp(1.,.21,_Cascade);
                 float3 shift = (ray+v)*thickness*.58;
                 float clarity = _Clarity*(1-.42*tir);
                 // The dash and jump both borrow the free drop mesh.
@@ -699,12 +814,12 @@ Shader "What Water Becomes/Suspended Water"
                 }
                 if (_Cascade>0)
                 {
-                    float veins = sin(51*falling.x + 36*falling.z + 5*falling.y + 1.25*w.x);
-                    float foam = smoothstep(.43,1.46,.57*w.y+.38*w.z+.54*veins+.5*lace);
+                    // Let the landing sheet catch light along its moving folds.
+                    float foam = smoothstep(.43,1.46,.57*w.y+.38*w.z+.5*lace);
                     float spray = 1-smoothstep(.02,.42,i.pos.y);
-                    float glints = pow(saturate(.58*w.x+.49*lace+.13*veins),5);
+                    float glints = pow(saturate(.58*w.x+.49*lace),5);
                     float3 bright = WaterGlint*(.31*foam+.098*edge+.18*spray*lace+.28*glints);
-                    c = lerp(c,c*(.89+.14*veins)+bright,_Cascade);
+                    c = lerp(c,c*.89+bright,_Cascade);
                 }
                 // Different optical depths keep the expression legible while
                 // still carrying the sky and moving caustics.
@@ -720,10 +835,10 @@ Shader "What Water Becomes/Suspended Water"
                     float3 eyeLight = normalize(v+float3(-.25,.16,.12));
                     float shine = pow(saturate(dot(smoothN,eyeLight)),47);
                     eye += WaterGlint*(.12*shine+.69*catchLight)*(1-_Balance.w);
-                    c = lerp(c,eye,expression);
+                    c = eye;
                 }
                 else if (_Character.w > 1.5)
-                    c = lerp(c,.71*c+WaterGlint*(.44-.26*edge),expression);
+                    c = .71*c+WaterGlint*(.44-.26*edge);
                 if (_Filament > .5) c = WaterGlint;
                 return half4(c,1);
             }
