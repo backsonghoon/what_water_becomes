@@ -838,7 +838,12 @@ Shader "What Water Becomes/Suspended Water"
                     c = eye;
                 }
                 else if (_Character.w > 1.5)
-                    c = .71*c+WaterGlint*(.44-.26*edge);
+                {
+                    // Keep the eyes crisp as the cheek takes on more of
+                    // the moving water's colour in a dash.
+                    float rush = smoothstep(.16,.86,_DashForm);
+                    c = lerp(.71,.84,rush)*c+WaterGlint*(.44-.26*edge)*(1-.39*rush);
+                }
                 if (_Filament > .5) c = WaterGlint;
                 return half4(c,1);
             }

@@ -76,7 +76,19 @@ namespace WhatWaterBecomes
         int strandCount, ringCount;
         public WaterWake Wake { get; private set; }
         public LiquidSurface.Landing Landing { get; private set; }
-        float nextPeel, nextStream;
+        float nextStream;
+
+        struct DashRelease
+        {
+            public int jet;
+            public float at, inward, across;
+            public bool heavy;
+            public Vector3 previous;
+        }
+        // At most 19 strands and 37 smaller beads before satellites.
+        readonly DashRelease[] releases = new DashRelease[19+37];
+        int pending;
+        float lastDash, dashVolume = -1, dashFan, dashStretch;
 
         struct Spray
         {
@@ -102,7 +114,7 @@ namespace WhatWaterBecomes
         MeshRenderer display;
         Material sprayMaterial;
         MaterialPropertyBlock properties;
-        float clock, dashDrops, fieldY;
+        float clock, fieldY;
         bool draining;
         public static WaterSplash Create(MeshRenderer emitter, Bounds field)
         {
@@ -148,6 +160,7 @@ namespace WhatWaterBecomes
         public void StopEmitting()
         {
             CutJets();
+            pending = 0;
             draining = true;
         }
 
@@ -298,20 +311,20 @@ namespace WhatWaterBecomes
         // The large drop and its connecting tube follow the same curved
         // flight. Randomness belongs to the launch, never the render loop.
         void Fling(Vector3 origin, Vector3 baseSpeed, Vector3 tipSpeed, float floor,
-                   float radius, float age=0)
+                   float radius, float age=0, float draw=1)
         {
             if (draining || dropCount>=MaxDrops || origin.y<=floor || radius<.02f) return;
             float life = ReturnTime(origin,tipSpeed,floor);
             if (life<=age) return;
             var bead = new Drop {
                 origin=origin, velocity=tipSpeed, age=age, life=life, radius=radius,
-                stretch=Range(.74f,1.6f), settle=true
+                stretch=Range(.74f,1.6f)*draw, settle=true
             };
             Vector3 span = tipSpeed-baseSpeed;
             Vector3 across = Vector3.Cross(span,Vector3.up).normalized;
             if (strandCount<strands.Length && life>.12f)
             {
-                float duration = Mathf.Min(.76f*life,Range(.14f,.255f));
+                float duration = Mathf.Min(.76f*life,Range(.14f,.255f)*Mathf.Sqrt(draw));
                 bead.neck = span.normalized*duration;
                 strands[strandCount++] = new Strand {
                     root=origin, baseSpeed=baseSpeed, tipSpeed=tipSpeed,
@@ -412,7 +425,7 @@ namespace WhatWaterBecomes
             }
         }
 
-        void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius, float delay=0)
+        void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius, float delay=0, float draw=1)
         {
             float height = origin.y-floorY;
             if (draining || dropCount>=MaxDrops || height<=0 || radius<=0) return;
@@ -420,7 +433,7 @@ namespace WhatWaterBecomes
             float life = settle ? ReturnTime(origin,velocity,floorY) : TimeToFloor(height,velocity);
             var drop = new Drop {
                 origin = origin, velocity = velocity, radius = radius, life = life, age = -delay,
-                stretch = Range(.54f,1.38f), settle = settle
+                stretch = Range(.54f,1.38f)*draw, settle = settle
             };
             drops[dropCount++] = drop;
             float angle = Range(0,2*Mathf.PI);
@@ -524,39 +537,70 @@ namespace WhatWaterBecomes
             };
         }
 
-        // Sample the lip once at emission. Two different inherited speeds
-        // stretch each neck until it pinches off, even through a reversal.
-        public void Peel(LiquidSurface surface, Transform source, Vector3 velocity, float floorY,
-                         float dt, float retract)
+        // Set the water budget and the breakup pattern once per stroke.
+        // A new stroke replaces only the pending releases, never live spray.
+        public void BeginDash(LiquidSurface surface)
         {
-            if (dt<=0) return;
-            nextPeel -= dt;
-            while (nextPeel<=0)
+            // Skip the neighbourhood of the previous volume on held Shift.
+            dashVolume = dashVolume<0 ? Range(0,1) : Mathf.Repeat(dashVolume+Range(.23f,.77f),1);
+            int jetCount = surface.BeginDash(random,dashVolume);
+            dashFan = Range(.73f,1.51f);
+            dashStretch = Range(.61f,1.55f);
+            int heavy = random.Next(6,8)+Mathf.RoundToInt(12*dashVolume);
+            int fine = random.Next(11,16)+Mathf.RoundToInt(22*dashVolume);
+            pending = heavy+fine;
+            lastDash = 0;
+            for (int i=0; i<pending; i++)
             {
-                float age = -nextPeel;
-                // As the core gathers up, let the lip unravel into a few
-                // long necks. Spawn progressively closer to the shoulders.
-                nextPeel += Range(.023f,.051f)*(1-.54f*retract);
-                int count = random.Next(2,5);
-                for (int i=0; i<count; i++)
+                bool strand = i<heavy;
+                float t = ((strand ? i : i-heavy)+Range(.04f,.96f))/(strand ? heavy : fine);
+                releases[i] = new DashRelease {
+                    jet = i<jetCount ? i : random.Next(jetCount), heavy = strand,
+                    at = Mathf.Lerp(.22f,.69f,t),
+                    inward = Range(-.14f,.19f+.46f*Ease(.42f,1,t)), across = Range(-.35f,.35f)
+                };
+            }
+        }
+
+        // Follow the very same material point until it tears free. A slow
+        // frame can cross several release times, each with its own age.
+        public void Peel(LiquidSurface surface, in Matrix4x4 world, Vector3 velocity, float floorY,
+                         float dt, float phase)
+        {
+            if (dt<=0 || pending==0) return;
+            for (int i=pending-1; i>=0; i--)
+            {
+                ref var e = ref releases[i];
+                var lip = surface.DashLip(e.jet,e.inward,e.across);
+                var point = world.MultiplyPoint3x4(lip);
+                if (phase<e.at)
                 {
-                    var v = surface.DashLip(random.Next(RingSize/2),retract*Range(0,1));
-                    var tip = source.TransformDirection(new Vector3(
-                        Mathf.Sign(v.x)*Range(.76f,3.7f),Range(.36f,3.6f),-Range(1.5f,4.3f)));
-                    Fling(source.TransformPoint(v)-velocity*age,(.65f+.32f*retract)*velocity+Vector3.up*Range(.2f,2.3f),
-                          .084f*velocity+tip,floorY,Range(.084f,.168f)*(1-.21f*retract),age);
+                    e.previous = point;
+                    continue;
                 }
+                float fraction = Mathf.InverseLerp(lastDash,phase,e.at);
+                float age = (1-fraction)*dt;
+                var origin = lastDash>0 ? Vector3.Lerp(e.previous,point,fraction) : point-velocity*age;
+                float size = .87f+.31f*dashVolume;
+                float draw = dashStretch*Range(.64f,1.32f);
+                if (e.heavy)
+                {
+                    float retract = Ease(.51f,.70f,e.at);
+                    float side = Mathf.Sign(lip.x)*Range(.64f,4.1f)*dashFan;
+                    var tip = world.MultiplyVector(new Vector3(side,Range(.37f,4.3f),-Range(1.1f,5.3f)));
+                    var stem = velocity*Range(.49f,.83f)+Vector3.up*Range(-.24f,2.42f);
+                    Fling(origin,stem+velocity*(.28f*retract),.084f*velocity+tip,
+                          floorY,Range(.078f,.17f)*size*(1-.21f*retract),age,draw);
+                }
+                else
+                {
+                    var scatter = new Vector3(lip.x*Range(.71f,3.1f)*dashFan,Range(.25f,4.4f),-Range(.3f,3.6f));
+                    Drip(origin,world.MultiplyVector(scatter)+Range(.06f,.25f)*velocity,
+                         floorY,Range(.026f,.069f)*size,-age,draw);
+                }
+                releases[i] = releases[--pending];
             }
-            dashDrops += dt*171;
-            while (dashDrops>=1)
-            {
-                dashDrops--;
-                float age = dashDrops/171;
-                var lip = surface.DashLip(random.Next(RingSize/2),retract*Range(0,1));
-                var scatter = new Vector3(lip.x*Range(.74f,2.45f),Range(.35f,2.8f),-Range(.3f,2.2f));
-                Drip(source.TransformPoint(lip)-velocity*age,source.TransformDirection(scatter)+.21f*velocity,
-                     floorY,Range(.024f,.061f),-age);
-            }
+            lastDash = phase;
         }
 
         // A handful of beads carry the last upward impulse beyond the apex.

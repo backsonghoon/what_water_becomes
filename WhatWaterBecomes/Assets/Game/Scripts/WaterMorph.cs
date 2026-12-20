@@ -182,7 +182,7 @@ namespace WhatWaterBecomes
                 else if (jumpPressed) SelectForm(Character);
                 player.Step(Form==Character,dt,movement,jumpPressed,dashPressed,dashHeld);
                 dashPressed = jumpPressed = false;
-                if (player.DashStarted) surface.BeginDash(spray.Range(0,64),spray.Range(-1,1));
+                if (player.DashStarted) spray.BeginDash(surface);
                 if (player.DashStarted && surface.Flow.Active)
                 {
                     dashReturn = true;
@@ -413,8 +413,9 @@ namespace WhatWaterBecomes
                 surface.Agitation = jumping ? motion*Mathf.Lerp(.2f,.57f,
                     Mathf.SmoothStep(0,1,(tuck-.68f)/.32f)) : motion;
                 Vector3 lag = jumping ? -.36f*bounce.Fall*contact.Current : default;
+                float clearance = airborne ? Mathf.Max(0,player.SoleY-player.TakeoffPoint.y) : 0;
                 surface.Update(Form==Character ? Ball : Form,t,jumping ? bounce : null,
-                               transform.InverseTransformVector(lag),dashForm,jumping ? jet : 1,airborne,returning);
+                               transform.InverseTransformVector(lag),dashForm,jumping ? jet : 1,clearance,returning);
                 if (showDrop && jet<1)
                 {
                     // Follow the actual underside, including its air dimple,
@@ -434,11 +435,6 @@ namespace WhatWaterBecomes
                     }
                     plant *= 1-jet*jet;
                 }
-                if (dashForm>.54f && phase<1)
-                {
-                    float retract = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.51f,.70f,phase));
-                    spray.Peel(surface,transform,player.Velocity,player.FloorY,dt,retract);
-                }
                 if (shed) spray.Shed(surface,transform,plant,player.Velocity,player.FloorY);
                 if (airborne && bounce.Fall>.28f && jet<.05f)
                     spray.Trail(surface,transform,plant,bounce.Fall,player.Velocity,player.FloorY,dt);
@@ -446,6 +442,12 @@ namespace WhatWaterBecomes
                 {
                     var world = transform.localToWorldMatrix;
                     if (collapse>0) world *= Matrix4x4.Scale(Vector3.one*(1-collapse));
+                    if (rushing && phase<1)
+                    {
+                        var dashWorld = world;
+                        dashWorld.m13 -= plant;
+                        spray.Peel(surface,dashWorld,player.Velocity,player.FloorY,dt,phase);
+                    }
                     spray.Emit(flow,surface.Vertices,world,dt);
                 }
             }
