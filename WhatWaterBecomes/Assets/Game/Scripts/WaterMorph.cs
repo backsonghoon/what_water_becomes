@@ -482,7 +482,7 @@ namespace WhatWaterBecomes
                 Vector3 lag = jumping ? -.36f*bounce.Fall*contact.Current : default;
                 float clearance = airborne ? Mathf.Max(0,player.SoleY-player.TakeoffPoint.y) : 0;
                 surface.Update(Form==Character ? Ball : Form,t,jumping ? bounce : null,
-                               transform.InverseTransformVector(lag),dashForm,jumping ? jet : 1,clearance,returning);
+                               transform.InverseTransformVector(lag),dashForm,jumping ? jet : 1,clearance,returning,phase);
                 if (showDrop && jet<1)
                 {
                     // Follow the actual underside, including its air dimple,

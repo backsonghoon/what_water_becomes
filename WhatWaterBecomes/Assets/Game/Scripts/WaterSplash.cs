@@ -63,10 +63,20 @@ namespace WhatWaterBecomes
         // The neck between them bows, pinches, then feeds the leading bead.
         struct Strand
         {
-            public Vector3 root, baseSpeed, tipSpeed, bow;
+            public Vector3 root, baseSpeed, tipSpeed, bow, tailOffset;
             public Vortex flow;
-            public float radius, age, life, floor, seed;
+            public float radius, age, life, floor, seed, cut;
+            public int pieces;
         }
+        // These small drops never spawn satellites or take a landing,
+        // spin or wall splash out of the shared drop budget.
+        struct Fragment
+        {
+            public Vector3 origin, velocity;
+            public float age, life, radius;
+        }
+        readonly Fragment[] fragments = new Fragment[1024];
+        int fragmentCount;
         struct Ringlet
         {
             public Vector3 point, normal;
@@ -85,8 +95,8 @@ namespace WhatWaterBecomes
         {
             public int jet;
             public float at, inward, across, draw;
-            public bool heavy;
-            public Vector3 previous, kick;
+            public bool heavy, snap;
+            public Vector3 previous, previousTail, kick;
         }
         // At most 19 strands and 37 smaller beads before satellites.
         readonly DashRelease[] releases = new DashRelease[19+37];
@@ -148,7 +158,7 @@ namespace WhatWaterBecomes
             system.properties = new MaterialPropertyBlock();
             system.properties.SetFloat("_Spray",1);
             system.fieldY = field.max.y;
-            system.fineSpray = new FineSpray(system,system.sprayMaterial,3*MaxDrops);
+            system.fineSpray = new FineSpray(system,system.sprayMaterial,3*MaxDrops+system.fragments.Length);
             system.Wake = new WaterWake(system,system.sprayMaterial,field);
             system.Landing = new LiquidSurface.Landing(system,system.sprayMaterial);
             return system;
@@ -323,7 +333,8 @@ namespace WhatWaterBecomes
         // The large drop and its connecting tube follow the same curved
         // flight. Randomness belongs to the launch, never the render loop.
         void Fling(Vector3 origin, Vector3 baseSpeed, Vector3 tipSpeed, float floor,
-                   float radius, float age=0, float draw=1, Vortex flow=default)
+                   float radius, float age=0, float draw=1, Vortex flow=default,
+                   bool fragment=false, Vector3 tailOffset=default)
         {
             if (draining || dropCount>=MaxDrops || origin.y<=floor || radius<.02f) return;
             float life = ReturnTime(origin,tipSpeed,floor,flow);
@@ -338,14 +349,113 @@ namespace WhatWaterBecomes
             {
                 float duration = Mathf.Min(.76f*life,Range(.14f,.255f)*Mathf.Sqrt(draw));
                 bead.neck = span.normalized*duration;
-                strands[strandCount++] = new Strand {
+                var strand = new Strand {
                     root=origin, baseSpeed=baseSpeed, tipSpeed=tipSpeed,
                     bow=across*Range(-.24f,.24f)+Vector3.up*Range(-.26f,.16f),
                     floor=floor, radius=radius, age=age, life=duration, seed=Range(0,6.28f), flow=flow
                 };
+                if (fragment)
+                {
+                    strand.tailOffset = tailOffset;
+                    strand.pieces = random.Next(2,4);
+                    strand.cut = Range(.34f,.51f);
+                    BreakStrand(strand);
+                    // The large cap of the tube feeds the spray as it
+                    // contracts. Only the smaller core continues to land.
+                    bead.radius *= .64f;
+                }
+                strands[strandCount++] = strand;
             }
             drops[dropCount++] = bead;
             if (Range(0,1)<.78f) Satellite(bead,across*Range(-1.9f,1.9f));
+        }
+
+        // Use the same bowed centreline for drawing and for the birth
+        // points of droplets, including cuts that fall between frames.
+        readonly struct StrandPath
+        {
+            readonly Vector3 start, curl;
+            readonly float wiggle, phase, floor;
+            public readonly Vector3 span, side;
+            public readonly float open;
+
+            public StrandPath(in Strand s, float t)
+            {
+                float age = s.life*t;
+                open = s.tailOffset.sqrMagnitude>0 ? 1 : Ease(0,.21f,t);
+                Vector3 tail = s.tailOffset+Offset(s.baseSpeed,age);
+                start = s.root+tail;
+                span = Offset(s.tipSpeed,age)-tail;
+                var axis = span.normalized;
+                side = Vector3.Cross(axis,Mathf.Abs(axis.y)<.91f ? Vector3.up : Vector3.right).normalized;
+                float length = span.magnitude;
+                // On the shortest pieces a tight bend would fold the
+                // rings back through one another as their ends round off.
+                float bend = s.pieces>1 ? .21f : .36f;
+                curl = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(s.bow,axis),bend*length)*open;
+                wiggle = Mathf.Min(.042f*open,(s.pieces>1 ? .032f : .068f)*length);
+                phase = s.seed-6*t;
+                floor = s.floor+.016f;
+            }
+
+            public Vector3 Sample(float u, out Vector3 tangent, out float bead)
+            {
+                float bow = 4*u*(1-u);
+                float wave = 12*u+phase;
+                float crest = Mathf.Cos(wave);
+                var sway = curl+side*(wiggle*Mathf.Sin(wave));
+                var p = start+span*u+bow*sway;
+                p.y = Mathf.Max(floor,p.y);
+                tangent = (span+4*(1-2*u)*sway+side*(12*bow*wiggle*crest)).normalized;
+                bead = .5f+.5f*crest;
+                return p;
+            }
+        }
+
+        void BreakStrand(in Strand s)
+        {
+            // First the narrow seams burst, then each short section sheds
+            // a finer spray from its centre at a slightly different time.
+            var path = new StrandPath(s,s.cut);
+            float age = s.life*s.cut;
+            for (int k=1; k<s.pieces; k++)
+            {
+                float u = (float)k/s.pieces;
+                var carry = Velocity(Vector3.Lerp(s.baseSpeed,s.tipSpeed,u),age);
+                Scatter(path.Sample(u,out _,out _),carry,s.floor,s.age-age,random.Next(4,8));
+            }
+            for (int k=0; k<s.pieces; k++)
+            {
+                float t = Range(.63f,.79f);
+                float u = (k+.5f)/s.pieces;
+                path = new StrandPath(s,t);
+                age = s.life*t;
+                var carry = Velocity(Vector3.Lerp(s.baseSpeed,s.tipSpeed,u),age);
+                Scatter(path.Sample(u,out _,out _),carry,s.floor,s.age-age,random.Next(3,6));
+            }
+        }
+
+        void Scatter(Vector3 origin, Vector3 carry, float floor, float age, int count)
+        {
+            float height = origin.y-floor;
+            if (draining || height<=0) return;
+            // Jitter equal bands on the sphere so even a small burst can
+            // throw beads above, below and to both sides of the moving jet.
+            float angle = Range(0,2*Mathf.PI);
+            for (int i=0; i<count && fragmentCount<fragments.Length; i++)
+            {
+                float y = 1-2*(i+Range(.06f,.94f))/count;
+                float r = Mathf.Sqrt(1-y*y);
+                angle += 2.4f+Range(-.39f,.39f);
+                var direction = new Vector3(r*Mathf.Cos(angle),y,r*Mathf.Sin(angle));
+                float size = Range(0,1);
+                var speed = carry*Range(.38f,.84f)+direction*(Range(3.6f,9.3f)*(1-.32f*size));
+                float life = Mathf.Min(TimeToFloor(height,speed),Range(.32f,.64f));
+                if (age>=life) continue;
+                fragments[fragmentCount++] = new Fragment {
+                    origin=origin, velocity=speed, age=age, life=life, radius=.019f+.041f*size*size
+                };
+            }
         }
 
         void DrawStrand(Strand s)
@@ -360,41 +470,50 @@ namespace WhatWaterBecomes
                 s.bow = frame.Rotate(s.bow);
             }
             float t = s.age/s.life;
-            float open = Ease(0,.21f,t);
-            float pinch = Ease(.43f,1,t);
-            var tail = Offset(s.baseSpeed,s.age);
-            var span = Offset(s.tipSpeed,s.age)-tail;
-            if (span.sqrMagnitude<.0025f) return;
-            var axis = span.normalized;
-            var side = Vector3.Cross(axis,Mathf.Abs(axis.y)<.91f ? Vector3.up : Vector3.right).normalized;
-            // Keep a compact neck on short jets, then let it sag as the
-            // heavier bead stretches it out. Never bend back past its root.
-            var curl = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(s.bow,axis),.36f*span.magnitude)*open;
-            var start = s.root+tail;
-            float wiggle = Mathf.Min(.042f*open,.068f*span.magnitude);
-            float radius = 1.18f*s.radius*open*(1-pinch);
-            int first = points.Count;
-            for (int i=0; i<=NeckRows+1; i++)
+            var path = new StrandPath(s,t);
+            if (path.span.sqrMagnitude<.0025f) return;
+            bool breaking = s.pieces>1;
+            bool split = breaking && t>=s.cut;
+            int parts = split ? s.pieces : 1;
+            // Align rings with both cut points on a three-way split. After
+            // the cut, divide the original ring budget among closed pieces.
+            int rows = !split && s.pieces==3 ? 11 : NeckRows/parts;
+            float close = breaking ? Ease(s.cut-.19f,s.cut,t) : 0;
+            float gap = split ? .47f*Ease(s.cut,.91f,t) : 0;
+            float pinch = breaking ? Ease(s.cut,.93f,t) : Ease(.43f,1,t);
+            float radius = 1.18f*s.radius*path.open*(1-pinch);
+            float limit = breaking ? .56f*path.span.magnitude*(1-2*gap)/s.pieces : 0;
+            int start = points.Count;
+            for (int k=0; k<parts; k++)
             {
-                float u = i/(NeckRows+1f);
-                float bow = 4*u*(1-u);
-                float wave = 12*u-6*t+s.seed;
-                var sway = curl+side*(wiggle*Mathf.Sin(wave));
-                var p = start+span*u+bow*sway;
-                p.y = Mathf.Max(s.floor+.016f,p.y);
-                if (i==0 || i==NeckRows+1) points.Add(p);
-                else
+                int first = points.Count;
+                for (int i=0; i<=rows+1; i++)
                 {
-                    var tangent = (span+4*(1-2*u)*sway+side*(12*bow*wiggle*Mathf.Cos(wave))).normalized;
-                    var up = Vector3.Cross(side,tangent).normalized;
-                    float bead = .5f+.5f*Mathf.Cos(wave);
-                    float cap = Mathf.Sqrt(Mathf.Clamp01(3.3f*bow));
-                    float r = radius*cap*(.91f-.56f*bow+.24f*bead*bead)*(1-.76f*pinch*bow);
-                    Ring(p,Vector3.Cross(tangent,up)*r,up*(.89f*r),circle);
+                    float q = i/(rows+1f);
+                    if (split) q = .5f-.5f*Mathf.Cos(Mathf.PI*q);
+                    float u = (k+Mathf.Lerp(gap,1-gap,q))/parts;
+                    var p = path.Sample(u,out var tangent,out float bead);
+                    if (i==0 || i==rows+1) points.Add(p);
+                    else
+                    {
+                        var up = Vector3.Cross(path.side,tangent).normalized;
+                        float bow = 4*u*(1-u);
+                        float cap = Mathf.Sqrt(Mathf.Clamp01(3.3f*bow));
+                        float r = radius*cap*(.91f-.56f*bow+.24f*bead*bead)*(1-.76f*pinch*bow);
+                        if (close>0)
+                        {
+                            // Before the cut each seam narrows to a point.
+                            // Its two new caps then pull apart along the arc.
+                            float local = split ? q : Mathf.Repeat(u*s.pieces,1);
+                            float rounded = Mathf.Sqrt(4*local*(1-local));
+                            r = Mathf.Lerp(r,rounded*Mathf.Min(limit,radius*(.68f+.16f*bead)),close);
+                        }
+                        Ring(p,Vector3.Cross(tangent,up)*r,up*(.89f*r),circle);
+                    }
                 }
+                Connect(first,rows,Sides);
             }
-            Connect(first,NeckRows,Sides);
-            for (int j=first; j<points.Count; j++) uv.Add(Vector2.right);
+            for (int j=start; j<points.Count; j++) uv.Add(Vector2.right);
         }
 
         // A returning glob leaves a tiny capillary ring and a short rebound.
@@ -812,10 +931,16 @@ namespace WhatWaterBecomes
                     angle *= .86f;
                     speed *= .91f;
                 }
+                // Each patch sheds its last, heavier tip at the instant
+                // of recoil. Earlier beads must leave while it still exists.
+                bool snap = i<jetCount;
+                int jet = snap ? i : random.Next(jetCount);
+                float cut = surface.DashSnap(jet);
                 releases[i] = new DashRelease {
-                    jet = i<jetCount ? i : random.Next(jetCount), heavy = strand,
-                    at = Mathf.Lerp(.20f,.69f,t), draw = stretch*Range(.53f,1.46f),
-                    inward = Range(-.14f,.19f+.46f*Ease(.42f,1,t)), across = Range(-.43f,.43f),
+                    jet = jet, heavy = strand, snap = snap,
+                    at = snap ? cut : Mathf.Lerp(.20f,cut,t), draw = stretch*Range(.53f,1.46f),
+                    inward = snap ? 0 : Range(-.14f,.19f+.46f*Ease(.42f,1,t)),
+                    across = snap ? Range(-.14f,.14f) : Range(-.43f,.43f),
                     kick = new Vector3(speed*Mathf.Cos(angle),speed*Mathf.Sin(angle),-Range(.6f,6.3f))
                 };
             }
@@ -832,9 +957,11 @@ namespace WhatWaterBecomes
                 ref var e = ref releases[i];
                 var lip = surface.DashLip(e.jet,e.inward,e.across);
                 var point = world.MultiplyPoint3x4(lip);
+                var tail = e.snap ? world.MultiplyVector(surface.DashLip(e.jet,.58f,e.across)-lip) : default;
                 if (phase<e.at)
                 {
                     e.previous = point;
+                    e.previousTail = tail;
                     continue;
                 }
                 float fraction = Mathf.InverseLerp(lastDash,phase,e.at);
@@ -849,10 +976,16 @@ namespace WhatWaterBecomes
                     float retract = Ease(.51f,.70f,e.at);
                     var tip = .084f*velocity+scatter;
                     var stem = velocity*(Range(.49f,.83f)+.28f*retract)+Vector3.up*Range(-.24f,2.42f);
-                    // Carry both ends outward together. Only their relative
-                    // velocity draws the short neck behind the leading bead.
-                    Fling(origin,Vector3.Lerp(tip,stem,.5f),tip,
-                          floorY,Range(.078f,.17f)*size*(1-.21f*retract),age,e.draw);
+                    // The snapped tip starts with a length of its own.
+                    // Carry its two ends closer together in flight.
+                    if (e.snap)
+                    {
+                        tail = Vector3.ClampMagnitude(Vector3.Lerp(e.previousTail,tail,fraction),.68f);
+                        Scatter(origin+tail,Vector3.Lerp(tip,stem,.27f),floorY,age,random.Next(9,16));
+                    }
+                    Fling(origin,Vector3.Lerp(tip,stem,e.snap ? .31f : .5f),tip,
+                          floorY,Range(.078f,.17f)*size*(1-.21f*retract),age,e.draw,
+                          fragment:true,tailOffset:tail);
                 }
                 else Drip(origin,scatter+Range(.03f,.27f)*velocity,
                           floorY,Range(.024f,.073f)*size,-age,e.draw);
@@ -1448,6 +1581,14 @@ namespace WhatWaterBecomes
             }
             strandCount = n;
             n = 0;
+            for (int i=0; i<fragmentCount; i++)
+            {
+                var f = fragments[i];
+                f.age += dt;
+                if (f.age<f.life) fragments[n++] = f;
+            }
+            fragmentCount = n;
+            n = 0;
             for (int i=0; i<ringCount; i++)
             {
                 var r = rings[i];
@@ -1502,7 +1643,7 @@ namespace WhatWaterBecomes
             Wake.Draw(clock);
             bool turning = spin.Age>.071f && spin.Age<spin.End+Coast;
             if (!turning && previousPhase>=1 && dropCount==0 && sheetCount==0 && filmCount==0 &&
-                strandCount==0 && ringCount==0)
+                strandCount==0 && ringCount==0 && fragmentCount==0)
             {
                 fineSpray.Draw();
                 if (display.enabled) display.enabled = false;
@@ -1586,6 +1727,17 @@ namespace WhatWaterBecomes
                 Bead(center,axis,r,ratio,full,round);
             }
 
+            for (int i=0; i<fragmentCount; i++)
+            {
+                ref var f = ref fragments[i];
+                if (f.age<=0) continue;
+                float r = f.radius*Ease(0,.012f,f.age)*(1-Ease(.54f,1,f.age/f.life));
+                if (r<.0006f) continue;
+                var v = Velocity(f.velocity,f.age);
+                float speed = v.magnitude;
+                fineSpray.Add(f.origin+Offset(f.velocity,f.age),speed>.01f ? v/speed : Vector3.down,
+                              r,1+.13f*speed*Mathf.Exp(-7*f.age));
+            }
             fineSpray.Draw();
             mesh.Clear();
             display.enabled = points.Count>0;

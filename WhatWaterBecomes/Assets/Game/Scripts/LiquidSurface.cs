@@ -33,7 +33,7 @@ namespace WhatWaterBecomes
         {
             public int row, side, rows, sides;
             public Vector3 reach, bend;
-            public float phase, delay, pinch, fork, split;
+            public float phase, delay, pinch, fork, split, snap;
         }
         readonly DashJet[] jets = new DashJet[6];
         int jetCount;
@@ -82,6 +82,11 @@ namespace WhatWaterBecomes
             {
                 ref var a = ref jets[k];
                 ref var b = ref jets[(k+1)%jetCount];
+                // Stagger the cuts across the outward stroke. Keep the
+                // strongest tip intact long enough to reach its full length.
+                float jitter = a.phase/(2*Mathf.PI);
+                a.snap = k==0 ? Mathf.Lerp(.44f,.55f,jitter)
+                    : Mathf.Lerp(.31f,.59f,(k-1+jitter)/(jetCount-1));
                 int gap = (b.side-a.side+Sides)%Sides;
                 int limit = Mathf.RoundToInt(.57f*gap);
                 a.sides = Mathf.Min(a.sides,limit);
@@ -216,6 +221,8 @@ namespace WhatWaterBecomes
         public Vector3 Bottom => RingCenter(1+3*Sides);
         public Vector3 TopPoint => RingCenter(Top-4*Sides);
 
+        public float DashSnap(int jet) => jets[jet].snap;
+
         // Sample both the drawn-out tip and the thinning shoulders of a jet.
         public Vector3 DashLip(int jet, float inward, float across)
         {
@@ -236,7 +243,8 @@ namespace WhatWaterBecomes
             Ease(start,peak,t)*(1-Ease(peak,end,t));
 
         public void Update(int form, float time, WaterBounce drop=null, Vector3 lag=default,
-                           float dash=0, float jet=1, float clearance=0, bool returning=false)
+                           float dash=0, float jet=1, float clearance=0, bool returning=false,
+                           float dashProgress=0)
         {
             if (form==Ball)
             {
@@ -261,7 +269,7 @@ namespace WhatWaterBecomes
                 PreserveVolume(0);
                 Mesh.SetUVs(1,Flow.Surf);
             }
-            if (dash>0) Dash(time,dash,jet,vertices,clearance);
+            if (dash>0) Dash(time,dash,jet,vertices,clearance,dashProgress);
             Mesh.vertices = dash>0 ? transient : vertices;
             Mesh.RecalculateNormals();
             Mesh.RecalculateBounds();
@@ -269,7 +277,7 @@ namespace WhatWaterBecomes
 
         // Keep the forehead, cheeks and belly together as a rounded leading
         // mass. Only the selected patches are pulled into the wake.
-        void Dash(float time, float amount, float jet, Vector3[] source, float clearance)
+        void Dash(float time, float amount, float jet, Vector3[] source, float clearance, float progress)
         {
             float pull = Ease(.12f,.96f,amount);
             float sink = Ease(0,.76f,amount);
@@ -313,7 +321,7 @@ namespace WhatWaterBecomes
                 }
             }
 
-            for (int k=0; k<jetCount; k++) PullJet(jets[k],time,amount,air);
+            for (int k=0; k<jetCount; k++) PullJet(jets[k],time,amount,air,progress);
             // Ease the entire underside up from the waterline, including
             // vertices on the shared boundary of neighbouring pulls.
             float sole = -1.12f-clearance;
@@ -325,10 +333,14 @@ namespace WhatWaterBecomes
             }
         }
 
-        void PullJet(DashJet jet, float time, float amount, float air)
+        void PullJet(DashJet jet, float time, float amount, float air, float progress)
         {
-            float pull = Ease(jet.delay,.99f,amount);
+            // The body stays closed. Draw the neck in, then recoil just this
+            // patch while the severed tip carries on in world space.
+            float recoil = Ease(jet.snap,jet.snap+.115f,progress);
+            float pull = Ease(jet.delay,.99f,amount)*(1-recoil);
             if (pull<=0) return;
+            float squeeze = Ease(jet.snap-.14f,jet.snap,progress)*(1-recoil);
             var root = transient[1+(jet.row-1)*Sides+jet.side];
             float phase = 16*time+jet.phase;
             float sway = Mathf.Sin(phase);
@@ -364,6 +376,7 @@ namespace WhatWaterBecomes
                     }
                     float arc = 4*t*(1-t);
                     float neck = jet.pinch*Pulse(.04f,.57f+.09f*roll,.96f,t);
+                    neck = Mathf.Lerp(neck,.94f,squeeze*Pulse(.14f,.565f,.87f,t));
                     float cap = Ease(.64f,.97f,t);
                     int index = first+(jet.side+j+Sides)%Sides;
                     Vector3 offset = transient[index]-root;
