@@ -111,6 +111,7 @@ namespace WhatWaterBecomes
             // The scene-root particle system outlives its emitter.
             if (spray) spray.StopEmitting();
             if (surface == null) return;
+            surface.Flow.Dispose();
             GetComponent<MeshFilter>().sharedMesh = null;
             if (Application.IsPlaying(gameObject)) Destroy(surface.Mesh);
             else DestroyImmediate(surface.Mesh);

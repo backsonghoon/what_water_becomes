@@ -1,4 +1,6 @@
 using System.Collections.Generic;
+using Unity.Burst;
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -369,10 +371,15 @@ namespace WhatWaterBecomes
         // The course consists of static, convex walls and posts. Scan their
         // footprints once at the waterline. Each open cell stores just the
         // weight of its solid neighbours in the nine-point stencil.
-        sealed class Boundary
+        struct Boundary
         {
             public const byte Solid = byte.MaxValue;
-            readonly byte[] cells;
+            NativeArray<byte> cells;
+            public bool Created => cells.IsCreated;
+            public void Dispose()
+            {
+                if (cells.IsCreated) cells.Dispose();
+            }
             readonly int x0, z0, width, height;
 
             public Boundary(Bounds field)
@@ -390,7 +397,7 @@ namespace WhatWaterBecomes
                 z0 = Mathf.FloorToInt(area.min.z/Cell)-2;
                 width = Mathf.CeilToInt(area.max.x/Cell)-x0+3;
                 height = Mathf.CeilToInt(area.max.z/Cell)-z0+3;
-                cells = new byte[width*height];
+                cells = new NativeArray<byte>(width*height,Allocator.Persistent);
                 foreach (var obstacle in obstacles)
                 {
                     if (obstacle is CharacterController) continue;
@@ -438,45 +445,62 @@ namespace WhatWaterBecomes
             }
         }
 
+        // Only the binding refers to a Unity object. The numerical grid and
+        // visible mesh can be updated in Burst without touching the collider.
         sealed class Surface
+        {
+            public Collider support;
+            public Grid grid;
+            public Surface(Boundary boundary) => grid = new Grid(boundary);
+        }
+
+        [BurstCompile]
+        struct Grid
         {
             // Addresses wrap, world positions do not. Leave a dry guard
             // band so a far edge can never feed the opposite side.
             readonly int pitch, mask;
-            readonly int[] indices;
+            NativeArray<int> indices;
             readonly Boundary boundary;
-            float[] now, past;
-            readonly float[] foam, shore;
+            NativeArray<float> now, past, foam, shore;
             int left, right, bottom, top, minX, maxX, minZ, maxZ;
             float level;
-            Collider support;
             public bool Active => left<=right;
 
-            public Surface(Boundary boundary)
+            public Grid(Boundary boundary)
             {
+                this = default;
                 this.boundary = boundary;
-                pitch = boundary==null ? 128 : 256;
+                pitch = boundary.Created ? 256 : 128;
                 mask = pitch-1;
-                indices = new int[2*(pitch+2)];
-                now = new float[pitch*pitch];
-                past = new float[now.Length];
-                foam = new float[now.Length];
-                if (boundary==null) shore = new float[now.Length];
+                indices = new NativeArray<int>(2*(pitch+2),Allocator.Persistent);
+                now = new NativeArray<float>(pitch*pitch,Allocator.Persistent);
+                past = new NativeArray<float>(now.Length,Allocator.Persistent);
+                foam = new NativeArray<float>(now.Length,Allocator.Persistent);
+                if (!boundary.Created) shore = new NativeArray<float>(now.Length,Allocator.Persistent);
                 left = 1;
+            }
+
+            public void Dispose()
+            {
+                indices.Dispose();
+                now.Dispose();
+                past.Dispose();
+                foam.Dispose();
+                if (shore.IsCreated) shore.Dispose();
             }
 
             int At(int x, int z) => (z&mask)*pitch+(x&mask);
 
-            public bool Fits(Collider deck, int x, int z)
+            public bool Fits(bool platform, int x, int z)
             {
-                if ((shore!=null)!=(deck!=null)) return false;
-                return !Active || (support==deck && x>right-pitch+22 && x<left+pitch-22 &&
-                                    z>top-pitch+22 && z<bottom+pitch-22);
+                if (shore.IsCreated!=platform) return false;
+                return !Active || (x>right-pitch+22 && x<left+pitch-22 &&
+                                   z>top-pitch+22 && z<bottom+pitch-22);
             }
 
             public void Bind(Collider deck, Bounds bounds)
             {
-                support = deck;
                 level = bounds.max.y;
                 float margin = deck ? .29f : .09f;
                 minX = Mathf.CeilToInt((bounds.min.x-margin)/Cell);
@@ -561,9 +585,9 @@ namespace WhatWaterBecomes
 
             void Inject(int x, int z, float h, float speed, float air)
             {
-                if (boundary!=null && boundary.Weight(x,z)==Boundary.Solid) return;
+                if (boundary.Created && boundary.Weight(x,z)==Boundary.Solid) return;
                 int i = At(x,z);
-                float wet = shore==null ? 1 : shore[i];
+                float wet = !shore.IsCreated ? 1 : shore[i];
                 if (wet<=0) return;
                 now[i] += wet*h;
                 past[i] += wet*(h-speed*Step)/Loss;
@@ -571,7 +595,12 @@ namespace WhatWaterBecomes
                 Include(x,z);
             }
 
-            public void Advance()
+            // Direct calls are synchronous. All substeps see the previous
+            // swap and the render mesh reads the last completed time slice.
+            [BurstCompile]
+            public static void Advance(ref Grid grid) => grid.Integrate();
+
+            void Integrate()
             {
                 // Centred shallow-water wave equation h_tt = g D laplacian(h)
                 // with exponential amplitude loss. Fixed dt keeps the 2D
@@ -595,12 +624,12 @@ namespace WhatWaterBecomes
                         float diagonal = now[north+west]+now[north+east]+now[south+west]+now[south+east];
                         // Zero normal flux at a wall. Instead of sampling
                         // across the wall, mirror this cell at the boundary.
-                        int mirror = boundary==null ? 0 : boundary.Weight(x,z);
+                        int mirror = !boundary.Created ? 0 : boundary.Weight(x,z);
                         if (mirror==Boundary.Solid) continue;
                         float lap = (4*axial+diagonal-(20-mirror)*h)*(1f/6);
                         float next = Loss*(2*h-Loss*past[i]+Courant2*lap);
                         float bubbles = Mathf.Max(foam[i]*FoamLoss,Mathf.Clamp01(-lap*3.3f-.031f));
-                        if (shore!=null)
+                        if (shore.IsCreated)
                         {
                             next *= shore[i];
                             bubbles *= shore[i];
@@ -621,7 +650,7 @@ namespace WhatWaterBecomes
                 past = swap;
             }
 
-            int Vertex(WaterWake wake, int x, int z, int slot)
+            int Vertex(ref Buffer wake, int x, int z, int slot)
             {
                 if (indices[slot]!=0) return indices[slot]-1;
                 int i = At(x,z);
@@ -629,8 +658,8 @@ namespace WhatWaterBecomes
                 float sx = (now[At(x+1,z)]-now[At(x-1,z)])*(.5f/Cell);
                 float sz = (now[At(x,z+1)]-now[At(x,z-1)])*(.5f/Cell);
                 float y = level+.013f+Mathf.Max(0,h);
-                if (shore!=null) y -= .17f*(1-shore[i]);
-                int n = wake.vertices.Count;
+                if (shore.IsCreated) y -= .17f*(1-shore[i]);
+                int n = wake.vertices.Length;
                 wake.vertices.Add(new Vector3(x*Cell,y,z*Cell));
                 wake.normals.Add(new Vector3(-sx,1,-sz).normalized);
                 wake.uv.Add(new Vector2(h,foam[i]));
@@ -640,16 +669,19 @@ namespace WhatWaterBecomes
 
             bool Visible(int i) => Mathf.Abs(now[i])+.04f*foam[i]>.00115f;
 
-            public void Append(WaterWake wake)
+            [BurstCompile]
+            public static void Append(ref Grid grid, ref Buffer wake) => grid.Triangulate(ref wake);
+
+            void Triangulate(ref Buffer wake)
             {
                 // Keep faint waves in the solver for interference, but only
                 // submit quads with a visible corner. Share two rows of indices.
                 int stride = pitch+2;
-                System.Array.Clear(indices,0,stride);
+                for (int j=0; j<stride; j++) indices[j] = 0;
                 int low = 0, high = stride;
                 for (int z=bottom-1; z<=top; z++)
                 {
-                    System.Array.Clear(indices,high,right-left+3);
+                    for (int k=0; k<right-left+3; k++) indices[high+k] = 0;
                     int row = (z&mask)*pitch, north = ((z+1)&mask)*pitch;
                     bool prev = false;
                     for (int x=left-1; x<=right; x++)
@@ -659,10 +691,10 @@ namespace WhatWaterBecomes
                         if (prev || wet)
                         {
                             int j = x-left+1;
-                            int a = Vertex(wake,x,z,low+j);
-                            int b = Vertex(wake,x+1,z,low+j+1);
-                            int c = Vertex(wake,x,z+1,high+j);
-                            int d = Vertex(wake,x+1,z+1,high+j+1);
+                            int a = Vertex(ref wake,x,z,low+j);
+                            int b = Vertex(ref wake,x+1,z,low+j+1);
+                            int c = Vertex(ref wake,x,z+1,high+j);
+                            int d = Vertex(ref wake,x+1,z+1,high+j+1);
                             wake.faces.Add(a); wake.faces.Add(c); wake.faces.Add(b);
                             wake.faces.Add(b); wake.faces.Add(c); wake.faces.Add(d);
                         }
@@ -675,10 +707,38 @@ namespace WhatWaterBecomes
         }
 
         readonly List<Surface> surfaces = new List<Surface>(4);
-        readonly List<Vector3> vertices = new List<Vector3>(16384);
-        readonly List<Vector3> normals = new List<Vector3>(16384);
-        readonly List<Vector2> uv = new List<Vector2>(16384);
-        readonly List<int> faces = new List<int>(49152);
+        struct Buffer
+        {
+            public NativeList<Vector3> vertices, normals;
+            public NativeList<Vector2> uv;
+            public NativeList<int> faces;
+
+            public void Create()
+            {
+                vertices = new NativeList<Vector3>(16384,Allocator.Persistent);
+                normals = new NativeList<Vector3>(16384,Allocator.Persistent);
+                uv = new NativeList<Vector2>(16384,Allocator.Persistent);
+                faces = new NativeList<int>(6*16384,Allocator.Persistent);
+            }
+
+            public void Clear()
+            {
+                vertices.Clear();
+                normals.Clear();
+                uv.Clear();
+                faces.Clear();
+            }
+
+            public void Dispose()
+            {
+                vertices.Dispose();
+                normals.Dispose();
+                uv.Dispose();
+                faces.Dispose();
+            }
+        }
+
+        Buffer buffer;
         readonly MeshRenderer display;
         readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
         readonly Mesh mesh;
@@ -709,6 +769,9 @@ namespace WhatWaterBecomes
 
         public void Dispose()
         {
+            foreach (var surface in surfaces) surface.grid.Dispose();
+            boundary.Dispose();
+            if (buffer.vertices.IsCreated) buffer.Dispose();
             if (mesh) Object.Destroy(mesh);
         }
 
@@ -718,17 +781,19 @@ namespace WhatWaterBecomes
             Surface free = null;
             foreach (var surface in surfaces)
             {
-                if (!surface.Fits(deck,x,z)) continue;
-                if (surface.Active) return surface;
+                if (surface.grid.Active && surface.support!=deck) continue;
+                if (!surface.grid.Fits(deck!=null,x,z)) continue;
+                if (surface.grid.Active) return surface;
                 free = surface;
             }
             if (free==null)
             {
-                if (!deck && boundary==null) boundary = new Boundary(field);
-                free = new Surface(deck ? null : boundary);
+                if (!deck && !boundary.Created) boundary = new Boundary(field);
+                free = new Surface(deck ? default : boundary);
                 surfaces.Add(free);
             }
-            free.Bind(deck,bounds);
+            free.support = deck;
+            free.grid.Bind(deck,bounds);
             return free;
         }
 
@@ -756,7 +821,7 @@ namespace WhatWaterBecomes
                 float surge = 1+.27f*Mathf.Sin(3*a+phase)+.17f*Mathf.Cos(7*a-phase)
                               +.09f*Mathf.Cos(11*a+phase);
                 float amplitude = .069f*force*(.46f+.54f*alignment)*surge;
-                surface.Displace(point+dir*(radius+.32f*(surge-1)),dir,amplitude,.19f);
+                surface.grid.Displace(point+dir*(radius+.32f*(surge-1)),dir,amplitude,.19f);
             }
             Active = true;
         }
@@ -766,7 +831,7 @@ namespace WhatWaterBecomes
             if (radius<.075f || speed<.5f) return;
             var surface = Waterline(hit.point,hit.collider);
             if (surface==null) return;
-            surface.Dent(hit.point,radius,speed);
+            surface.grid.Dent(hit.point,radius,speed);
             Active = true;
         }
 
@@ -812,7 +877,7 @@ namespace WhatWaterBecomes
                     }
                     var source = at+forward*(.17f+.052f*chop)+side*offset;
                     float pulse = 1+.31f*swell+.16f*chop+.11f*Mathf.Cos(14*distance+sign);
-                    emitting.Displace(source,side,pressure*pulse,width);
+                    emitting.grid.Displace(source,side,pressure*pulse,width);
 
                     // The lighter, broken pressure wave from the trailing
                     // edge catches the inside of the spreading bow wave.
@@ -821,7 +886,7 @@ namespace WhatWaterBecomes
                     {
                         var aft = at-forward*(.48f+.22f*rush)+side*(offset*.72f);
                         var outward = (side-.32f*forward).normalized;
-                        emitting.Displace(aft,outward,pressure*.47f*wash,.143f);
+                        emitting.grid.Displace(aft,outward,pressure*.47f*wash,.143f);
                     }
                     if (nextFleck<=0 && spray.Range(0,1)<.78f)
                     {
@@ -846,9 +911,9 @@ namespace WhatWaterBecomes
                 Active = false;
                 foreach (var surface in surfaces)
                 {
-                    if (!surface.Active) continue;
-                    surface.Advance();
-                    Active |= surface.Active;
+                    if (!surface.grid.Active) continue;
+                    Grid.Advance(ref surface.grid);
+                    Active |= surface.grid.Active;
                 }
             }
             if (motion!=Vector3.zero && dt>0)
@@ -864,19 +929,17 @@ namespace WhatWaterBecomes
         public void Draw(float time)
         {
             if (!Active && !display.enabled) return;
-            vertices.Clear();
-            normals.Clear();
-            uv.Clear();
-            faces.Clear();
+            if (!buffer.vertices.IsCreated) buffer.Create();
+            buffer.Clear();
             foreach (var surface in surfaces)
-                if (surface.Active) surface.Append(this);
+                if (surface.grid.Active) Grid.Append(ref surface.grid,ref buffer);
             mesh.Clear();
-            display.enabled = faces.Count>0;
+            display.enabled = buffer.faces.Length>0;
             if (!display.enabled) return;
-            mesh.SetVertices(vertices);
-            mesh.SetNormals(normals);
-            mesh.SetUVs(0,uv);
-            mesh.SetTriangles(faces,0);
+            mesh.SetVertices(buffer.vertices.AsArray());
+            mesh.SetNormals(buffer.normals.AsArray());
+            mesh.SetUVs(0,buffer.uv.AsArray());
+            mesh.SetIndices(buffer.faces.AsArray(),MeshTopology.Triangles,0);
             properties.SetFloat("_Clock",time);
             display.SetPropertyBlock(properties);
         }

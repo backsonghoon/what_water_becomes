@@ -137,7 +137,7 @@ namespace WhatWaterBecomes
         public Mesh Mesh { get; }
         public Vector3[] Vertices => vertices;
         public float Agitation { get; set; } = 1;
-        public WaterWaves Flow { get; } = new WaterWaves(Top+1,Sides);
+        public WaterWaves Flow { get; } = new WaterWaves(Sides);
         public void BeginWave(float time) => Flow.Begin(vertices,time);
 
         static LiquidSurface()
@@ -259,7 +259,7 @@ namespace WhatWaterBecomes
             {
                 Flow.Deform(vertices,circle,angular,sphere,returning);
                 PreserveVolume(0);
-                Mesh.uv2 = Flow.Surf;
+                Mesh.SetUVs(1,Flow.Surf);
             }
             if (dash>0) Dash(time,dash,jet,vertices,clearance);
             Mesh.vertices = dash>0 ? transient : vertices;
@@ -404,6 +404,14 @@ namespace WhatWaterBecomes
                 mesh = new Mesh { name = "Splash crown", hideFlags = HideFlags.DontSave };
                 mesh.MarkDynamic();
                 var indices = Topology(Rows,out var uv);
+                // The disc rolls back on itself. Both sides share the same
+                // material point all the way around the rim, without a UV seam.
+                for (int i=1; i<Rows; i++)
+                {
+                    float r = Mathf.Sin(Mathf.PI*i/Rows);
+                    for (int j=0; j<Sides; j++) uv[1+(i-1)*Sides+j] = circle[j]*r;
+                }
+                uv[^1] = Vector2.zero;
                 mesh.vertices = points;
                 mesh.uv = uv;
                 mesh.triangles = indices;
@@ -504,6 +512,7 @@ namespace WhatWaterBecomes
                 mesh.RecalculateNormals();
                 mesh.RecalculateBounds();
                 properties.SetFloat("_Clock",time+age);
+                properties.SetFloat("_Breakage",scale*Ease(.009f,.094f,t)*(1-Ease(.126f,RecoveryTime,t)));
                 display.SetPropertyBlock(properties);
             }
 

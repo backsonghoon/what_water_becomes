@@ -106,10 +106,12 @@ namespace WhatWaterBecomes
         static readonly Vector2[] smallRing = Circle(SmallSides), largeRing = Circle(LargeSides);
         readonly List<Vector3> points = new List<Vector3>(MaxVertices);
         readonly List<Vector2> uv = new List<Vector2>(MaxVertices);
-        readonly List<int> faces = new List<int>(MaxVertices*6);
+        readonly ushort[] faces = new ushort[MaxVertices*6];
+        int indexCount;
         int sheetCount, dropCount;
         float previousPhase = 1;
 
+        FineSpray fineSpray;
         Mesh mesh;
         MeshRenderer display;
         Material sprayMaterial;
@@ -141,6 +143,7 @@ namespace WhatWaterBecomes
             system.properties = new MaterialPropertyBlock();
             system.properties.SetFloat("_Spray",1);
             system.fieldY = field.max.y;
+            system.fineSpray = new FineSpray(system,system.sprayMaterial,3*MaxDrops);
             system.Wake = new WaterWake(system,system.sprayMaterial,field);
             system.Landing = new LiquidSurface.Landing(system,system.sprayMaterial);
             return system;
@@ -149,6 +152,7 @@ namespace WhatWaterBecomes
         void OnDestroy()
         {
             foreach (var stain in coatings) stain.Clear();
+            fineSpray?.Dispose();
             Wake?.Dispose();
             Landing?.Dispose();
             if (sprayMaterial) Destroy(sprayMaterial);
@@ -374,7 +378,7 @@ namespace WhatWaterBecomes
                 }
             }
             Connect(first,NeckRows,Sides);
-            for (int j=first; j<points.Count; j++) uv.Add(Vector2.one);
+            for (int j=first; j<points.Count; j++) uv.Add(Vector2.right);
         }
 
         // A returning glob leaves a tiny capillary ring and a short rebound.
@@ -412,8 +416,8 @@ namespace WhatWaterBecomes
                 int a = first+3*j, b = first+3*((j+1)%RingSides);
                 for (int k=0; k<2; k++,a++,b++)
                 {
-                    faces.Add(a); faces.Add(b); faces.Add(a+1);
-                    faces.Add(a+1); faces.Add(b); faces.Add(b+1);
+                    Triangle(a,b,a+1);
+                    Triangle(a+1,b,b+1);
                 }
             }
             for (int j=first; j<points.Count; j++)
@@ -761,34 +765,58 @@ namespace WhatWaterBecomes
 
         // A radially spreading sheet in the actual plane of impact. The rolled
         // edge breaks away into the room, while the inner film drains down.
-        static Vector3 WallPoint(WallFilm film, float age, int j, float r, float depth)
+        // The same angular ripples run across every row of the film.
+        // Cache them once per direction, and the spread once per row.
+        readonly Vector2[] folds = new Vector2[FilmSides];
+
+        static Vector2 Fold(in WallFilm film, float age, int j)
         {
-            var hit = film.hit;
-            var dir = edgeRing[j];
             float angle = 2*Mathf.PI*j/FilmSides;
-            float spread = 1-Mathf.Pow(1-Mathf.Clamp01(age/.162f),3);
-            float drain = Ease(.15f,FilmLife,age);
             float phase = film.seed+age*4.6f;
             float roll = Mathf.Sin(4*angle+phase)+.61f*Mathf.Cos(7*angle-phase);
             float fold = Mathf.Sin(11*angle+.8f*roll-phase)+.48f*Mathf.Sin(18*angle+phase);
-            float curl = Ease(.57f,1,r)*spread;
-            float width = (.32f+spread*(1.08f+1.19f*hit.energy)*film.reach)*(1-drain);
-            float radius = width*r*(1+.074f*roll+curl*(.098f*fold+.073f*roll));
-            // The two shoulders climb and tip outwards. The thin necks
-            // between them collapse first, leaving curling lips and rivulets.
-            float x = dir.x*radius*(1.07f-.11f*dir.y)+hit.tangent*width*(.32f+.44f*r)*spread;
-            float shoulder = dir.x*dir.x*curl;
-            float y = dir.y*radius*(.92f+.10f*dir.y)+.48f*shoulder+.21f*spread-7.2f*age*age;
-            float lift = .072f+.38f*(1-r*r)*(1-spread)+curl*(.18f+.095f*roll+.093f*fold);
-            float thickness = .052f+.17f*(1-r*r)+.062f*curl;
-            float z = .025f+Mathf.Max(0,lift+depth*thickness)*(1-drain);
-            return OnWall(film,x,y,z);
+            return new Vector2(roll,fold);
         }
+
+        readonly struct WallBand
+        {
+            readonly float curl, reach, push, rise, fall, lift, width, fade;
+
+            public WallBand(in WallFilm film, float age, float r, float depth)
+            {
+                float spread = 1-Mathf.Pow(1-Mathf.Clamp01(age/.162f),3);
+                fade = 1-Ease(.15f,FilmLife,age);
+                curl = Ease(.57f,1,r)*spread;
+                float radius = (.32f+spread*(1.08f+1.19f*film.hit.energy)*film.reach)*fade;
+                reach = radius*r;
+                push = film.hit.tangent*radius*(.32f+.44f*r)*spread;
+                rise = .21f*spread;
+                fall = 7.2f*age*age;
+                lift = .072f+.38f*(1-r*r)*(1-spread);
+                width = depth*(.052f+.17f*(1-r*r)+.062f*curl);
+            }
+
+            public Vector3 Point(in WallFilm film, int j, Vector2 wave)
+            {
+                var dir = edgeRing[j];
+                float radius = reach*(1+.074f*wave.x+curl*(.098f*wave.y+.073f*wave.x));
+                // The two shoulders climb and tip outwards. The thin necks
+                // between them collapse first, leaving curling lips and rivulets.
+                float x = dir.x*radius*(1.07f-.11f*dir.y)+push;
+                float shoulder = dir.x*dir.x*curl;
+                float y = dir.y*radius*(.92f+.10f*dir.y)+.48f*shoulder+rise-fall;
+                float height = lift+curl*(.18f+.095f*wave.x+.093f*wave.y);
+                return OnWall(film,x,y,.025f+Mathf.Max(0,height+width)*fade);
+            }
+        }
+
+        static Vector3 WallLip(in WallFilm film, float age, int j, float depth) =>
+            new WallBand(film,age,1,depth).Point(film,j,Fold(film,age,j));
 
         // Unroll the bottom of the impact onto the floor around a quarter
         // turn. The film, its pressure fronts and their launch points share
         // this coordinate system, including the bend around a round post.
-        static Vector3 OnWall(WallFilm film, float x, float y, float z)
+        static Vector3 OnWall(in WallFilm film, float x, float y, float z)
         {
             var hit = film.hit;
             const float turn = TurnRadius;
@@ -926,7 +954,7 @@ namespace WhatWaterBecomes
                 Vector2 dir = edgeRing[j];
                 bool mist = i%3==0;
                 float release = mist ? Range(.002f,.043f) : Range(.046f,.226f);
-                var origin = WallPoint(film,release,j,1,0);
+                var origin = WallLip(film,release,j,0);
                 float speed = (mist ? Range(7.6f,14.8f) : Range(2.4f,7.3f))*power;
                 var normal = WallNormal(hit,origin);
                 var across = Vector3.Cross(Vector3.up,normal);
@@ -968,7 +996,7 @@ namespace WhatWaterBecomes
             {
                 int j = (start+Mathf.FloorToInt((i+Range(.05f,.95f))*FilmSides/heavy))%FilmSides;
                 float release = Range(.026f,.181f);
-                var root = WallPoint(film,release,j,1,.33f);
+                var root = WallLip(film,release,j,.33f);
                 var normal = WallNormal(hit,root);
                 var across = Vector3.Cross(Vector3.up,normal);
                 var dir = edgeRing[j];
@@ -1002,15 +1030,17 @@ namespace WhatWaterBecomes
         void DrawWall(WallFilm film, int rows)
         {
             float pulse = 2+.36f*(1-Ease(.012f,.152f,film.age));
+            for (int j=0; j<FilmSides; j++) folds[j] = Fold(film,film.age,j);
             int first = points.Count;
             for (int i=0; i<=rows+1; i++)
             {
                 float a = i*Mathf.PI/(rows+1);
                 float r = Mathf.Sin(a), depth = Mathf.Cos(a);
                 int count = i==0 || i==rows+1 ? 1 : FilmSides;
+                var band = new WallBand(film,film.age,r,depth);
                 for (int j=0; j<count; j++)
                 {
-                    points.Add(WallPoint(film,film.age,j,r,depth));
+                    points.Add(band.Point(film,j,folds[j]));
                     uv.Add(new Vector2(pulse,r));
                 }
             }
@@ -1098,8 +1128,8 @@ namespace WhatWaterBecomes
                     points.Add(OnWall(film,p.x+dir.x*r,p.y+dir.y*r,Mathf.Max(.004f,z)));
                     uv.Add(new Vector2(4+.41f*section.x,foam*(.77f+.23f*section.y)));
                     int next = (k+1)%Sides;
-                    faces.Add(a+k); faces.Add(b+k); faces.Add(a+next);
-                    faces.Add(a+next); faces.Add(b+k); faces.Add(b+next);
+                    Triangle(a+k,b+k,a+next);
+                    Triangle(a+next,b+k,b+next);
                 }
             }
         }
@@ -1219,6 +1249,7 @@ namespace WhatWaterBecomes
             if (previousPhase>=1 && dropCount==0 && sheetCount==0 && filmCount==0 &&
                 strandCount==0 && ringCount==0)
             {
+                fineSpray.Draw();
                 if (display.enabled) display.enabled = false;
                 if (mesh.vertexCount!=0) mesh.Clear();
                 if (draining && !drying && !Wake.Active && !Landing.Active) Destroy(gameObject);
@@ -1227,7 +1258,7 @@ namespace WhatWaterBecomes
 
             points.Clear();
             uv.Clear();
-            faces.Clear();
+            indexCount = 0;
             for (int i=0; i<Jets; i++)
                 if (jets[i].attached) DrawSheet(jets[i].lip);
             for (int i=0; i<sheetCount; i++) DrawSheet(sheets[i]);
@@ -1253,7 +1284,11 @@ namespace WhatWaterBecomes
                 if (d.age<=0) continue;
                 float r = d.radius*Ease(0,.021f,d.age)*(1-Ease(d.settle ? .90f : .67f,1,d.age/d.life));
                 if (r<.0006f) continue;
-                Vector3 v = Velocity(d.velocity,d.age);
+                Mist(d);
+                float drag = Mathf.Exp(-Drag*d.age);
+                Vector3 relative = d.velocity-terminal;
+                Vector3 v = terminal+relative*drag;
+                Vector3 center = d.origin+(terminal*d.age+relative*((1-drag)/Drag));
                 float speed = v.magnitude;
                 float pull = d.stretch*Mathf.Exp(-10*d.age);
                 float ratio = 1+pull+.046f*speed+.24f*Mathf.Sin(31*d.age+46*d.radius)*Mathf.Exp(-4*d.age);
@@ -1267,22 +1302,62 @@ namespace WhatWaterBecomes
                         axis = Vector3.Slerp(d.neck/cut,axis,Ease(.42f*cut,cut,d.age));
                     ratio = 1+.64f*(ratio-1);
                 }
+                // Choose once by launch radius. A shrinking bead must not
+                // jump between representations as its neck pinches off.
+                if (!d.settle && d.radius<=.065f)
+                {
+                    fineSpray.Add(center,axis,r,ratio);
+                    continue;
+                }
                 bool round = r>.08f && spare>=BulbVerts-SmallVerts;
                 bool full = r>.04f && spare>=LargeVerts-SmallVerts;
                 spare -= round ? BulbVerts-SmallVerts : full ? LargeVerts-SmallVerts : 0;
-                Bead(d.origin+Offset(d.velocity,d.age),axis,r,ratio,full,round);
+                Bead(center,axis,r,ratio,full,round);
             }
 
+            fineSpray.Draw();
             mesh.Clear();
             display.enabled = points.Count>0;
             if (!display.enabled) return;
             mesh.SetVertices(points);
             mesh.SetUVs(0,uv);
-            mesh.SetTriangles(faces,0,false);
+            mesh.SetIndices(faces,0,indexCount,MeshTopology.Triangles,0,false);
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
             properties.SetFloat("_Clock",clock);
             display.SetPropertyBlock(properties);
+        }
+
+        // Fast jets shed two much lighter beads. Evaluate them from the
+        // parent's immutable release state: no random draws per frame, no
+        // new collisions, and no change to the next dash or its trajectory.
+        void Mist(in Drop d)
+        {
+            if (d.age>.25f || d.radius<.022f || d.velocity.sqrMagnitude<8) return;
+            float energy = Mathf.Clamp01((d.velocity.sqrMagnitude-8)/32);
+            float seed = d.radius*317+d.stretch*12.3f;
+            float life = Mathf.Min(d.life,.16f+.09f*Mathf.Repeat(seed,1));
+            if (d.age>=life) return;
+            float radius = (.008f+.010f*energy)*Ease(0,.023f,d.age)*(1-Ease(.45f,1,d.age/life));
+            if (radius<.001f) return;
+
+            // Smaller droplets lose momentum faster. Use the same gravity
+            // as their parent and integrate their linear drag analytically.
+            float decay = Mathf.Exp(-4*d.age);
+            float travel = (1-decay)*.25f;
+            var fall = Vector3.down*4.5f;
+            var center = d.origin+fall*d.age;
+            for (int i=0; i<2; i++)
+            {
+                Vector3 scatter = new Vector3(Mathf.Sin(seed),Mathf.Cos(1.63f*seed),Mathf.Cos(seed));
+                var velocity = d.velocity-fall+scatter*(.73f+2.08f*energy);
+                var v = fall+velocity*decay;
+                float speed = v.magnitude;
+                fineSpray.Add(center+velocity*travel,speed>.01f ? v/speed : Vector3.down,
+                              radius,1+.128f*speed);
+                radius *= .69f;
+                seed = seed*1.37f+1.3f;
+            }
         }
 
         void Break(int index, float p, float dt, float[] rim, Vector3[] body, in Matrix4x4 world)
@@ -1506,7 +1581,16 @@ namespace WhatWaterBecomes
                 DrawFork(s,1);
                 DrawFork(s,-1);
             }
-            for (int i=first; i<points.Count; i++) uv.Add(Vector2.one);
+            // Pack the distance along the sheet with its material label.
+            // Foam gathers at the lip and follows both tips of a fork.
+            uv.Add(Vector2.right);
+            for (int i=1; i<=rows; i++)
+            {
+                float u = i/(rows+1f);
+                var label = new Vector2(1,u*u);
+                for (int j=0; j<Sides; j++) uv.Add(label);
+            }
+            while (uv.Count<points.Count) uv.Add(Vector2.one);
         }
 
         void Bead(Vector3 center, Vector3 direction, float r, float ratio, bool full, bool round=false)
@@ -1547,13 +1631,24 @@ namespace WhatWaterBecomes
             points.Add(center+axis);
             if (round) Connect(first,BulbRows,BulbSides);
             else Connect(first,full ? 3 : 2,full ? LargeSides : SmallSides);
-            for (int i=first; i<points.Count; i++) uv.Add(Vector2.zero);
+            // Match the optical width of the smaller, projected droplets.
+            var label = new Vector2(0,r);
+            for (int i=first; i<points.Count; i++) uv.Add(label);
         }
 
         void Ring(Vector3 center, Vector3 a, Vector3 b, Vector2[] ring)
         {
             for (int i=0; i<ring.Length; i++)
                 points.Add(center+ring[i].x*a+ring[i].y*b);
+        }
+
+        // A closed strip needs fewer than two triangles per vertex. Fill
+        // the reusable 16-bit buffer directly, including the cap triangles.
+        void Triangle(int a, int b, int c)
+        {
+            faces[indexCount++] = (ushort)a;
+            faces[indexCount++] = (ushort)b;
+            faces[indexCount++] = (ushort)c;
         }
 
         void Connect(int first, int rows, int count)
@@ -1565,8 +1660,8 @@ namespace WhatWaterBecomes
                 for (int j=0; j<count; j++)
                 {
                     int a = start+j, b = start+(j+1)%count;
-                    faces.Add(a); faces.Add(i+1==rows ? last : a+count); faces.Add(b);
-                    faces.Add(a); faces.Add(b); faces.Add(i==0 ? first : b-count);
+                    Triangle(a,i+1==rows ? last : a+count,b);
+                    Triangle(a,b,i==0 ? first : b-count);
                 }
             }
         }
