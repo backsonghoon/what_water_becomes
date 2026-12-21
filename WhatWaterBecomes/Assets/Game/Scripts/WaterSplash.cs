@@ -55,7 +55,7 @@ namespace WhatWaterBecomes
         {
             public Vector3 origin, velocity, neck;
             public float age, life, radius, stretch;
-            public bool settle;
+            public bool settle, released;
         }
         // Two material points leave the crest with different velocities.
         // The neck between them bows, pinches, then feeds the leading bead.
@@ -89,6 +89,9 @@ namespace WhatWaterBecomes
         public WaterJet JetStream { get; private set; }
         // Keep space for a landing or a spin during prolonged spraying.
         internal float JetDetail => 1-.84f*Ease(910,2090,dropCount);
+        // A reversing dash can break the jet and both arm trails at once.
+        // Leave the dash its own share of the fine spray on those frames.
+        bool CanSplitJet => fragmentCount<fragments.Length/3;
         float nextStream;
 
         struct DashRelease
@@ -518,7 +521,27 @@ namespace WhatWaterBecomes
             if (!Physics.Raycast(at+Vector3.up*.13f,Vector3.down,out var hit,.26f,
                                  Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) ||
                 hit.normal.y<.7f || hit.collider is CharacterController) return;
-            Wake.Drop(hit,d.radius,-Velocity(d.velocity,d.life).y);
+            var velocity = Velocity(d.velocity,d.life);
+            Wake.Drop(hit,d.radius,-velocity.y);
+            // Release waves at the actual, staggered touchdowns. A heavy
+            // fragment pushes the water out in the direction it was moving.
+            if (d.released && d.radius>.27f)
+            {
+                var direction = new Vector3(velocity.x,0,velocity.z).normalized;
+                float force = Mathf.Clamp(d.radius*(.62f-.135f*velocity.y),.29f,.87f);
+                Wake.Impulse(hit.point,force,direction);
+                if (!draining && sheetCount<65)
+                {
+                    var crest = direction*Range(.38f,.91f)+Vector3.up*Range(.31f,.94f);
+                    Crest(hit.point,crest,direction*Range(.55f,1.36f),Range(.13f,.35f),
+                          Range(.22f,.38f),0,d.age-d.life,sweep:Range(-1,1));
+                    if (CanSplitJet)
+                    {
+                        var kick = direction*Range(2.2f,4.8f)+Vector3.up*Range(1.2f,3.8f);
+                        Scatter(hit.point+.087f*hit.normal,kick,hit.point.y,d.age-d.life,random.Next(7,15));
+                    }
+                }
+            }
             if (ringCount==rings.Length) return;
             rings[ringCount++] = new Ringlet {
                 point=hit.point+Vector3.up*.012f, normal=hit.normal, age=d.age-d.life,
@@ -1182,28 +1205,98 @@ namespace WhatWaterBecomes
             drying = true;
         }
 
-        // An unobstructed stream rolls over at the tip. The crest carries
-        // its own droplets away even if the player suddenly changes course.
-        internal void BreakTip(Vector3 root, Vector3 forward, Vector3 side, float floor)
+        // The jet can span a ramp or several ledges. Walk the actual flight
+        // in short chords and stop at the first surface the piece crosses.
+        float FragmentTime(Vector3 origin, Vector3 speed)
         {
-            if (draining || sheetCount>54 || dropCount>1660 || root.y<=floor) return;
-            float height = root.y-floor;
-            float angle = Range(0,2*Mathf.PI);
-            for (int j=0; j<4; j++)
+            float limit = TimeToFloor(origin.y-fieldY,speed);
+            var p = origin;
+            const float step = .105f;
+            for (float t=0; t<limit; t+=step)
             {
-                var outwards = side*Mathf.Cos(angle)+Vector3.up*Mathf.Sin(angle);
-                var speed = forward*Range(2.3f,4.7f)+outwards*Range(1.67f,4.25f);
-                Fling(root+.67f*outwards,.26f*speed,speed,floor,Range(.086f,.154f));
-                angle += Mathf.PI*.5f;
+                var next = origin+Offset(speed,t+step);
+                var segment = next-p;
+                float span = segment.magnitude;
+                if (Physics.Raycast(p,segment,out var hit,span,Physics.DefaultRaycastLayers,
+                                    QueryTriggerInteraction.Ignore) && hit.collider is not CharacterController)
+                    return t+step*(hit.distance/span);
+                p = next;
             }
-            root.y = floor;
-            for (int i=-1; i<=1; i+=2)
+            return limit;
+        }
+
+        // Break the full cross section up at once. The large masses carry
+        // the volume of the stream while the thinner necks snap in flight.
+        internal void BreakJet(Vector3 center, Vector3 tangent, Vector3 side, Vector3 up,
+                               float radius, float floor)
+        {
+            if (draining || dropCount>=MaxDrops) return;
+            float angle = Range(0,2*Mathf.PI);
+            int count = random.Next(5,9);
+            for (int j=0; j<count && dropCount<MaxDrops; j++)
             {
-                var across = i*side;
-                var lip = forward*Range(.41f,1.05f)+across*Range(.42f,1.03f)+Vector3.up*Range(-.32f,.68f);
-                var drift = forward*Range(.43f,1.15f)+across*Range(.46f,1.11f);
-                float life = Mathf.Clamp(Mathf.Sqrt(height/9),.26f,.76f);
-                Crest(root+.23f*across,lip,drift,Range(.18f,.39f),life,6,0,height,i*.5f);
+                float a = angle+(j+Range(-.36f,.36f))*2*Mathf.PI/count;
+                var radial = side*Mathf.Cos(a)+up*Mathf.Sin(a);
+                var at = center+radial*(j==0 ? 0 : radius*Range(.43f,.75f));
+                if (at.y<floor+.025f) continue;
+                var speed = tangent*Range(-3.1f,5.4f)+radial*Range(1.5f,5.7f)+Vector3.up*Range(-2.4f,2.1f);
+                float size = radius*(j==0 ? Range(.34f,.54f) : Range(.12f,.34f));
+                float life = FragmentTime(at,speed);
+                if (life<=0) continue;
+                drops[dropCount++] = new Drop {
+                    origin=at, velocity=speed, radius=size, stretch=Range(.42f,1.55f),
+                    life=life, settle=true, released=true
+                };
+                if (j==0 && CanSplitJet)
+                {
+                    float tear = Range(.05f,.16f);
+                    if (tear<life)
+                        Scatter(at+Offset(speed,tear),Velocity(speed,tear),floor,-tear,random.Next(6,13));
+                }
+                if (Range(0,1)<.33f*JetDetail)
+                {
+                    var fling = speed+radial*Range(1.3f,3.8f);
+                    Fling(at,.32f*speed,fling,floor,Range(.125f,.215f),fragment:CanSplitJet);
+                }
+                if (Range(0,1)<JetDetail)
+                    Drip(at,speed*Range(.83f,1.71f),floor,Range(.028f,.076f));
+            }
+        }
+
+        // A fresh strike sends a high fan up in every direction. Subsequent
+        // bursts feed independent, shorter arcs around the foaming foot.
+        internal void GroundJet(RaycastHit hit, Vector3 axis, bool fresh)
+        {
+            if (draining) return;
+            var forward = Vector3.ProjectOnPlane(axis,hit.normal).normalized;
+            var side = Vector3.Cross(hit.normal,forward);
+            var bank = new Bank(hit.point,hit.collider,Wake.Terrain);
+            float offset = Range(0,2*Mathf.PI);
+            Wake.Impulse(hit.point,fresh ? 1 : Range(.36f,.62f),
+                         fresh ? default : forward*Mathf.Cos(offset)+side*Mathf.Sin(offset));
+            int fans = fresh ? 12 : random.Next(2,5);
+            int count = Mathf.CeilToInt((fresh ? 84 : 21)*JetDetail);
+            for (int i=0; i<count && dropCount<MaxDrops; i++)
+            {
+                float a = offset+(i+Range(-.35f,.35f))*2*Mathf.PI/fans;
+                var radial = forward*Mathf.Cos(a)+side*Mathf.Sin(a);
+                float lead = Mathf.Max(0,Mathf.Cos(a));
+                var root = hit.point+radial*Range(.29f,.77f);
+                if (i<fans && sheetCount<54 && dropCount<1660)
+                {
+                    var lip = radial*Range(.64f,1.54f)+Vector3.up*Range(.64f,fresh ? 2.15f : 1.64f);
+                    var drift = radial*Range(.79f,1.86f)+forward*(.33f*lead);
+                    var basePoint = root;
+                    basePoint.y = hit.point.y;
+                    Crest(basePoint,lip,drift,Range(.19f,.51f),Range(.31f,.52f),6,
+                          sweep:Range(-1,1),bank:bank);
+                }
+                float floor = root.y;
+                root += hit.normal*Range(.12f,.50f);
+                var speed = radial*Range(2.1f,7.8f)+hit.normal*Range(1.8f,fresh ? 9.1f : 7.7f)
+                          + forward*Range(.16f,2.4f);
+                if (Range(0,1)<.19f) Fling(root,.32f*speed,speed,floor,Range(.08f,.17f));
+                else Drip(root,speed,floor,Range(.021f,.088f));
             }
         }
 
@@ -1590,8 +1683,9 @@ namespace WhatWaterBecomes
             for (int i=0; i<dropCount; i++)
             {
                 Drop d = drops[i];
-                if (d.age<=0) continue;
-                float r = d.radius*Ease(0,.021f,d.age)*(1-Ease(d.settle ? .90f : .67f,1,d.age/d.life));
+                if (d.age<0 || (d.age==0 && !d.released)) continue;
+                float growth = d.released ? 1-.46f*Ease(.025f,.23f,d.age) : Ease(0,.021f,d.age);
+                float r = d.radius*growth*(1-Ease(d.settle ? .90f : .67f,1,d.age/d.life));
                 if (r<.0006f) continue;
                 Mist(d);
                 float drag = Mathf.Exp(-Drag*d.age);
@@ -1621,7 +1715,8 @@ namespace WhatWaterBecomes
                 bool round = r>.08f && spare>=BulbVerts-SmallVerts;
                 bool full = r>.04f && spare>=LargeVerts-SmallVerts;
                 spare -= round ? BulbVerts-SmallVerts : full ? LargeVerts-SmallVerts : 0;
-                Bead(center,axis,r,ratio,full,round);
+                if (d.released) ratio *= 1+.74f*Ease(0,.053f,d.age)*(1-Ease(.11f,.37f,d.age));
+                Bead(center,axis,r,ratio,full,round,d.released);
             }
 
             for (int i=0; i<fragmentCount; i++)
@@ -1918,9 +2013,10 @@ namespace WhatWaterBecomes
             while (uv.Count<points.Count) uv.Add(Vector2.one);
         }
 
-        void Bead(Vector3 center, Vector3 direction, float r, float ratio, bool full, bool round=false)
+        void Bead(Vector3 center, Vector3 direction, float r, float ratio, bool full, bool round=false, bool torn=false)
         {
-            Vector3 a = Vector3.Cross(direction,Mathf.Abs(direction.y)<.93f ? Vector3.up : Vector3.right).normalized;
+            float vertical = torn ? .99999f : .93f;
+            Vector3 a = Vector3.Cross(direction,Mathf.Abs(direction.y)<vertical ? Vector3.up : Vector3.right).normalized;
             Vector3 b = Vector3.Cross(a,direction);
             Vector3 axis = direction*(r*ratio);
             r /= Mathf.Sqrt(ratio);
@@ -1936,7 +2032,15 @@ namespace WhatWaterBecomes
                     float angle = Mathf.PI*i/(BulbRows+1);
                     float y = -Mathf.Cos(angle);
                     float width = r*Mathf.Sin(angle)*(1+y*taper);
-                    Ring(center+axis*y,a*width,b*width,bulbRing);
+                    if (torn)
+                    {
+                        // Broad, twisting films pinch off as the jet breaks.
+                        // Use the same lighting as the other breaking sheets.
+                        float sway = Mathf.Sin(3.5f*angle+17*r);
+                        var offset = b*(width*(.36f*sway+.32f*y));
+                        Ring(center+axis*y+offset,a*(width*(1.29f+.32f*sway)),b*(.69f*width),bulbRing);
+                    }
+                    else Ring(center+axis*y,a*width,b*width,bulbRing);
                 }
             }
             else if (full)
@@ -1957,7 +2061,7 @@ namespace WhatWaterBecomes
             if (round) Connect(first,BulbRows,BulbSides);
             else Connect(first,full ? 3 : 2,full ? LargeSides : SmallSides);
             // Match the optical width of the smaller, projected droplets.
-            var label = new Vector2(0,r);
+            var label = torn ? new Vector2(1,.75f) : new Vector2(0,r);
             for (int i=first; i<points.Count; i++) uv.Add(label);
         }
 

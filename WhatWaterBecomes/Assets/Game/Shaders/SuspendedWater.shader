@@ -55,6 +55,7 @@ Shader "What Water Becomes/Suspended Water"
                 float4 _Facing;    // forward direction, dash lean
                 float4 _Spin;      // cosine, sine, spread, turning
                 float4 _Mouth;     // world-space throat and jaw opening
+                float _JawStrain;  // signed squeeze and rebound at launch
             CBUFFER_END
 
             struct WaterPoint
@@ -65,6 +66,7 @@ Shader "What Water Becomes/Suspended Water"
                 float3 local : TEXCOORD2;
                 float2 label : TEXCOORD3;
                 float2 surf : TEXCOORD4;
+                float cavity : TEXCOORD5;
             };
 
             float3 spinYaw(float3 v)
@@ -105,6 +107,7 @@ Shader "What Water Becomes/Suspended Water"
                 // on impact. Jump and dash compression still take over.
                 stretch += _Mouth.w*(.92*max(0.,1.-stretch)+.068*moving+.045*_Slosh.z);
                 stretch = lerp(stretch,1.,saturate(1.61*abs(_Shape.x)+_JumpTuck));
+                stretch += .117*_JawStrain;
                 float3 q = p;
                 float2 right = float2(_Facing.z,-_Facing.x);
                 // Trade height for girth, with the floor as pivot until
@@ -255,7 +258,7 @@ Shader "What Water Becomes/Suspended Water"
             };
 
             // Follow the animated head until the free surface takes over.
-            // Both draw calls use the same frame without squash or stretch.
+            // Both draw calls use the same frame for the moving brow.
             Face faceFrame()
             {
                 Face f;
@@ -271,12 +274,14 @@ Shader "What Water Becomes/Suspended Water"
                 f.up = cross(f.forward,f.right);
                 if (_Mouth.w>0)
                 {
-                    // Seat the expression and the water on the same plane
-                    // before the leading drop clears the lower lip.
-                    float lockOn = smoothstep(0,.67,_Mouth.w);
+                    // The original cheek and eyes rise together, leaving
+                    // room for the stream in the water below them.
+                    float lockOn = smoothstep(.025,.97,_Mouth.w);
                     float3 axis = spinYaw(_Facing.xyz);
-                    float3 up = normalize(float3(0,1,0)-.135*axis);
-                    f.center = lerp(f.center,_Mouth.xyz+.12*up,lockOn);
+                    float3 up = normalize(float3(0,1,0)-.36*axis);
+                    float3 brow = _Mouth.xyz-.29*axis;
+                    brow.y += 1.044+.125*_JawStrain;
+                    f.center = lerp(f.center,brow,lockOn);
                     f.right = normalize(lerp(f.right,float3(axis.z,0,-axis.x),lockOn));
                     f.forward = normalize(cross(f.right,lerp(f.up,up,lockOn)));
                     f.up = cross(f.forward,f.right);
@@ -307,34 +312,55 @@ Shader "What Water Becomes/Suspended Water"
                 float3 delta = faceVector(f,p-_EyeCenter.xyz,_FaceScale);
                 o.normal = faceVector(f,o.normal,1.);
                 if (_Character.w>2.5) delta -= f.up*(.89*_Balance.w*dot(delta,f.up));
-                if (_Mouth.w>0)
-                {
-                    float open = _Mouth.w;
-                    float x = dot(delta,f.right);
-                    float y = dot(delta,f.up);
-                    if (_Character.w>2.5)
-                    {
-                        // Lift the eyes together, widening the space for
-                        // the jaw without scaling the pupils with it.
-                        delta += open*(f.up*(.911-.14*y)+f.right*sign(x)*.092+f.forward*.012);
-                    }
-                    else
-                    {
-                        // The cheeks stretch around the full-width outlet.
-                        // Curve the edge back into the water on both axes.
-                        delta += open*(f.up*y*2.63+f.right*x*.665);
-                    }
-                    // Keep the eyes seated on the curved brow throughout
-                    // opening and closing, including half-open frames.
-                    float2 cheek = float2(dot(delta,f.right),dot(delta,f.up));
-                    float edge = smoothstep(.76,1.,length(cheek*float2(.98,.9)));
-                    delta -= f.forward*((dot(cheek*cheek,float2(.156,.196))+.125*edge)*open);
-                    o.surf = cheek;
-                }
+                delta += _JawStrain*(.14*f.up*dot(delta,f.up)-.07*f.right*dot(delta,f.right));
                 o.pos = f.center+delta-f.forward*(.095*smoothstep(.04,.32,rear));
                 // Only a deliberate change out of the character form
                 // contracts the expression into the disappearing skin.
                 if (_FaceAnchor.w==0) o.pos = lerp(o.pos,_Character.xyz,_Contraction);
+            }
+
+            // Reshape the front of both the rig and the free drop into
+            // a bowl. The sides roll into the throat below the raised face.
+            void hollowMouth(inout WaterPoint o)
+            {
+                float3 axis = spinYaw(_Facing.xyz);
+                float3 side = float3(axis.z,0,-axis.x);
+                float3 offset = o.pos-_Mouth.xyz;
+                // A landing can squash the entire rig below the brow. Keep
+                // a minimum volume behind the outlet on both body meshes.
+                // Project outward from inside the compressed body, leaving
+                // the back, limbs and crest free to follow their animation.
+                float open = _Mouth.w;
+                float load = max(0.,-.59*_Shape.x-.32*_Shape.w+.12*_DashForm);
+                float sink = min(.48,.085+load);
+                float3 radii = float3(1.035,1.17+.065*_JawStrain,1.035);
+                float3 p = (offset+.77*axis+float3(0,sink,0))/radii;
+                float dist = max(.001,length(p));
+                float3 ray = p/dist;
+                float rise = (.18+.055*_JawStrain+sink)/radii.y;
+                float b = ray.y*rise;
+                float support = b+sqrt(1.-rise*rise+b*b)-dist;
+                float pressure = open*smoothstep(-1.65,-.79,dot(offset,axis))*(1-smoothstep(.08,.6,_Contraction));
+                float push = pressure*.5*(support+sqrt(support*support+.009));
+                offset += ray*radii*push;
+                o.pos = _Mouth.xyz+offset;
+                float3 radial = (offset+.77*axis-float3(0,.18+.055*_JawStrain,0))/(radii*radii);
+                o.normal = normalize(lerp(o.normal,radial,pressure*smoothstep(-.12,.12,support)));
+
+                float z = dot(offset,axis);
+                float2 q = float2(dot(offset,side),offset.y);
+                float nearSide = smoothstep(-.89,-.34,z);
+                float2 span = float2(.29+.68*open,.09+.84*open+.076*_JawStrain);
+                float2 r = q/span;
+                float d = length(r);
+                float weight = nearSide*open*(1-smoothstep(.87,1.26,d));
+                float roll = smoothstep(.25,1.06,d);
+                float depth = -.74+.65*roll;
+                o.pos += axis*((depth-z)*weight);
+                float slope = 4.81*roll*(1.-roll)/max(.01,d);
+                float3 inward = normalize(axis-slope*(side*r.x+float3(0,r.y,0)));
+                o.normal = normalize(lerp(o.normal,inward,weight));
+                o.cavity = weight*(1-smoothstep(.54,1.09,d));
             }
 
             // Bed the original convex inset in both surfaces. Ease back
@@ -342,26 +368,16 @@ Shader "What Water Becomes/Suspended Water"
             // far side of the drop and the detached spray untouched.
             void seatFace(Face f, inout WaterPoint o)
             {
+                if (_Mouth.w>0) hollowMouth(o);
                 float3 offset = o.pos-f.center;
                 float x = dot(offset,f.right);
                 float y = dot(offset,f.up);
                 float depth = dot(offset,f.forward);
-                // The free drop flattens on a jump or a dash. Let the
-                // water behind the jaw fill out with the opening instead
-                // of leaving a thin white rim above and below the body.
-                if (_Mouth.w>0 && _FaceAnchor.w>0)
-                {
-                    float pressure = _Mouth.w*_FaceAnchor.w*smoothstep(-1.52,-.53,depth);
-                    pressure *= 1-smoothstep(1.12,2.64,x*x+y*y);
-                    float2 lift = float2(x*.17,y*.29)*pressure;
-                    o.pos += f.right*lift.x+f.up*lift.y;
-                    x += lift.x;
-                    y += lift.y;
-                }
-                float r = x*x*lerp(2.42,.96,_Mouth.w)+y*y*lerp(9.5,.81,_Mouth.w);
-                float cap = .002-lerp(.48,.36,_Mouth.w)*x*x-lerp(.33,.25,_Mouth.w)*y*y;
-                cap -= (.053+.12*smoothstep(.57,1.,r))*_Mouth.w;
-                float weight = (1-smoothstep(1.,2.1,r))*smoothstep(-.53-.15*_Mouth.w,-.17,depth-cap);
+                // Leave clearance at the lower corners through the jaw's
+                // rebound and the handoff between both meshes on takeoff.
+                float r = (x*x*2.42+y*y*9.5)*(1.-.24*_Mouth.w);
+                float cap = .002-.48*x*x-.33*y*y-.039*_Mouth.w;
+                float weight = (1-smoothstep(1.,2.1,r))*smoothstep(-.53-.42*_Mouth.w,-.17,depth-cap);
                 o.pos += f.forward*((cap-depth)*weight);
                 float3 normal = normalize(f.forward+.96*x*f.right+.66*y*f.up);
                 o.normal = normalize(lerp(o.normal,normal,weight));
@@ -734,25 +750,24 @@ Shader "What Water Becomes/Suspended Water"
                         // Advect narrow glints and white water along the
                         // stream, then down the fan and across its foot.
                         bool curtain = i.surf.y>1.5;
-                        bool cap = i.surf.y<0;
-                        float s = i.label.x-_Clock*(curtain ? 4.6 : 8.3);
+                        float time = _Clock*(curtain ? 1. : 2.);
+                        float s = i.label.x-time*(curtain ? 4.6 : 8.3);
                         float transverse = curtain ? i.label.y : i.label.y+.62*i.surf.x;
                         float air = curtain ? saturate(i.surf.y-2) : i.surf.y;
                         float2 p = float2(.117*s,.85*transverse+.063*sin(1.7*s+transverse*4.));
-                        if (cap)
-                        {
-                            float r = length(i.label);
-                            float pulse = sin(11*r-16*_Clock);
-                            p = i.label*(.53+.078*pulse)+float2(.13,-.21)*_Clock+.089*i.surf.x;
-                            air = saturate((i.surf.y> -1.5 ? .49 : .27)+.42*r+.07*pulse);
-                        }
-                        float4 detail = waterDetail(p,_Clock*.81);
-                        float slope = cap ? .39 : .051+.11*air;
+                        float4 detail = waterDetail(p,time*.81);
+                        // Roll a two-dimensional foam field over the head.
+                        // Longitudinal streaks alone converge at the pole.
+                        float2 section = float2(i.label.y,i.surf.x);
+                        float cap = curtain ? 0 : 1-smoothstep(.39,.98,dot(section,section));
+                        if (cap>0)
+                            detail = lerp(detail,waterDetail(.54*section+float2(.12,-.21)*time,time),cap);
+                        float slope = .051+.11*air;
                         float3 n = normalize(smoothN+slope*float3(detail.x,detail.y,-detail.x*.62));
                         float rim = 1-saturate(dot(smoothN,v));
                         float3 clear = behindWater(uv,-projection*(curtain ? .13 : .31)*n);
                         float3 c = sprayLight(n,v,clear,curtain ? .93 : 1.67);
-                        float filament = cap ? 0 : bell(3.7*sin(17*p.y+.63*detail.x+.79*sin(.97*s)));
+                        float filament = (1-cap)*bell(3.7*sin(17*p.y+.63*detail.x+.79*sin(.97*s)));
                         float light = pow(saturate(detail.b+.32*filament),2);
                         c *= float3(.61,.93,1.11);
                         c += WaterRim*(.029+.17*rim+.15*light+.053*filament);
@@ -762,6 +777,7 @@ Shader "What Water Becomes/Suspended Water"
                             c = lerp(c,WaterGlint*(.63+.5*detail.a),.32*air*air);
                             c = lerp(clear,c,saturate(i.surf.x*2.1));
                         }
+                        else c *= lerp(float3(.16,.27,.41),1.,smoothstep(-.59,.14,i.label.x));
                         return half4(c,1);
                     }
                     if (_Spray>1.5)
@@ -1081,27 +1097,9 @@ Shader "What Water Becomes/Suspended Water"
                     // Keep the eyes crisp as the cheek takes on more of
                     // the moving water's colour in a dash.
                     float rush = smoothstep(.16,.86,_DashForm);
-                    float3 clearCheek = c;
                     c = lerp(.71,.84,rush)*c+WaterGlint*(.44-.26*edge)*(1-.39*rush);
-                    if (_Mouth.w>0)
-                    {
-                        // Leave a dark wet lip just outside the entire bore.
-                        float open = _Mouth.w;
-                        float border = smoothstep(.87,1.,length(i.surf*float2(.98,.9)));
-                        c = lerp(c,clearCheek,.79*open*border);
-                        float2 q = i.surf+float2(0,.12);
-                        q /= float2(.27+.607*open,.014+.858*open);
-                        float d = length(q);
-                        float aa = max(.008,.64*fwidth(d));
-                        float inner = 1-smoothstep(.95-aa,.95+aa,d);
-                        float rim = 1-smoothstep(1.055-aa,1.055+aa,d);
-                        float3 throat = float3(.003,.009,.026)+float3(.012,.031,.062)*d*d;
-                        float lower = bell((q.y+.79+.36*q.x*q.x)*5.4);
-                        throat += float3(.027,.19,.32)*lower;
-                        float3 lip = float3(.032,.10,.17)+WaterGlint*(.31*max(0.,-q.y)+.12*caustic);
-                        c = lerp(c,lerp(lip,throat,inner),rim*smoothstep(0,.14,open));
-                    }
                 }
+                c *= lerp(1.,float3(.045,.105,.19),i.cavity);
                 if (_Filament > .5) c = WaterGlint;
                 return half4(c,1);
             }

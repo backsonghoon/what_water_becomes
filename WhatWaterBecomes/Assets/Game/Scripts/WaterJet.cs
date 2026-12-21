@@ -6,17 +6,19 @@ namespace WhatWaterBecomes
     // world-space splash system and can outlive both the pose and the input.
     internal sealed class WaterJet
     {
-        const float Windup = .11f, Speed = 27f, Radius = .77f, RestDepth = .84f;
+        const float Windup = .11f, Speed = 40.5f, Radius = .77f, RestDepth = .84f;
         const float StreamRate = 245, WallRate = 292;
         readonly WaterSplash spray;
         readonly Material water;
         JetSurface surface;
-        float aperture, age, range, reach, sprayCount, wallCount, wash, cooldown, spill;
+        float aperture, strain, age, range, reach;
+        float sprayCount, mouthCount, wallCount, wash, cooldown, spill;
+        bool touching;
         Vector3 nozzle = new Vector3(0,1.08f,RestDepth);
         Vector3 previousAxis;
         Collider wall;
         public bool Firing { get; private set; }
-        public float Open => Mathf.SmoothStep(0,1,aperture);
+        public float Open => Mathf.SmoothStep(0,1,(aperture-.14f)/.86f);
         public bool Draining => surface!=null && surface.Draining;
         // A wet wall can hold the tip slightly beyond its free reach.
         // Measure that margin from the body so a bobbing head doesn't
@@ -36,17 +38,18 @@ namespace WhatWaterBecomes
                 Release();
                 return;
             }
-            surface ??= new JetSurface(spray,water);
+            surface ??= new JetSurface(spray,water,Radius);
             Firing = true;
             range = 3*tile;
             age = 0;
-            sprayCount = wallCount = spill = wash = 0;
+            sprayCount = mouthCount = wallCount = spill = wash = 0;
         }
 
         void Release()
         {
             surface?.Detach();
             Firing = false;
+            touching = false;
             wall = null;
             reach = 0;
             previousAxis = default;
@@ -55,15 +58,22 @@ namespace WhatWaterBecomes
         public void Stop()
         {
             if (Firing) Release();
-            aperture = 0;
+            aperture = strain = 0;
         }
 
         public void Step(float dt)
         {
             aperture = Mathf.MoveTowards(aperture,Firing ? 1 : 0,dt/(Firing ? Windup : .15f));
             cooldown = Mathf.Max(0,cooldown-dt);
-            if (!Firing) return;
+            if (!Firing)
+            {
+                strain = Mathf.MoveTowards(strain,0,dt*12);
+                return;
+            }
             age += dt;
+            // Compress before the jaw opens. Peak stretch coincides with
+            // the first water, followed by a smaller elastic rebound.
+            strain = -Mathf.Sin(45*age)*(1-Mathf.SmoothStep(0,1,(age-.073f)/.19f));
             // After clearing an obstruction the missing section has to
             // travel out from the previous impact point, too.
             reach = Mathf.Min(range,reach+Mathf.Clamp(age-Windup,0,dt)*Speed);
@@ -75,7 +85,7 @@ namespace WhatWaterBecomes
             return body.forward*turn.x+body.right*turn.y;
         }
 
-        // Start inside the capsule. The animated lip can already be against
+        // Start inside the capsule. The moving mouth can already be against
         // or slightly through a wall at point-blank range. Sample the core
         // and shoulders so that a low parapet or a narrow post also counts.
         static bool Trace(Vector3 origin, Vector3 axis, float length, out RaycastHit contact, out float distance)
@@ -94,8 +104,18 @@ namespace WhatWaterBecomes
                 // The lower fringe may skim a ramp. Do not turn a walkable
                 // slope into a wall or let the fringe stop the entire jet.
                 if (i!=0 && Mathf.Abs(hit.normal.y)>.64f) continue;
-                if (-Vector3.Dot(axis,hit.normal)<.06f) continue;
+                float approach = -Vector3.Dot(axis,hit.normal);
+                if (approach<.06f) continue;
                 float at = hit.distance-back;
+                if (i!=0)
+                {
+                    // At a glancing angle the shoulder ray reaches the plane
+                    // before the rounded head. Its centre trails the front by
+                    // one radius and must come within one radius of the wall.
+                    float gap = Vector3.Dot(origin-hit.point,hit.normal);
+                    at = Mathf.Max(at,Radius+(gap-Radius)/approach);
+                    if (at>length) continue;
+                }
                 if (contact.collider && at>=distance-.001f) continue;
                 // Recoil at the first edge to touch. On a shared plane
                 // keep the spray centred rather than jumping between rays.
@@ -116,8 +136,8 @@ namespace WhatWaterBecomes
             if (!spin.Turning && player.DashStarted && Vector3.Dot(previousAxis,axis)<-.35f)
             {
                 surface.Detach();
-                age = Windup+dt;
                 reach = Mathf.Min(range,dt*Speed);
+                touching = false;
                 wall = null;
             }
             var origin = Outlet(body,axis)+Vector3.up*(player.VerticalSpeed*dt);
@@ -164,6 +184,7 @@ namespace WhatWaterBecomes
 
         public void Pour(WaterPlayer player, in WaterSpin spin, MaterialPropertyBlock skin, Vector3 center, float dt)
         {
+            skin.SetFloat("_JawStrain",strain);
             if (Open<=0)
             {
                 skin.SetVector("_Mouth",Vector4.zero);
@@ -176,10 +197,13 @@ namespace WhatWaterBecomes
             if (!Firing || reach<=0 || dt<=0) return;
 
             previousAxis = axis;
-            // A retreating lip leaves more water in front of it. When the
-            // lip advances, the wall trace itself cuts the column to length.
+            // A retreating mouth leaves more water in front of it.
             if (wall && nozzle.z<lastDepth) reach = Mathf.Min(range,reach+lastDepth-nozzle.z);
-            bool blocked = Trace(mouth,axis,Probe,out var hit,out float edge);
+            // Look ahead for a wall before bending the head down to the
+            // ground. Pressure and splashes still start only on contact.
+            bool ahead = Trace(mouth,axis,Mathf.Max(range,Probe),out var hit,out float edge);
+            bool wallAhead = ahead && Mathf.Abs(hit.normal.y)<=.64f;
+            bool blocked = ahead && edge<=Probe;
             float length = reach;
             if (blocked)
             {
@@ -189,55 +213,67 @@ namespace WhatWaterBecomes
                 length = Mathf.Min(Probe,Mathf.Clamp(middle,edge,edge+Radius));
                 reach = Mathf.Min(reach,length);
             }
-            bool impact = blocked && Mathf.Abs(hit.normal.y)<=.64f;
-            var side = Vector3.Cross(Vector3.up,axis);
             float bend = blocked ? 0 : spin.Turning ? -1.15f : -.56f*skin.GetVector("_Balance").x;
-            float floor = player.FloorY;
             bool first = surface.Length==0;
-            surface.Flow(mouth,axis,length,Radius,age,bend,blocked,hit);
-            if (first) Launch(mouth,axis,side,floor);
+            bool landed = surface.Flow(mouth,axis,length,range,age,bend,wallAhead,
+                                       blocked ? hit : default,out var ground);
+            float elapsed = Mathf.Min(dt,age-Windup);
+            Spit(mouth,axis,player.FloorY,first,elapsed);
             float rate = StreamRate*spray.JetDetail;
-            sprayCount += Mathf.Min(dt,age-Windup)*rate;
+            sprayCount += elapsed*rate;
             for (; sprayCount>=1; sprayCount--)
-                Shed(axis,side,blocked,(sprayCount-1)/rate);
+                Shed(blocked,(sprayCount-1)/rate);
 
-            if (impact) Strike(hit,axis,dt);
-            else
+            if (blocked && wallAhead) Strike(hit,axis,dt);
+            else wall = null;
+
+            if (landed)
             {
-                wall = null;
-                if (!blocked && reach>=range && (spill-=dt)<=0)
+                surface.SplashDown(ground,dt);
+                spill = touching ? spill-dt : 0;
+                if (spill<=0)
                 {
-                    var lip = surface.Edge(.933f,Vector3.zero);
-                    spray.BreakTip(lip,axis,side,surface.Floor(lip));
-                    spill += spray.Range(.078f,.129f);
+                    spray.GroundJet(ground,axis,!touching);
+                    spill += spray.Range(.057f,.092f);
                 }
             }
+            touching = landed;
         }
 
-        void Launch(Vector3 mouth, Vector3 axis, Vector3 side, float floor)
+        void Spit(Vector3 mouth, Vector3 axis, float floor, bool first, float dt)
         {
-            for (int i=0; i<67; i++)
+            var side = Vector3.Cross(Vector3.up,axis);
+            float rate = 104*spray.JetDetail;
+            mouthCount += dt*rate;
+            int count = (int)mouthCount;
+            mouthCount -= count;
+            if (first) count += 61;
+            for (int i=0; i<count; i++)
             {
-                float a = i*2.4f;
-                var outward = side*Mathf.Cos(a)+Vector3.up*Mathf.Sin(a);
-                var speed = axis*spray.Range(2.2f,11.8f)+outward*spray.Range(2.4f,7.7f);
-                var at = mouth+outward*Radius;
-                if (i%6==0) spray.Fling(at,.37f*speed,speed,floor,spray.Range(.087f,.16f));
-                else spray.Drip(at,speed,floor,spray.Range(.026f,.095f));
+                float a = spray.Range(0,2*Mathf.PI);
+                var radial = side*Mathf.Cos(a)+Vector3.up*Mathf.Sin(a);
+                var tangent = Vector3.Cross(axis,radial);
+                var at = mouth+radial*spray.Range(.71f,.84f)+axis*spray.Range(-.09f,.17f);
+                var speed = axis*spray.Range(-3.2f,first ? 10.3f : 5.1f)
+                          + radial*spray.Range(2.3f,first ? 7.5f : 5.2f)
+                          + tangent*spray.Range(-3.9f,3.9f);
+                // Give the first spray a visible size on the launch frame.
+                float age = first ? spray.Range(.011f,.026f) : spray.Range(0,dt);
+                if (spray.Range(0,1)<.16f)
+                    spray.Fling(at,.29f*speed,speed,floor,spray.Range(.072f,.139f),age);
+                else spray.Drip(at,speed,floor,spray.Range(.022f,.085f),-age);
             }
         }
 
-        void Shed(Vector3 axis, Vector3 side, bool blocked, float elapsed)
+        void Shed(bool blocked, float elapsed)
         {
             bool end = !blocked && spray.Range(0,1)<.42f;
             float u = end ? spray.Range(.87f,.99f) : Mathf.Pow(spray.Range(.15f,.98f),1.55f);
-            float a = spray.Range(0,2*Mathf.PI);
-            var outward = side*Mathf.Cos(a)+Vector3.up*Mathf.Sin(a);
-            var root = surface.Edge(u,outward);
+            var root = surface.Edge(u,spray.Range(0,2*Mathf.PI),out var outward,out var tangent);
             float floor = surface.Floor(root);
             float speed = end ? spray.Range(.6f,3.7f) : spray.Range(6,15);
             if (blocked) speed = Mathf.Min(speed,(1-u)*surface.Length*1.6f);
-            var velocity = axis*speed+outward*spray.Range(1.6f,end ? 5.7f : 4.4f);
+            var velocity = tangent*speed+outward*spray.Range(1.6f,end ? 5.7f : 4.4f);
             velocity.y += end ? spray.Range(-2.2f,1.4f) : spray.Range(-.87f,1.9f);
             if (spray.Range(0,1)<(end ? .30f : .145f))
                 spray.Fling(root,velocity*.38f,velocity,floor,spray.Range(.083f,end ? .18f : .127f),elapsed,1.25f);
