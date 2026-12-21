@@ -8,12 +8,16 @@ namespace WhatWaterBecomes
     // and the foaming water at the point of contact with the ground.
     internal sealed class JetSurface
     {
-        const int Rows = 60, Sides = 24, Cap = 8;
+        const int Sides = 24, Cap = 8;
         const int Across = 56, Down = 24, Rings = 10;
-        const int Capacity = (Rows+Cap)*Sides+1+(Across+1)*(Down+1)+Across*(Rings+1);
+        // A single detached slice needs two short caps. Longer spans
+        // share that budget and the main stream gets a full rounded nose.
+        const int Capacity = JetFlight.Capacity*(5*Sides+2)+2*Cap*Sides
+                           +(Across+1)*(Down+1)+Across*(Rings+1);
         const float Gravity = 18;
         static readonly Vector2[] circle = Circle();
         readonly WaterSplash spray;
+        readonly JetFlight jet;
         readonly MeshRenderer display;
         readonly Mesh mesh;
         readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
@@ -23,20 +27,9 @@ namespace WhatWaterBecomes
         readonly ushort[] faces = new ushort[Capacity*6];
         int indices;
 
-        struct Section
-        {
-            public Vector3 center, up;
-            public float phase, distance, foam;
-        }
-
-        readonly Section[] rows = new Section[Rows+1];
-        readonly float radius;
-        Vector3 axis, side;
-        float retreatScale;
-        RaycastHit obstacle, ground;
+        RaycastHit ground;
         WaterPlayer.Impact wall;
         float cascade, released, ripple, pool, draining;
-        public float Length { get; private set; }
         public bool Draining => cascade>0 || pool>0;
 
         static Vector2[] Circle()
@@ -50,10 +43,10 @@ namespace WhatWaterBecomes
             return ring;
         }
 
-        public JetSurface(WaterSplash owner, Material material, float radius)
+        public JetSurface(WaterSplash owner, Material material, JetFlight flight)
         {
             spray = owner;
-            this.radius = radius;
+            jet = flight;
             var root = new GameObject("Mouth jet") { layer=owner.gameObject.layer };
             root.transform.SetParent(owner.transform,false);
             display = root.AddComponent<MeshRenderer>();
@@ -69,97 +62,6 @@ namespace WhatWaterBecomes
         public void Dispose()
         {
             if (mesh) Object.Destroy(mesh);
-        }
-
-        // Look down from the column itself. Water below a bridge lands in
-        // the basin, while water above it hits the deck.
-        public float Floor(Vector3 p)
-        {
-            if (Physics.Raycast(p+Vector3.up*.05f,Vector3.down,out var hit,Mathf.Infinity,
-                                Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
-                && hit.collider is not CharacterController) return hit.point.y;
-            return spray.Wake.Terrain.floor;
-        }
-
-        // The leading hemisphere occupies the last radius of travel. Evaluate
-        // a prefix of the final arc while it grows so the nose bends gradually.
-        public bool Flow(Vector3 origin, Vector3 forward, float length, float range,
-                         float t, float bend, bool wallAhead, RaycastHit hit, out RaycastHit floor)
-        {
-            Length = Mathf.Max(.001f,length);
-            axis = forward;
-            side = Vector3.Cross(Vector3.up,axis);
-            obstacle = hit;
-            retreatScale = hit.collider ? -1/Vector3.Dot(axis,hit.normal) : 0;
-            float run = Mathf.Max(.01f,range-radius);
-            float end = Length-radius;
-            float drop = wallAhead ? 0 : origin.y-Floor(origin+axis*run)-.32f;
-            float bow = wallAhead ? 1.1f : 3.3f;
-            for (int i=0; i<=Rows; i++)
-            {
-                ref var row = ref rows[i];
-                float u = i/(float)Rows;
-                float s = Mathf.Lerp(-radius,end,u);
-                float x = Mathf.Clamp01(s/run);
-                float wave = Mathf.SmoothStep(0,1,s/1.48f)*Mathf.Clamp01(end-s);
-                float phase = 2.94f*s-48*t;
-                float roll = Mathf.Sin(phase)+.53f*Mathf.Sin(1.82f*phase+.71f*s+9.2f*t);
-                row.phase = phase;
-                row.distance = s;
-                row.foam = .28f+.12f*Mathf.Max(0,roll)+.36f*Mathf.Clamp01(1-(end-s)/.84f);
-                // Measure the bore perpendicular to the descending path.
-                // Lateral sway trails a turn but vanishes at both endpoints.
-                float lift = x*x*(bow*(1-x)-drop*x*x*x);
-                float slope = x*(bow*(2-3*x)-5*drop*x*x*x)/run;
-                float lateral = wave*(u*(end-s)*.13f*bend+.042f*Mathf.Cos(phase*.63f));
-                row.up = (Vector3.up-axis*slope).normalized;
-                row.center = origin+axis*s+side*lateral+Vector3.up*(lift+.028f*wave*roll);
-            }
-
-            floor = default;
-            if (hit.collider && hit.normal.y>.64f)
-            {
-                floor = hit;
-                return true;
-            }
-            if (wallAhead || end<=0) return false;
-            var tip = rows[Rows].center;
-            if (!Physics.Raycast(tip+Vector3.up*radius,Vector3.down,out floor,2.5f*radius,
-                                 Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) ||
-                floor.normal.y<=.64f || floor.collider is CharacterController) return false;
-            float gap = Vector3.Dot(tip-floor.point,floor.normal);
-            if (gap>radius) return false;
-            floor.point = tip-floor.normal*gap;
-            return true;
-        }
-
-        public Vector3 Edge(float u, float angle, out Vector3 outward, out Vector3 tangent)
-        {
-            ref var row = ref rows[Mathf.RoundToInt(u*Rows)];
-            outward = side*Mathf.Cos(angle)+row.up*Mathf.Sin(angle);
-            tangent = Vector3.Cross(side,row.up);
-            return row.center+outward*radius;
-        }
-
-        public void Detach()
-        {
-            if (Length<=0) return;
-            // Release the water that actually cleared the mouth. Each piece
-            // inherits its own position and momentum in the existing spray
-            // simulation, so a re-fire cannot steer any of the falling water.
-            int groups = Mathf.CeilToInt(Length/.44f);
-            for (int i=0; i<groups; i++)
-            {
-                float s = Length*(i+spray.Range(.14f,.86f))/groups;
-                float u = Mathf.Min(1,(s+radius)/Length);
-                ref var row = ref rows[Mathf.RoundToInt(u*Rows)];
-                var tangent = Vector3.Cross(side,row.up);
-                float nose = Mathf.Max(0,s-row.distance);
-                var center = row.center+tangent*nose;
-                float section = Mathf.Sqrt(Mathf.Max(.04f,radius*radius-nose*nose));
-                spray.BreakJet(center,tangent,side,row.up,section,Floor(center));
-            }
-            Length = 0;
         }
 
         public void SplashDown(RaycastHit hit, float dt)
@@ -207,52 +109,75 @@ namespace WhatWaterBecomes
             faces[indices++] = (ushort)d;
         }
 
-        Vector3 Clip(Vector3 p)
+        static Vector3 Clip(Vector3 point, Vector4 wall)
         {
-            if (retreatScale==0) return p;
-            // Project the wet side along the flow on oblique impacts.
-            // Pulling in along the wall normal would pinch the bore.
-            float depth = Vector3.Dot(p-obstacle.point,obstacle.normal);
-            float retreat = Mathf.Max(0,.022f-depth)*retreatScale;
-            return p-axis*Mathf.Min(retreat,Mathf.Max(0,Vector3.Dot(p-rows[0].center,axis)));
+            Vector3 n = wall;
+            return point+n*Mathf.Max(0,wall.w-Vector3.Dot(point,n));
         }
 
-        void Tube()
+        void Ring(in JetFlight.Slice row, float angle, float clock, float froth, bool join)
         {
-            // The back lies inside the hollow. The front shares vertices
-            // and rolling foam with the shaft all the way to its pole.
-            for (int i=0; i<Rows+Cap; i++)
+            float scale = Mathf.Cos(angle);
+            var along = Vector3.Cross(row.side,row.up);
+            var center = row.spine+along*(row.radius*Mathf.Sin(angle));
+            float phase = 2.94f*row.distance-48*clock;
+            float foam = .32f+froth+.17f*row.crest+.13f*Mathf.Sin(phase);
+            float billow = Mathf.SmoothStep(0,1,row.distance/.86f)*scale*(.033f+.031f*Mathf.Abs(row.crest));
+            int ring = points.Count;
+            for (int j=0; j<Sides; j++)
             {
-                ref var row = ref rows[Mathf.Min(i,Rows)];
-                float angle = Mathf.Max(0,i-Rows)*(.5f*Mathf.PI/Cap);
-                float scale = Mathf.Cos(angle);
-                var tangent = Vector3.Cross(side,row.up);
-                var center = row.center+tangent*(radius*Mathf.Sin(angle));
-                int ring = points.Count;
-                for (int j=0; j<Sides; j++)
-                {
-                    Vector2 v = circle[j]*scale;
-                    float theta = j*(2*Mathf.PI/Sides);
-                    float wave = Mathf.Sin(3*theta+.56f*row.phase)+.72f*Mathf.Sin(6*theta-.44f*row.phase)
-                               + .55f*Mathf.Cos(10*theta+.34f*row.phase);
-                    points.Add(Clip(center+radius*(side*v.x+row.up*v.y)));
-                    uv.Add(new Vector2(row.distance+angle*radius,v.x));
-                    flow.Add(new Vector2(v.y,Mathf.Clamp01(row.foam+.13f*wave+.18f*(1-scale))));
-                    if (i==0) continue;
-                    int next = (j+1)%Sides;
-                    Quad(ring-Sides+j,ring-Sides+next,ring+j,ring+next);
-                }
+                float theta = j*(2*Mathf.PI/Sides);
+                float wave = Mathf.Sin(3*theta+.56f*phase)+.72f*Mathf.Sin(6*theta-.44f*phase)
+                           + .55f*Mathf.Cos(10*theta+.34f*phase);
+                var v = circle[j]*scale;
+                var normal = row.side*v.x+row.up*v.y;
+                points.Add(Clip(center+normal*(row.radius*(1+billow*wave)),row.wall));
+                uv.Add(new Vector2(row.distance+angle*row.radius,v.x));
+                flow.Add(new Vector2(v.y,Mathf.Clamp01(foam+.13f*wave+.18f*(1-scale))));
+                if (!join) continue;
+                int next = (j+1)%Sides;
+                Quad(ring-Sides+j,ring-Sides+next,ring+j,ring+next);
             }
+        }
+
+        void Pole(in JetFlight.Slice row, int ring, int direction)
+        {
             int pole = points.Count;
-            ref var tip = ref rows[Rows];
-            points.Add(Clip(tip.center+Vector3.Cross(side,tip.up)*radius));
-            uv.Add(new Vector2(tip.distance+.5f*Mathf.PI*radius,0));
+            var along = Vector3.Cross(row.side,row.up);
+            points.Add(Clip(row.spine+along*(direction*row.radius),row.wall));
+            uv.Add(new Vector2(row.distance+direction*.5f*Mathf.PI*row.radius,0));
             flow.Add(new Vector2(0,.86f));
             for (int j=0; j<Sides; j++)
             {
-                faces[indices++] = (ushort)(pole-Sides+j);
-                faces[indices++] = (ushort)(pole-Sides+(j+1)%Sides);
+                faces[indices++] = (ushort)(ring+j);
+                faces[indices++] = (ushort)(ring+(j+Sides+direction)%Sides);
                 faces[indices++] = (ushort)pole;
+            }
+        }
+
+        void Tube(float clock)
+        {
+            for (int start=0; start<jet.Count;)
+            {
+                int end = start;
+                while (end+1<jet.Count && !jet.rows[end+1].split) end++;
+                int caps = start==0 ? Cap : Mathf.Min(Cap,3+(end-start)/3);
+                float step = .5f*Mathf.PI/caps;
+                // The only open end is buried behind the cheek. Loose
+                // spans keep moving after a sharp pivot and close at both ends.
+                int ring = points.Count;
+                if (start>0)
+                    for (int k=1; k<caps; k++)
+                        Ring(jet.rows[start],step*(k-caps),clock,.36f,k>1);
+                for (int k=start; k<=end; k++)
+                {
+                    int edge = start==0 ? end-k : Mathf.Min(end-k,k-start);
+                    Ring(jet.rows[k],0,clock,.36f*Mathf.Clamp01(1-edge*.1f),k>0);
+                }
+                for (int k=1; k<caps; k++) Ring(jet.rows[end],step*k,clock,.36f,true);
+                Pole(jet.rows[end],points.Count-Sides,1);
+                if (start>0) Pole(jet.rows[start],ring,-1);
+                start = end+1;
             }
         }
 
@@ -336,12 +261,12 @@ namespace WhatWaterBecomes
 
         public void Draw(float clock)
         {
-            if (Length==0 && !Draining && !display.enabled) return;
+            if (jet.Count==0 && !Draining && !display.enabled) return;
             points.Clear();
             uv.Clear();
             flow.Clear();
             indices = 0;
-            if (Length>0) Tube();
+            if (jet.Count>0) Tube(clock);
             if (pool>0) Foam(clock);
             if (cascade>0) Curtain(clock);
             mesh.Clear();

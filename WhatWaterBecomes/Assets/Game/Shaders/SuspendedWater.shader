@@ -55,6 +55,7 @@ Shader "What Water Becomes/Suspended Water"
                 float4 _Facing;    // forward direction, dash lean
                 float4 _Spin;      // cosine, sine, spread, turning
                 float4 _Mouth;     // world-space throat and jaw opening
+                float3 _JetAim;   // pitched launch axis shared with the fluid
                 float _JawStrain;  // signed squeeze and rebound at launch
             CBUFFER_END
 
@@ -278,9 +279,9 @@ Shader "What Water Becomes/Suspended Water"
                     // room for the stream in the water below them.
                     float lockOn = smoothstep(.025,.97,_Mouth.w);
                     float3 axis = spinYaw(_Facing.xyz);
-                    float3 up = normalize(float3(0,1,0)-.36*axis);
-                    float3 brow = _Mouth.xyz-.29*axis;
-                    brow.y += 1.044+.125*_JawStrain;
+                    float3 up = cross(_JetAim,float3(axis.z,0,-axis.x));
+                    float3 brow = _Mouth.xyz+(.012+.028*_JawStrain)*_JetAim
+                                +(1.062+.066*_JawStrain)*up;
                     f.center = lerp(f.center,brow,lockOn);
                     f.right = normalize(lerp(f.right,float3(axis.z,0,-axis.x),lockOn));
                     f.forward = normalize(cross(f.right,lerp(f.up,up,lockOn)));
@@ -303,6 +304,8 @@ Shader "What Water Becomes/Suspended Water"
                 // Hide the inset as it turns out of view, never turn it back.
                 float2 viewer = GetWorldSpaceViewDir(_Character.xyz).xz;
                 float rear = -dot(viewer,spinYaw(_Facing.xyz).xz)/max(.001,length(viewer));
+                if (_Mouth.w>0)
+                    rear = lerp(rear,.33-dot(GetWorldSpaceNormalizeViewDir(_Mouth.xyz),_JetAim),_Mouth.w);
                 if (rear>=.32)
                 {
                     o.pos = _Character.xyz;
@@ -323,8 +326,9 @@ Shader "What Water Becomes/Suspended Water"
             // a bowl. The sides roll into the throat below the raised face.
             void hollowMouth(inout WaterPoint o)
             {
-                float3 axis = spinYaw(_Facing.xyz);
-                float3 side = float3(axis.z,0,-axis.x);
+                float3 axis = _JetAim;
+                float3 side = normalize(cross(float3(0,1,0),axis));
+                float3 up = cross(axis,side);
                 float3 offset = o.pos-_Mouth.xyz;
                 // A landing can squash the entire rig below the brow. Keep
                 // a minimum volume behind the outlet on both body meshes.
@@ -332,23 +336,35 @@ Shader "What Water Becomes/Suspended Water"
                 // the back, limbs and crest free to follow their animation.
                 float open = _Mouth.w;
                 float load = max(0.,-.59*_Shape.x-.32*_Shape.w+.12*_DashForm);
-                float sink = min(.48,.085+load);
-                float3 radii = float3(1.035,1.17+.065*_JawStrain,1.035);
-                float3 p = (offset+.77*axis+float3(0,sink,0))/radii;
+                float sink = min(.68,.085+1.4*load);
+                float3 radii = float3(1.055,1.21+.065*_JawStrain,1.065);
+                // The head pitches up but a jump still compresses the
+                // body straight down. Keep the ray origin inside the
+                // planted shoulders even on the lowest frame of takeoff.
+                float2 drop = sink*float2(up.y,axis.y);
+                float3 p = (float3(dot(offset,side),dot(offset,up),dot(offset,axis))
+                           +float3(0,drop.x,.77+drop.y))/radii;
                 float dist = max(.001,length(p));
                 float3 ray = p/dist;
-                float rise = (.18+.055*_JawStrain+sink)/radii.y;
-                float b = ray.y*rise;
-                float support = b+sqrt(1.-rise*rise+b*b)-dist;
-                float pressure = open*smoothstep(-1.65,-.79,dot(offset,axis))*(1-smoothstep(.08,.6,_Contraction));
+                float2 rise = (drop+float2(.18+.055*_JawStrain,0))/radii.yz;
+                float b = dot(ray.yz,rise);
+                float support = b+sqrt(1.-dot(rise,rise)+b*b)-dist;
+                // At the crossover the rig and the free surface are
+                // both partially contracted. Support the cheek until
+                // the other surface has taken the whole mouth.
+                float pressure = open*smoothstep(-1.65,-.79,dot(offset,axis)+drop.y)
+                               *(1-smoothstep(.46,.72,_Contraction));
                 float push = pressure*.5*(support+sqrt(support*support+.009));
-                offset += ray*radii*push;
+                float3 expand = ray*radii*push;
+                offset += side*expand.x+up*expand.y+axis*expand.z;
                 o.pos = _Mouth.xyz+offset;
-                float3 radial = (offset+.77*axis-float3(0,.18+.055*_JawStrain,0))/(radii*radii);
+                float3 radial = (offset+.77*axis)/(radii.x*radii.x);
+                radial += up*((dot(offset,up)-.18-.055*_JawStrain)/(radii.y*radii.y)
+                           -dot(radial,up));
                 o.normal = normalize(lerp(o.normal,radial,pressure*smoothstep(-.12,.12,support)));
 
                 float z = dot(offset,axis);
-                float2 q = float2(dot(offset,side),offset.y);
+                float2 q = float2(dot(offset,side),dot(offset,up));
                 float nearSide = smoothstep(-.89,-.34,z);
                 float2 span = float2(.29+.68*open,.09+.84*open+.076*_JawStrain);
                 float2 r = q/span;
@@ -358,7 +374,7 @@ Shader "What Water Becomes/Suspended Water"
                 float depth = -.74+.65*roll;
                 o.pos += axis*((depth-z)*weight);
                 float slope = 4.81*roll*(1.-roll)/max(.01,d);
-                float3 inward = normalize(axis-slope*(side*r.x+float3(0,r.y,0)));
+                float3 inward = normalize(axis-slope*(side*r.x+up*r.y));
                 o.normal = normalize(lerp(o.normal,inward,weight));
                 o.cavity = weight*(1-smoothstep(.54,1.09,d));
             }
@@ -377,7 +393,7 @@ Shader "What Water Becomes/Suspended Water"
                 // rebound and the handoff between both meshes on takeoff.
                 float r = (x*x*2.42+y*y*9.5)*(1.-.24*_Mouth.w);
                 float cap = .002-.48*x*x-.33*y*y-.039*_Mouth.w;
-                float weight = (1-smoothstep(1.,2.1,r))*smoothstep(-.53-.42*_Mouth.w,-.17,depth-cap);
+                float weight = (1-smoothstep(1.,2.1,r))*smoothstep(-.53-.55*_Mouth.w,-.17-.38*_Mouth.w,depth-cap);
                 o.pos += f.forward*((cap-depth)*weight);
                 float3 normal = normalize(f.forward+.96*x*f.right+.66*y*f.up);
                 o.normal = normalize(lerp(o.normal,normal,weight));

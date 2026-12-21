@@ -1,0 +1,408 @@
+using UnityEngine;
+
+namespace WhatWaterBecomes
+{
+    // The nozzle is the only point attached to the player. Each slice of
+    // water keeps the launch position, bearing and arc it had at the lip.
+    internal sealed class JetFlight
+    {
+        public const float Radius = .77f;
+        const float Speed = 40.5f;
+        const float Horizontal = Speed*.70710678f;
+        const float ContactRadius = .66f;
+        // At three tiles, neighbouring emissions are about 3 ms apart.
+        // The extra history covers the last falling section beyond a ledge.
+        const int Steps = 90, History = 128;
+        public const int Capacity = History+2;
+
+        struct Parcel
+        {
+            public Vector3 origin, heading;
+            public float curve, end, width, crest, tear;
+            public int stream;
+            public bool torn;
+            public RaycastHit hit;
+
+            public Vector3 Point(float s) =>
+                origin+heading*s+Vector3.up*(s*(1-curve*s));
+        }
+
+        public struct Slice
+        {
+            public Vector3 center, spine, flow, side, up;
+            public float distance, radius, crest, arc, stretch;
+            public bool split;
+            public Vector4 wall;
+        }
+
+        readonly Parcel[] history = new Parcel[History];
+        readonly RaycastHit[] intersections = new RaycastHit[8];
+        readonly WaterSplash spray;
+        public readonly Slice[] rows = new Slice[Capacity];
+        public int Count { get; private set; }
+        public RaycastHit Ground { get; private set; }
+        public RaycastHit Wall { get; private set; }
+        public Vector3 GroundAxis { get; private set; }
+        public Vector3 WallAxis { get; private set; }
+        public bool Pressurized { get; private set; }
+        int head, count, stream;
+        float spacing, range, remainder, seed;
+        Vector3 lastMouth, lastHeading;
+
+        public JetFlight(WaterSplash spray) => this.spray = spray;
+
+        public void Begin(float reach)
+        {
+            range = reach;
+            spacing = range/Steps;
+            // Start the leading hemisphere inside the mouth.
+            remainder = spacing-Radius*Horizontal/Speed;
+            seed = spray.Range(0,100);
+        }
+
+        public float Floor(Vector3 p)
+        {
+            if (Physics.Raycast(p+Vector3.up*.05f,Vector3.down,out var hit,Mathf.Infinity,
+                                Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
+                && hit.collider is not CharacterController) return hit.point.y;
+            return spray.Wake.Terrain.floor;
+        }
+
+        // Freeze the trajectory at launch. In horizontal distance s a
+        // 45-degree ballistic trajectory is y = y0 + s - k*s². Choose k
+        // so the leading surface just reaches the ground three tiles out.
+        void Launch(Vector3 origin, Vector3 heading, float time)
+        {
+            float spread = count>0 && history[head].stream==stream ?
+                (heading-history[head].heading).magnitude/spacing : 0;
+            head = (head+1)%History;
+            count = Mathf.Min(History,count+1);
+            ref var p = ref history[head];
+            float floor = Floor(origin+heading*range+Vector3.up*1.2f);
+            p = new Parcel {
+                origin=origin, heading=heading, stream=stream,
+                curve=(range+origin.y-floor-ContactRadius)/(range*range)
+            };
+
+            // A slow change of pressure carries short, uneven crests with
+            // it. These values travel with the water, even after a turn.
+            float tide = Mathf.PerlinNoise(seed,time*1.56f);
+            float phase = 27*time+1.34f*Mathf.Sin(6.3f*time+seed);
+            float swell = Mathf.Sin(phase)+.45f*Mathf.Sin(1.86f*phase+seed)
+                         +.31f*Mathf.Sin(49*time+3.7f);
+            p.crest = swell*Mathf.SmoothStep(.22f,1,(tide-.18f)*1.7f);
+            p.width = Radius*Mathf.Clamp(1+.24f*p.crest+.10f*(tide-.5f),.74f,1.34f);
+            Trace(ref p);
+            // Neighbouring launches diverge by (s + nozzle depth) * spread.
+            // A whip-thin sheet breaks into independent tumbling drops.
+            p.tear = Mathf.Max(1.3f,(4.82f+.66f*swell)/Mathf.Max(.01f,spread)-.68f);
+            if (p.tear>p.end-.48f) p.tear = float.PositiveInfinity;
+        }
+
+        // Even a nearly tangential shot can start with the sphere over
+        // a wall. Sweep from inside the body and skip the player capsule.
+        bool Sweep(Vector3 from, Vector3 delta, float length, out RaycastHit contact)
+        {
+            contact = default;
+            // Slightly overlap chords to catch tangencies at a seam.
+            int hits = Physics.SphereCastNonAlloc(from,ContactRadius,delta/length,intersections,length+.006f,
+                                                  Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore);
+            for (int j=0; j<hits; j++)
+            {
+                ref var hit = ref intersections[j];
+                if (hit.distance<=0 || hit.collider is CharacterController) continue;
+                if (!contact.collider || hit.distance<contact.distance) contact = hit;
+            }
+            return contact.collider;
+        }
+
+        // The course is static. Sweep each launch once, including the
+        // ascent over stairs, the apex under bridges and the descending arc.
+        void Trace(ref Parcel p)
+        {
+            const int chords = 10;
+            float step = range/chords;
+            var back = 1.22f*p.heading;
+            if (Sweep(p.origin-back,back,back.magnitude,out p.hit)) return;
+            var start = p.origin;
+            for (int i=0; i<chords+2; i++)
+            {
+                var next = p.Point(step*(i+1));
+                var delta = next-start;
+                float span = delta.magnitude;
+                if (Sweep(start,delta,span,out p.hit))
+                {
+                    p.end = step*(i+p.hit.distance/span);
+                    // The sphere gives a blended normal right on a stair
+                    // edge. Seat the foam on the tread just inside it.
+                    var n = p.hit.normal;
+                    if (n.y>.64f && n.y<.9999f)
+                    {
+                        var over = p.hit.point+.08f*Vector3.up-.024f*n;
+                        if (p.hit.collider.Raycast(new Ray(over,Vector3.down),out var tread,.14f)
+                            && tread.normal.y>.64f) p.hit = tread;
+                    }
+                    return;
+                }
+                start = next;
+            }
+            p.end = step*(chords+2);
+        }
+
+        void Scatter(in Parcel p, float s, float elapsed, float radius)
+        {
+            var velocity = Horizontal*(p.heading+Vector3.up*(1-2*p.curve*s));
+            spray.TearJet(p.Point(s),velocity,p.curve*Horizontal*Horizontal,
+                          (p.end-s)/Horizontal,elapsed,radius);
+        }
+
+        // A dash can snap the nozzle away in a single frame. Let the
+        // unsupported edge shed water without steering the old stream.
+        void Separate(float elapsed)
+        {
+            for (int i=0; i<count; i++)
+            {
+                ref var p = ref history[(head+History-i)%History];
+                float s = remainder+i*spacing;
+                if (p.stream!=stream || s>=p.end || s>=p.tear || s>=2*Radius) break;
+                float loss = 1-Mathf.SmoothStep(0,1,s/(2*Radius));
+                if (i%2==0 && loss>.12f) Scatter(p,s,elapsed,p.width*Mathf.Sqrt(loss));
+                p.width *= 1-.55f*loss;
+                p.crest += .51f*loss;
+            }
+            stream++;
+        }
+
+        // Interpolate only the nozzle poses between input samples. Unwrap
+        // the spin before interpolating so even a slow frame gets the full
+        // sweep. An instantaneous pivot starts a separate stream.
+        public void Pour(Vector3 mouth, Vector3 heading, float age, float dt, float elapsed,
+                         float spinDegrees, bool pivot)
+        {
+            bool first = Count==0;
+            if (first)
+            {
+                lastMouth = mouth;
+                lastHeading = heading;
+            }
+            float angle = Vector3.SignedAngle(lastHeading,heading,Vector3.up);
+            float turn = first ? 0 : spinDegrees+Mathf.DeltaAngle(spinDegrees,angle);
+            if (pivot && Mathf.Abs(turn)>42)
+            {
+                Separate(elapsed);
+                turn = 0;
+                lastMouth += (heading-lastHeading)*.7f;
+                lastHeading = heading;
+            }
+            float advance = Horizontal*elapsed;
+            remainder += advance;
+            while (remainder>=spacing)
+            {
+                remainder -= spacing;
+                float delay = remainder/Horizontal;
+                float u = Mathf.Clamp01(1-delay/dt);
+                var bearing = Quaternion.AngleAxis(turn*u,Vector3.up)*lastHeading;
+                var origin = Vector3.Lerp(lastMouth-.7f*lastHeading,mouth-.7f*heading,u)+.7f*bearing;
+                Launch(origin,bearing,age-delay);
+            }
+            lastMouth = mouth;
+            lastHeading = heading;
+            Sample(mouth,heading,advance);
+            Frame();
+        }
+
+        void Sample(Vector3 mouth, Vector3 heading, float advance)
+        {
+            Wall = Ground = default;
+            Pressurized = false;
+            var aim = (heading+Vector3.up)*.70710678f;
+            // Seat the open seam well inside the bowl, even while both
+            // body meshes contract during a change of form. The water
+            // reaches its full diameter at the lip (distance zero).
+            rows[0] = new Slice {
+                center=mouth-Radius*aim, flow=aim, distance=-Radius, radius=.40f*Radius
+            };
+            Count = 1;
+            if (count>0)
+                rows[Count++] = new Slice {
+                    center=mouth-.55f*aim, flow=aim, distance=-.55f, radius=.70f*Radius
+                };
+            if (count==0)
+            {
+                float depth = (remainder-spacing)*Speed/Horizontal;
+                rows[Count++] = new Slice {
+                    center=mouth+aim*depth, flow=aim, distance=depth, radius=Radius
+                };
+                return;
+            }
+            bool gap = false, attached = true;
+            int last = stream;
+            for (int i=0; i<count; i++)
+            {
+                ref var p = ref history[(head+History-i)%History];
+                float s = remainder+i*spacing;
+                bool ended = s>=p.end;
+                bool split = gap || p.stream!=last;
+                if (split) attached = false;
+                if (s>=p.tear)
+                {
+                    if (!p.torn)
+                    {
+                        Scatter(p,p.tear,(s-p.tear)/Horizontal,p.width);
+                        p.torn = true;
+                    }
+                    gap = true;
+                    continue;
+                }
+                if (ended)
+                {
+                    // Pressure and spray belong to the water arriving now,
+                    // never to a ray from the current head pose.
+                    if ((!split || s-p.end<advance) && p.hit.collider)
+                    {
+                        if (p.hit.normal.y>.64f && !Ground.collider)
+                        {
+                            Ground = p.hit;
+                            GroundAxis = p.heading;
+                        }
+                        else if (Mathf.Abs(p.hit.normal.y)<=.64f && !Wall.collider)
+                        {
+                            Wall = p.hit;
+                            WallAxis = p.heading;
+                            Pressurized = attached;
+                        }
+                    }
+                    if (split) continue;
+                    s = p.end;
+                }
+                var point = p.Point(s);
+                var flow = p.heading+Vector3.up*(1-2*p.curve*s);
+                // Never skin across a gap left by a wall or a sudden change
+                // of floor height. The older water keeps flying on its own.
+                if ((point-rows[Count-1].center).sqrMagnitude>2.25f)
+                {
+                    split = true;
+                    attached = false;
+                }
+                var row = new Slice {
+                    center=point, flow=flow, radius=Mathf.Lerp(Radius,p.width,Mathf.SmoothStep(0,1,s/.82f)),
+                    distance=s, crest=p.crest, split=split
+                };
+                row.radius *= Mathf.SmoothStep(.45f,1,(p.tear-s)/.86f);
+                if (p.hit.collider && Mathf.Abs(p.hit.normal.y)<=.64f)
+                {
+                    var n = p.hit.normal;
+                    row.wall = new Vector4(n.x,n.y,n.z,Vector3.Dot(n,p.hit.point)+.018f);
+                    if (Count==2) rows[0].wall = rows[1].wall = row.wall;
+                }
+                rows[Count++] = row;
+                last = p.stream;
+                gap = ended;
+            }
+        }
+
+        // Round only sudden changes of tangent. A box filter of a corner
+        // displaces the skin by a quadratic falloff on either side. Measure
+        // that distance along the water, since a turn stretches the samples.
+        // Keep the outlet, split ends, ballistic positions and hits fixed.
+        void Smooth()
+        {
+            for (int i=0; i<Count; i++) rows[i].spine = rows[i].center;
+            for (int start=2; start<Count;)
+            {
+                int end = start;
+                while (end+1<Count && !rows[end+1].split)
+                {
+                    var delta = rows[end+1].center-rows[end].center;
+                    rows[end+1].arc = rows[end].arc+delta.magnitude;
+                    end++;
+                }
+
+                for (int i=start+1; i<end; i++)
+                {
+                    var left = rows[i].center-rows[i-1].center;
+                    var right = rows[i+1].center-rows[i].center;
+                    var bend = right.normalized-left.normalized;
+                    if (bend.sqrMagnitude<.012f) continue;
+                    float arc = rows[i].arc;
+                    float h = Mathf.Min(2.05f,Mathf.Min(arc,rows[end].arc-arc));
+                    if (h<.05f) continue;
+                    bend *= Mathf.SmoothStep(0,1,(bend.sqrMagnitude-.012f)/.11f)/(4*h);
+                    int first = i;
+                    while (first>start+1 && rows[first-1].arc>arc-h) first--;
+                    for (int k=first; k<end && rows[k].arc<arc+h; k++)
+                    {
+                        float x = h-Mathf.Abs(arc-rows[k].arc);
+                        rows[k].spine += bend*(x*x);
+                    }
+                }
+                start = end+1;
+            }
+        }
+
+        // A parcel's velocity and the tangent of the stream are different
+        // during a turn. Transport the cross section along the latter,
+        // keeping the former for ballistic spray and release.
+        void Frame()
+        {
+            Smooth();
+            Vector3 tangent = rows[0].flow, side = Vector3.Cross(Vector3.up,tangent).normalized;
+            for (int i=0; i<Count; i++)
+            {
+                ref var row = ref rows[i];
+                int a = i, b = i;
+                for (int j=0; j<2; j++)
+                {
+                    if (a>2 && !rows[a].split) a--;
+                    if (b+1<Count && !rows[b+1].split) b++;
+                }
+                var chord = rows[b].spine-rows[a].spine;
+                float length = chord.magnitude;
+                float rest = (rows[b].distance-rows[a].distance)*row.flow.magnitude;
+                row.flow.Normalize();
+                float free = Mathf.SmoothStep(0,1,row.distance/.58f);
+                var along = row.flow;
+                row.stretch = 1;
+                if (i>0 && length>.0001f)
+                {
+                    // Lengthening a strip of water thins it. Under a dash
+                    // the same volume can pile up close to the outlet.
+                    row.stretch = Mathf.Sqrt(Mathf.Clamp(rest/length,.086f,1.38f));
+                    along = free>=1 ? chord/length : Vector3.Slerp(row.flow,chord/length,free);
+                }
+                if (row.split || Vector3.Dot(tangent,along)<-.85f)
+                    side = Vector3.Cross(Mathf.Abs(along.y)<.98f ? Vector3.up : Vector3.right,along).normalized;
+                else
+                    side = (side-(tangent+along)*(Vector3.Dot(side,along)/(1+Vector3.Dot(tangent,along)))).normalized;
+                row.side = side;
+                row.up = Vector3.Cross(along,side);
+                tangent = along;
+                if (i>2 && !row.split)
+                    row.stretch = Mathf.Lerp(row.stretch,rows[i-1].stretch,.54f/(.54f+row.arc-rows[i-1].arc));
+            }
+            // Distribute strain over a short length of water on either
+            // side of a bend. Preserve the pressure waves carried by it.
+            for (int i=Count-1; i>=2; i--)
+            {
+                ref var row = ref rows[i];
+                if (i+1<Count && !rows[i+1].split)
+                    row.stretch = Mathf.Lerp(row.stretch,rows[i+1].stretch,.54f/(.54f+rows[i+1].arc-row.arc));
+                row.radius *= Mathf.Lerp(1,row.stretch,Mathf.SmoothStep(0,1,row.distance/.58f));
+            }
+        }
+
+        public void Detach()
+        {
+            // Sample equal volumes of the surviving water, including
+            // detached tails. A long spiral must not create extra mass.
+            for (int i=2; i<Count; i+=5)
+            {
+                int k = Mathf.Min(i+(int)spray.Range(0,5),Count-1);
+                ref var row = ref rows[k];
+                spray.BreakJet(row.center,row.flow,row.side,row.up,row.radius,Floor(row.center));
+            }
+            Count = head = count = stream = 0;
+            Ground = Wall = default;
+        }
+    }
+}

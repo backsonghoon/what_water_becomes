@@ -55,6 +55,7 @@ namespace WhatWaterBecomes
         {
             public Vector3 origin, velocity, neck;
             public float age, life, radius, stretch;
+            public float fall; // half the launch gravity for water shed in a turn
             public bool settle, released;
         }
         // Two material points leave the crest with different velocities.
@@ -282,10 +283,10 @@ namespace WhatWaterBecomes
         // Both functions use time in seconds, independent of morph progress.
         const float Drag = .86f, FanRise = .125f;
         static readonly Vector3 terminal = Vector3.down*(18f/Drag);
-        static Vector3 Offset(Vector3 v, float t) =>
-            terminal*t + (v-terminal)*((1-Mathf.Exp(-Drag*t))/Drag);
-        static Vector3 Velocity(Vector3 v, float t) =>
-            terminal + (v-terminal)*Mathf.Exp(-Drag*t);
+        static Vector3 Offset(Vector3 v, float t, float fall=0) =>
+            fall>0 ? t*(v-Vector3.up*(fall*t)) : terminal*t + (v-terminal)*((1-Mathf.Exp(-Drag*t))/Drag);
+        static Vector3 Velocity(Vector3 v, float t, float fall=0) =>
+            fall>0 ? v-Vector3.up*(2*fall*t) : terminal + (v-terminal)*Mathf.Exp(-Drag*t);
 
         // Invert Offset so each low arc lands at its own point on the floor.
         static Vector3 Launch(Vector3 displacement, float life)
@@ -517,11 +518,11 @@ namespace WhatWaterBecomes
         void TouchDown(Drop d)
         {
             if (d.age-d.life>.1f || (ringCount==rings.Length && d.radius<.075f)) return;
-            Vector3 at = d.origin+Offset(d.velocity,d.life);
+            Vector3 at = d.origin+Offset(d.velocity,d.life,d.fall);
             if (!Physics.Raycast(at+Vector3.up*.13f,Vector3.down,out var hit,.26f,
                                  Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) ||
                 hit.normal.y<.7f || hit.collider is CharacterController) return;
-            var velocity = Velocity(d.velocity,d.life);
+            var velocity = Velocity(d.velocity,d.life,d.fall);
             Wake.Drop(hit,d.radius,-velocity.y);
             // Release waves at the actual, staggered touchdowns. A heavy
             // fragment pushes the water out in the direction it was moving.
@@ -1205,16 +1206,48 @@ namespace WhatWaterBecomes
             drying = true;
         }
 
+        // The water pulled apart by a fast turn is still in ballistic
+        // flight. Retain its velocity and gravity, then let the film and
+        // smaller satellites leave in slightly different directions.
+        internal void TearJet(Vector3 origin, Vector3 velocity, float fall, float remaining,
+                              float elapsed, float radius)
+        {
+            if (draining || elapsed>=remaining) return;
+            var along = velocity.normalized;
+            var side = Vector3.Cross(Vector3.up,along).normalized;
+            var up = Vector3.Cross(along,side);
+            int count = 2+Mathf.RoundToInt(Range(3,8)*JetDetail);
+            float phase = Range(0,2*Mathf.PI);
+            for (int j=0; j<count && dropCount<MaxDrops; j++)
+            {
+                float a = phase+j*2.4f;
+                var radial = side*Mathf.Cos(a)+up*Mathf.Sin(a);
+                float fan = j==0 ? Range(.39f,1) : 1;
+                float size = radius*(j==0 ? Range(.15f,.43f) : j==1 ? Range(.08f,.27f) : Range(.026f,.128f));
+                var start = origin+radial*(fan*radius*Range(.08f,.53f));
+                var speed = velocity+fan*(radial*Range(3,12)+along*Range(-13,6));
+                bool settle = j<2;
+                float life = settle ? FragmentTime(start,speed,fall) : remaining*Range(.54f,1);
+                if (elapsed>=life) continue;
+                drops[dropCount++] = new Drop {
+                    origin=start, velocity=speed, radius=size, stretch=Range(.39f,1.23f),
+                    life=life, age=elapsed, settle=settle, released=settle, fall=fall
+                };
+            }
+        }
+
         // The jet can span a ramp or several ledges. Walk the actual flight
         // in short chords and stop at the first surface the piece crosses.
-        float FragmentTime(Vector3 origin, Vector3 speed)
+        float FragmentTime(Vector3 origin, Vector3 speed, float fall=0)
         {
-            float limit = TimeToFloor(origin.y-fieldY,speed);
+            float height = Mathf.Max(0,origin.y-fieldY);
+            float limit = fall>0 ? (speed.y+Mathf.Sqrt(speed.y*speed.y+4*fall*height))/(2*fall)
+                                 : TimeToFloor(height,speed);
             var p = origin;
-            const float step = .105f;
+            float step = fall>0 ? .029f : .105f;
             for (float t=0; t<limit; t+=step)
             {
-                var next = origin+Offset(speed,t+step);
+                var next = origin+Offset(speed,t+step,fall);
                 var segment = next-p;
                 float span = segment.magnitude;
                 if (Physics.Raycast(p,segment,out var hit,span,Physics.DefaultRaycastLayers,
@@ -1687,11 +1720,20 @@ namespace WhatWaterBecomes
                 float growth = d.released ? 1-.46f*Ease(.025f,.23f,d.age) : Ease(0,.021f,d.age);
                 float r = d.radius*growth*(1-Ease(d.settle ? .90f : .67f,1,d.age/d.life));
                 if (r<.0006f) continue;
-                Mist(d);
-                float drag = Mathf.Exp(-Drag*d.age);
-                Vector3 relative = d.velocity-terminal;
-                Vector3 v = terminal+relative*drag;
-                Vector3 center = d.origin+(terminal*d.age+relative*((1-drag)/Drag));
+                Vector3 v, center;
+                if (d.fall>0)
+                {
+                    v = Velocity(d.velocity,d.age,d.fall);
+                    center = d.origin+Offset(d.velocity,d.age,d.fall);
+                }
+                else
+                {
+                    Mist(d);
+                    float drag = Mathf.Exp(-Drag*d.age);
+                    Vector3 relative = d.velocity-terminal;
+                    v = terminal+relative*drag;
+                    center = d.origin+(terminal*d.age+relative*((1-drag)/Drag));
+                }
                 float speed = v.magnitude;
                 float pull = d.stretch*Mathf.Exp(-10*d.age);
                 float ratio = 1+pull+.046f*speed+.24f*Mathf.Sin(31*d.age+46*d.radius)*Mathf.Exp(-4*d.age);
@@ -1715,7 +1757,8 @@ namespace WhatWaterBecomes
                 bool round = r>.08f && spare>=BulbVerts-SmallVerts;
                 bool full = r>.04f && spare>=LargeVerts-SmallVerts;
                 spare -= round ? BulbVerts-SmallVerts : full ? LargeVerts-SmallVerts : 0;
-                if (d.released) ratio *= 1+.74f*Ease(0,.053f,d.age)*(1-Ease(.11f,.37f,d.age));
+                if (d.fall>0) ratio = 1+pull+.021f*speed;
+                else if (d.released) ratio *= 1+.74f*Ease(0,.053f,d.age)*(1-Ease(.11f,.37f,d.age));
                 Bead(center,axis,r,ratio,full,round,d.released);
             }
 
