@@ -20,7 +20,6 @@ namespace WhatWaterBecomes
         struct Sheet
         {
             public Vector3 root, velocity, along, across, normal;
-            public Vortex flow;
             public float length, width, bend, curl, roll, seed, spin, age, life, sweep;
             public bool wide, impact, airborne;
             public float departure, depth, grade;
@@ -55,7 +54,6 @@ namespace WhatWaterBecomes
         struct Drop
         {
             public Vector3 origin, velocity, neck;
-            public Vortex flow;
             public float age, life, radius, stretch;
             public bool settle;
         }
@@ -64,7 +62,6 @@ namespace WhatWaterBecomes
         struct Strand
         {
             public Vector3 root, baseSpeed, tipSpeed, bow, tailOffset;
-            public Vortex flow;
             public float radius, age, life, floor, seed, cut;
             public int pieces;
         }
@@ -296,8 +293,7 @@ namespace WhatWaterBecomes
             drops[dropCount++] = new Drop {
                 origin = parent.origin+Offset(parent.velocity,split), radius = .43f*parent.radius,
                 velocity = Velocity(parent.velocity,split)+scatter,
-                age = parent.age-split, life = parent.life-split, stretch = 1.34f,
-                flow = parent.flow.After(split)
+                age = parent.age-split, life = parent.life-split, stretch = 1.34f
             };
         }
 
@@ -318,11 +314,10 @@ namespace WhatWaterBecomes
         // Heavy drops often clear the platform they left. Predict that
         // crossing before fade-out and let them fall to the lower floor.
         // TouchDown still verifies the actual endpoint before rippling.
-        static float ReturnTime(Vector3 origin, Vector3 velocity, float floor, Vortex flow=default)
+        static float ReturnTime(Vector3 origin, Vector3 velocity, float floor)
         {
             float life = TimeToFloor(origin.y-floor,velocity);
             var end = origin+Offset(velocity,life);
-            if (flow.Active) end = flow.At(life).Point(end);
             if (Physics.Raycast(end+Vector3.up*.13f,Vector3.down,out var hit,Mathf.Infinity,
                                 Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) &&
                 hit.normal.y>.7f && hit.collider is not CharacterController && hit.point.y<floor-.05f)
@@ -333,15 +328,15 @@ namespace WhatWaterBecomes
         // The large drop and its connecting tube follow the same curved
         // flight. Randomness belongs to the launch, never the render loop.
         void Fling(Vector3 origin, Vector3 baseSpeed, Vector3 tipSpeed, float floor,
-                   float radius, float age=0, float draw=1, Vortex flow=default,
+                   float radius, float age=0, float draw=1,
                    bool fragment=false, Vector3 tailOffset=default)
         {
             if (draining || dropCount>=MaxDrops || origin.y<=floor || radius<.02f) return;
-            float life = ReturnTime(origin,tipSpeed,floor,flow);
+            float life = ReturnTime(origin,tipSpeed,floor);
             if (life<=age) return;
             var bead = new Drop {
                 origin=origin, velocity=tipSpeed, age=age, life=life, radius=radius,
-                stretch=Range(.74f,1.6f)*draw, settle=true, flow=flow
+                stretch=Range(.74f,1.6f)*draw, settle=true
             };
             Vector3 span = tipSpeed-baseSpeed;
             Vector3 across = Vector3.Cross(span,Vector3.up).normalized;
@@ -352,7 +347,7 @@ namespace WhatWaterBecomes
                 var strand = new Strand {
                     root=origin, baseSpeed=baseSpeed, tipSpeed=tipSpeed,
                     bow=across*Range(-.24f,.24f)+Vector3.up*Range(-.26f,.16f),
-                    floor=floor, radius=radius, age=age, life=duration, seed=Range(0,6.28f), flow=flow
+                    floor=floor, radius=radius, age=age, life=duration, seed=Range(0,6.28f)
                 };
                 if (fragment)
                 {
@@ -461,14 +456,6 @@ namespace WhatWaterBecomes
         void DrawStrand(Strand s)
         {
             if (s.age<=0) return;
-            if (s.flow.Active)
-            {
-                var frame = s.flow.At(s.age);
-                s.root = frame.Point(s.root);
-                s.baseSpeed = frame.Rotate(s.baseSpeed);
-                s.tipSpeed = frame.Rotate(s.tipSpeed);
-                s.bow = frame.Rotate(s.bow);
-            }
             float t = s.age/s.life;
             var path = new StrandPath(s,t);
             if (path.span.sqrMagnitude<.0025f) return;
@@ -522,7 +509,6 @@ namespace WhatWaterBecomes
         {
             if (d.age-d.life>.1f || (ringCount==rings.Length && d.radius<.075f)) return;
             Vector3 at = d.origin+Offset(d.velocity,d.life);
-            if (d.flow.Active) at = d.flow.At(d.life).Point(at);
             if (!Physics.Raycast(at+Vector3.up*.13f,Vector3.down,out var hit,.26f,
                                  Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) ||
                 hit.normal.y<.7f || hit.collider is CharacterController) return;
@@ -565,16 +551,15 @@ namespace WhatWaterBecomes
             }
         }
 
-        void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius, float delay=0,
-                  float draw=1, Vortex flow=default)
+        void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius, float delay=0, float draw=1)
         {
             float height = origin.y-floorY;
             if (draining || dropCount>=MaxDrops || height<=0 || radius<=0) return;
             bool settle = radius>.075f;
-            float life = settle ? ReturnTime(origin,velocity,floorY,flow) : TimeToFloor(height,velocity);
+            float life = settle ? ReturnTime(origin,velocity,floorY) : TimeToFloor(height,velocity);
             var drop = new Drop {
                 origin = origin, velocity = velocity, radius = radius, life = life, age = -delay,
-                stretch = Range(.54f,1.38f)*draw, settle = settle, flow = flow
+                stretch = Range(.54f,1.38f)*draw, settle = settle
             };
             drops[dropCount++] = drop;
             float angle = Range(0,2*Mathf.PI);
@@ -652,13 +637,13 @@ namespace WhatWaterBecomes
         // The root either slides over the floor or falls from an airborne
         // starting height. Droplets leave the moving edge at different times.
         void Crest(Vector3 ground, Vector3 reach, Vector3 drift, float width, float life,
-                   int beads, float age=0, float height=0, float sweep=0, Bank bank=default, Vortex flow=default)
+                   int beads, float age=0, float height=0, float sweep=0, Bank bank=default)
         {
             if (sheetCount>=MaxSheets) return;
             var across = Vector3.Cross(reach,Vector3.up).normalized;
             var along = reach.normalized;
             var fan = new Sheet {
-                wide = width>.14f, impact = height==0, airborne = height>0, flow = flow,
+                wide = width>.14f, impact = height==0, airborne = height>0,
                 root = ground+Vector3.up*(height+.025f),
                 length = reach.magnitude, width = width, age = age, life = life, sweep = sweep,
                 along = along, across = across, normal = Vector3.Cross(across,along),
@@ -682,7 +667,7 @@ namespace WhatWaterBecomes
                 float radius = large ? Range(.044f,.078f) : Range(.014f,.038f);
                 var drop = new Drop {
                     origin = origin, velocity = Launch(end-origin,flight), radius = Mathf.Min(radius,.5f*width),
-                    age = age-release, life = flight, stretch = Range(.78f,2.13f), flow = flow.After(release)
+                    age = age-release, life = flight, stretch = Range(.78f,2.13f)
                 };
                 drops[dropCount++] = drop;
                 if (large) Satellite(drop,across*(edge*Range(.64f,1.62f)));
@@ -700,88 +685,16 @@ namespace WhatWaterBecomes
             };
         }
 
-        // Launch in a rotating frame. Store only the centre and momentum
-        // at release: a later dash cannot drag the shed water along.
-        struct Vortex
-        {
-            Vector3 pivot, drift;
-            float spread, elapsed;
-            public bool Active => spread>0;
-
-            public Vortex(Vector3 center, Vector3 carry, float expansion)
-            {
-                pivot = center;
-                drift = carry;
-                pivot.y = drift.y = 0;
-                spread = expansion/WaterSpin.Period;
-                elapsed = 0;
-            }
-
-            // A bead shed from a moving sheet inherits its angular phase.
-            public Vortex After(float delay)
-            {
-                var next = this;
-                next.elapsed += delay;
-                return next;
-            }
-
-            public FlowFrame At(float age) => new FlowFrame(pivot,drift,spread,age+elapsed);
-        }
-
-        readonly struct FlowFrame
-        {
-            readonly Vector3 center, velocity;
-            readonly float sine, cosine, rate;
-
-            public FlowFrame(Vector3 pivot, Vector3 drift, float spread, float t)
-            {
-                // With radius growing as (1 + spread*t), angular momentum
-                // gives speed w/(1 + spread*t)^2. Integrate from the hand
-                // angle so even a short-lived wisp starts at the spin rate.
-                float inv = 1/(1+spread*t);
-                float angle = WaterSpin.AngularSpeed*t*inv;
-                rate = WaterSpin.AngularSpeed*inv*inv;
-                sine = Mathf.Sin(angle);
-                cosine = Mathf.Cos(angle);
-                float slip = Mathf.Exp(-Drag*t);
-                center = pivot+drift*((1-slip)/Drag);
-                velocity = drift*slip;
-            }
-
-            public Vector3 Rotate(Vector3 v) =>
-                new Vector3(cosine*v.x+sine*v.z,v.y,cosine*v.z-sine*v.x);
-
-            public Vector3 Point(Vector3 p) => center+Rotate(p-center);
-
-            public void Advect(ref Vector3 p, ref Vector3 v)
-            {
-                var offset = Rotate(p-center);
-                p = center+offset;
-                v = velocity+Rotate(v-velocity)+rate*Vector3.Cross(Vector3.up,offset);
-            }
-        }
-
-        // Sample both outlets between frames to cover the full circle even
-        // when the frame rate is an integer multiple of the spin frequency.
+        // Sample both hands between frames. The pose is needed only at
+        // release, even when a slow frame spans the end of the last turn.
         public void Spin(in WaterSpin next, WaterPlayer player, float dt)
         {
-            // A manual form change can cut a turn short. Do not revive its
-            // spray if the player returns during the recoil.
-            if (next.End==0 || (!next.Turning && spin.End==0))
-            {
-                spin = default;
-                return;
-            }
             var previous = spin;
             spin = next;
-            if (previous.End==0 || next.Age<previous.Age)
-                spinSeeds = new Vector2(Range(0,2*Mathf.PI),Range(0,2*Mathf.PI));
-            if (!player || draining || next.Age<=WaterSpin.SpreadTime || previous.Amount<=0) return;
-            if (!next.Turning && !previous.Turning)
+            if (!player || draining || next.End==0) return;
+            if (!previous.Turning || next.Age<previous.Age)
             {
-                // Once shed, the last two arcs no longer follow a new dash.
-                spin.center = previous.center;
-                spin.right = previous.right;
+                if (next.Turning) spinSeeds = new Vector2(Range(0,2*Mathf.PI),Range(0,2*Mathf.PI));
                 return;
             }
             const int rate = 137;
@@ -801,106 +714,55 @@ namespace WhatWaterBecomes
                 for (int side=-1; side<=1; side+=2)
                 {
                     var tip = WaterSpin.Tip(center,axis,side,at);
-                    var radial = Vector3.ProjectOnPlane(tip-center,Vector3.up).normalized;
-                    var tangent = Vector3.Cross(Vector3.up,radial);
+                    var arm = Vector3.ProjectOnPlane(tip-center,Vector3.up);
                     float seed = side<0 ? spinSeeds.x : spinSeeds.y;
                     float surge = .5f+.5f*Mathf.Sin(WaterSpin.AngularSpeed*at+seed);
-                    var flow = new Vortex(center,drift,Range(.91f,1.09f));
-                    CastSpin(tip,radial,tangent,drift,floor,age,surge,flow);
+                    CastSpin(tip,arm,drift,floor,age,surge);
                 }
             }
         }
 
-        // As at a wall impact, fast spray outruns the heavier necks and
-        // the broad, curling fans. Sample randomness only at release so
-        // each detached sheet keeps its own trajectory on subsequent frames.
-        void CastSpin(Vector3 tip, Vector3 radial, Vector3 tangent, Vector3 drift,
-                      float floor, float age, float surge, Vortex flow)
+        void CastSpin(Vector3 tip, Vector3 arm, Vector3 drift, float floor, float age, float surge)
         {
             if (tip.y<=floor || dropCount>=MaxDrops) return;
             // Leave headroom for a landing or a simultaneous wall impact.
             float detail = 1-Ease(640,1540,dropCount);
-            float power = Range(.82f,1.12f)+.22f*surge;
-            float yaw = Range(-.25f,.31f);
-            var outward = radial*Mathf.Cos(yaw)+tangent*Mathf.Sin(yaw);
-            // Let a few high beads rise above the flatter spiral.
-            float lift = Range(-1.6f,5.7f)+4.4f*Ease(.81f,1,surge);
-            var speed = drift+outward*(Range(6.3f,11.9f)*power)+Vector3.up*lift;
-            if (Range(0,1)<.23f*detail && strandCount<strands.Length-8)
+            float power = Range(.79f,1.12f)+.18f*surge;
+            // Shed along the hand's tangent (omega x r), with a little
+            // outward slip. Scale the rim speed to keep the arc in view.
+            var tangent = Vector3.Cross(Vector3.up,arm);
+            var launch = (tangent+arm*Range(.025f,.18f))*(.26f*WaterSpin.AngularSpeed*power);
+            float lift = Range(-1.4f,4.5f)+3.6f*Ease(.78f,1,surge);
+            var speed = drift+launch+Vector3.up*lift;
+            if (Range(0,1)<(.18f+.22f*surge)*detail && strandCount<strands.Length-8)
             {
-                // The inner end stays in the faster part of the current.
-                var stem = drift+radial*Range(1.1f,3.4f)+tangent*Range(2.7f,5.8f);
-                float radius = Range(.103f,.192f)*power;
-                Fling(tip,stem,speed,floor,radius,age,Range(.94f,1.56f),flow);
-                if (Range(0,1)<.41f)
-                    Fling(tip,stem,.74f*speed+tangent*Range(-3.4f,3.4f)+Vector3.up*2.1f,
-                          floor,.58f*radius,age-.012f,flow:flow.After(.012f));
+                // Both ends fly free. The slower tail stretches into a neck
+                // which pinches off behind the leading drop.
+                var stem = drift+launch*Range(.39f,.61f)+Vector3.up*(.48f*lift);
+                float radius = Range(.11f,.19f)*power;
+                Fling(tip,stem,speed,floor,radius,age,Range(.94f,1.56f));
+                if (Range(0,1)<.36f)
+                    Fling(tip,stem,drift+.83f*launch+arm*Range(.7f,2.1f)+Vector3.up*(lift+1.3f),
+                          floor,.58f*radius,age);
             }
-            else Drip(tip,speed,floor,Range(.036f,.098f),-age,Range(.74f,1.84f),flow);
+            else Drip(tip,speed,floor,Range(.036f,.098f),-age,Range(.74f,1.84f));
 
             if (Range(0,1)<(.63f+.31f*surge)*detail)
             {
-                var mist = drift+radial*Range(8.5f,15.4f)+tangent*Range(-3.5f,4.1f);
+                var mist = drift+launch*Range(1.04f,1.33f)+arm*Range(-.9f,1.4f);
                 mist.y += Range(-2.7f,6.8f);
-                Drip(tip,mist,floor,Range(.017f,.046f),-age,1.35f,flow);
+                Drip(tip,mist,floor,Range(.017f,.046f),-age,1.35f);
             }
             if (sheetCount>=48 || Range(0,1)>(.048f+.14f*surge)*detail) return;
-            // Keep the root airborne when the hand is far above the floor.
+            // Crest takes a displacement. Let the lip stretch ahead of a
+            // slower root and shed droplets along the same flight line.
             float height = Mathf.Min(1.85f,tip.y-floor);
-            var reach = outward*(Range(1.35f,2.85f)*power)+Vector3.up*Range(-.46f,1.97f);
-            var travel = radial*Range(1.67f,3.56f)+tangent*Range(-.9f,.75f)+drift*.36f;
+            float life = Range(.37f,.57f);
+            var reach = launch*Range(.085f,.16f)+Vector3.up*Range(-.46f,1.65f);
+            var travel = Offset(drift+launch*Range(.47f,.67f),life);
             travel.y = 0;
             Crest(tip-Vector3.up*height,reach,travel,Range(.16f,.37f)*power,
-                  Range(.37f,.57f),random.Next(5,10),age,height,Range(-.34f,.34f),flow:flow);
-        }
-
-        // Each section left the hand a little earlier. The outer rim
-        // lags as it expands, tracing the same spiral as the free drops.
-        const float Coast = .68f*WaterSpin.Period;
-        void DrawSpin(int side, int room, bool fork)
-        {
-            int rows = fork ? 20 : 37;
-            if (points.Count+2+rows*Sides>room) return;
-            float time = Mathf.Min(spin.Age,spin.End);
-            float coast = spin.Age-time;
-            float open = Ease(.071f,.107f,time);
-            float strength = open*(1-Ease(0,Coast,coast));
-            float seed = side<0 ? spinSeeds.x : spinSeeds.y;
-            float phase = WaterSpin.AngularSpeed*time+seed;
-            float span = WaterSpin.Period*(.82f+.085f*Mathf.Sin(phase))*(fork ? .77f : 1);
-            span = Mathf.Min(time-.058f,span);
-            var flow = new Vortex(spin.center,Vector3.zero,fork ? .91f : 1);
-            var last = spin.center;
-            int first = points.Count;
-            for (int j=0; j<=rows+1; j++)
-            {
-                float u = j/(rows+1f);
-                float delay = span*u;
-                float age = delay+coast;
-                var tip = WaterSpin.Tip(spin.center,spin.right,side,time-delay);
-                var radial = Vector3.ProjectOnPlane(tip-spin.center,Vector3.up).normalized;
-                float roll = phase-WaterSpin.AngularSpeed*delay;
-                float wave = Mathf.Sin(roll-8*u);
-                float speed = 10.8f+1.45f*Mathf.Sin(roll)+(fork ? 4.7f : 0);
-                float flare = speed*age-.14f*Mathf.Exp(-9*u);
-                var p = flow.At(age).Point(tip+radial*flare);
-                p.y += age*(.85f*wave+2.2f*Mathf.Cos(roll)+(fork ? 3.2f : .5f))-9*age*age;
-                if (j==0 || j==rows+1) points.Add(p);
-                else
-                {
-                    float r = strength*Mathf.Sqrt(1-u)*(.149f+.141f*Mathf.Sin(Mathf.PI*u)+.031f*wave);
-                    if (fork) r *= .32f;
-                    var tangent = (p-last).normalized;
-                    var across = Vector3.Cross(tangent,Vector3.up).normalized;
-                    float fan = Ease(.025f,.25f,u);
-                    var lip = across+Vector3.up*(.38f*wave+.24f*side)*fan;
-                    var normal = Vector3.Cross(lip,tangent).normalized;
-                    Ring(p,lip*r,normal*(r*(.86f-.44f*fan)),circle);
-                }
-                last = p;
-                while (uv.Count<points.Count) uv.Add(new Vector2(1,.31f+.48f*u+.19f*wave));
-            }
-            Connect(first,rows,Sides);
+                  life,random.Next(5,10),age,height,Range(-.34f,.34f));
         }
 
         // Set the water budget and the breakup pattern once per stroke.
@@ -1641,8 +1503,7 @@ namespace WhatWaterBecomes
         {
             Wake.Advance(WaterMorph.FrameDelta);
             Wake.Draw(clock);
-            bool turning = spin.Age>.071f && spin.Age<spin.End+Coast;
-            if (!turning && previousPhase>=1 && dropCount==0 && sheetCount==0 && filmCount==0 &&
+            if (previousPhase>=1 && dropCount==0 && sheetCount==0 && filmCount==0 &&
                 strandCount==0 && ringCount==0 && fragmentCount==0)
             {
                 fineSpray.Draw();
@@ -1664,13 +1525,6 @@ namespace WhatWaterBecomes
             // Keep the 16-bit mesh safe even on a morph interrupted by a
             // landing. Reserve all live beads before optional surface detail.
             int room = MaxVertices-dropCount*SmallVerts;
-            if (turning)
-            {
-                DrawSpin(-1,room,false);
-                DrawSpin(1,room,false);
-                DrawSpin(-1,room,true);
-                DrawSpin(1,room,true);
-            }
             for (int i=filmCount-1; i>=0; i--)
             {
                 if (points.Count+FilmSides*Sides<=room) DrawShock(films[i],false);
@@ -1687,23 +1541,14 @@ namespace WhatWaterBecomes
                 if (d.age<=0) continue;
                 float r = d.radius*Ease(0,.021f,d.age)*(1-Ease(d.settle ? .90f : .67f,1,d.age/d.life));
                 if (r<.0006f) continue;
-                var frame = d.flow.Active ? d.flow.At(d.age) : default;
-                Mist(d,frame);
+                Mist(d);
                 float drag = Mathf.Exp(-Drag*d.age);
                 Vector3 relative = d.velocity-terminal;
                 Vector3 v = terminal+relative*drag;
                 Vector3 center = d.origin+(terminal*d.age+relative*((1-drag)/Drag));
-                if (d.flow.Active)
-                {
-                    frame.Advect(ref center,ref v);
-                    d.neck = frame.Rotate(d.neck);
-                }
                 float speed = v.magnitude;
                 float pull = d.stretch*Mathf.Exp(-10*d.age);
-                // The circulating water carries these beads together.
-                // Limit stretching from that shared motion near the hands.
-                float drawSpeed = d.flow.Active ? Mathf.Min(23,speed) : speed;
-                float ratio = 1+pull+.046f*drawSpeed+.24f*Mathf.Sin(31*d.age+46*d.radius)*Mathf.Exp(-4*d.age);
+                float ratio = 1+pull+.046f*speed+.24f*Mathf.Sin(31*d.age+46*d.radius)*Mathf.Exp(-4*d.age);
                 Vector3 axis = speed>.01f ? v/speed : Vector3.down;
                 if (d.settle)
                 {
@@ -1754,7 +1599,7 @@ namespace WhatWaterBecomes
         // Fast jets shed two much lighter beads. Evaluate them from the
         // parent's immutable release state: no random draws per frame, no
         // new collisions, and no change to the next dash or its trajectory.
-        void Mist(in Drop d, in FlowFrame frame)
+        void Mist(in Drop d)
         {
             if (d.age>.25f || d.radius<.022f || d.velocity.sqrMagnitude<8) return;
             float energy = Mathf.Clamp01((d.velocity.sqrMagnitude-8)/32);
@@ -1776,7 +1621,6 @@ namespace WhatWaterBecomes
                 var velocity = d.velocity-fall+scatter*(.73f+2.08f*energy);
                 var v = fall+velocity*decay;
                 var point = center+velocity*travel;
-                if (d.flow.Active) frame.Advect(ref point,ref v);
                 float speed = v.magnitude;
                 fineSpray.Add(point,speed>.01f ? v/speed : Vector3.down,
                               radius,1+.128f*speed);
@@ -1866,25 +1710,9 @@ namespace WhatWaterBecomes
             float angle = s.spin*s.age*(.57f+.83f*u);
             Vector3 axis = s.along*Mathf.Cos(angle)+s.normal*Mathf.Sin(angle);
             Vector3 up = Vector3.Cross(s.across,axis);
-            var chord = axis;
-            var across = s.across;
-            if (s.flow.Active && u>0)
-            {
-                // The outer lip falls behind the root while the fan opens.
-                // Integrate the turning tangent along the sheet. Lip() uses
-                // this same arc when a bead breaks off the trailing edge.
-                float turn = .43f*WaterSpin.AngularSpeed*Mathf.Min(s.age,FanRise)*u*shrink;
-                if (turn>.001f)
-                {
-                    float sn = Mathf.Sin(turn), cs = Mathf.Cos(turn);
-                    chord = (axis*sn+s.across*(1-cs))/turn;
-                    across = s.across*cs-axis*sn;
-                    axis = axis*cs+s.across*sn;
-                }
-            }
             bool loose = s.impact || s.airborne;
             float twist = s.roll*(u+.55f*t)+(loose ? .24f : .46f)*t*Mathf.Sin(6*u+s.seed);
-            Vector3 span = across*Mathf.Cos(twist)+up*Mathf.Sin(twist);
+            Vector3 span = s.across*Mathf.Cos(twist)+up*Mathf.Sin(twist);
             Vector3 normal = Vector3.Cross(span,axis);
             float fold = s.seed+.87f*Mathf.Sin(7*u+s.seed)+s.age*11;
             float ripple = Mathf.Sin((loose ? 10 : 16)*u-fold);
@@ -1892,7 +1720,7 @@ namespace WhatWaterBecomes
             float scale = s.length*(1-.37f*t)*shrink;
             float chop = loose ? .012f : s.wide ? .047f : .016f;
             center = s.root + Offset(s.velocity,s.age) + scale*(
-                chord*(u+.52f*t*(u-.45f)) + span*(s.curl*arc+chop*u*ripple)
+                axis*(u+.52f*t*(u-.45f)) + span*(s.curl*arc+chop*u*ripple)
                 + up*(s.bend*(arc-.29f*Mathf.Sin(4.5f*u))+chop*u*Mathf.Sin(21*u+fold)));
             if (s.sweep!=0)
             {
@@ -1991,15 +1819,6 @@ namespace WhatWaterBecomes
         void DrawSheet(Sheet s)
         {
             if (s.age>.984f*s.life) return;
-            if (s.flow.Active)
-            {
-                var frame = s.flow.At(s.age);
-                s.root = frame.Point(s.root);
-                s.velocity = frame.Rotate(s.velocity);
-                s.along = frame.Rotate(s.along);
-                s.across = frame.Rotate(s.across);
-                s.normal = frame.Rotate(s.normal);
-            }
             bool loose = s.impact || s.airborne;
             if (loose)
             {
