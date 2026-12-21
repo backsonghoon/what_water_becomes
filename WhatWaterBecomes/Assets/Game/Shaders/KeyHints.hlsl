@@ -124,13 +124,29 @@ float spinGlyph(float2 p)
     return min(sweep,tip)-.2;
 }
 
+float jetGlyph(float2 p)
+{
+    if (p.y<0)
+    {
+        p = (p+float2(0,15))/1.3;
+        float hook = arcStroke(p-float2(0,1.95),3.55,float2(.36,.93295),-1.32);
+        float slope = stroke(p,float2(2.61,-.46),float2(-3.55,-5.5));
+        return 1.3*min(hook,min(slope,stroke(p,float2(-3.55,-5.5),float2(3.7,-5.5))));
+    }
+    p.y = abs(p.y-14);
+    float core = stroke(p,float2(-11,0),float2(9,0));
+    float rim = stroke(p,float2(-9,3.4),float2(3.5,6.4));
+    float spray = min(length(p-float2(9,8))-.58,length(p-float2(13,3))-.35);
+    return min(min(core-.56,rim-.25),spray);
+}
+
 // Same dark backplate, margin and text scale as PCGameKit's FPS overlay.
 // All key geometry uses bottom-left panel coordinates, including pointer hits.
 float4 movementPanel(float2 pixel, float unit)
 {
     float2 at = pixel/unit-16;
     float aa = .68/unit;
-    float plate = roundedBox(at-float2(160.5,47),float2(160.5,47),5);
+    float plate = roundedBox(at-float2(185,47),float2(185,47),5);
     float4 c = float4(.003,.008,.014,1)*(.93*fillShape(plate,aa));
     float divider = roundedBox(at-float2(140,47),float2(.55,34),.5);
     c = lerp(c,float4(.47,.66,.78,1),.28*fillShape(divider,aa));
@@ -143,11 +159,13 @@ float4 movementPanel(float2 pixel, float unit)
     bool action = at.x>140;
     if (at.x>265.5)
     {
-        p = at-_SpinKey.xy;
-        extent = _SpinKey.zw;
-        held = _Spinning;
-        over = _Control.z==3 ? 1 : 0;
-        mark = spinGlyph(p);
+        bool jet = at.x>314.5;
+        key = jet ? _JetKey : _SpinKey;
+        p = at-key.xy;
+        extent = key.zw;
+        held = jet ? _Pouring : _Spinning;
+        over = _Control.z==(jet ? 4 : 3) ? 1 : 0;
+        mark = jet ? jetGlyph(p) : spinGlyph(p);
     }
     else if (action)
     {
@@ -189,7 +207,7 @@ float4 DrawHints(float2 uv)
     float unit = clamp(floor(_ScreenParams.y/64.),14.,32.)/16.;
     unit = max(.01,min(unit,min(_ScreenParams.x/400.,_ScreenParams.y/200.)));
     float4 c = 0;
-    [branch] if (all(pixel < float2(339,112)*unit))
+    [branch] if (all(pixel < float2(388,112)*unit))
         c = movementPanel(pixel,unit);
 
     return c;

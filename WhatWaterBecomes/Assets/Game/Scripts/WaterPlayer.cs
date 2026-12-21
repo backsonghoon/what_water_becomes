@@ -120,6 +120,15 @@ namespace WhatWaterBecomes
 
         internal Vector3 RunVelocity => Vector3.ClampMagnitude(Velocity/Mathf.Max(.01f,speed),1);
         internal Bounds FieldBounds => ground.bounds;
+        // The floor shader repeats its texture every two grid squares.
+        internal float TileSize
+        {
+            get
+            {
+                float tiling = Mathf.Abs(ground.sharedMaterial.GetTextureScale("_BaseMap").x);
+                return tiling>0 ? .5f/tiling : 2.6f;
+            }
+        }
         internal float FloorY
         {
             get
@@ -242,11 +251,8 @@ namespace WhatWaterBecomes
 
         void BeginDash(Vector3 direction)
         {
-            // One repeat of the prototype floor texture spans two grid squares.
-            float tiling = Mathf.Abs(ground.sharedMaterial.GetTextureScale("_BaseMap").x);
-            float distance = tiling>0 ? 1/tiling : 5.2f;
             transform.rotation = Quaternion.LookRotation(direction);
-            dashTravel = direction*distance;
+            dashTravel = direction*(2*TileSize);
             DashStarted = true;
             queuedDash = false;
             dashProgress = 0;
@@ -309,7 +315,8 @@ namespace WhatWaterBecomes
 
         // WaterMorph passes one input sample before updating water and camera.
         // Horizontal dashes never reset the jump's vertical trajectory.
-        internal void Step(bool playable, float dt, Vector3 movement, bool jumpPressed, bool dashPressed, bool dashHeld)
+        internal void Step(bool playable, float dt, Vector3 movement, bool jumpPressed, bool dashPressed, bool dashHeld,
+                           WaterJet jet, ref WaterSpin spin)
         {
             var start = transform.position;
             landingAge += dt;
@@ -365,6 +372,12 @@ namespace WhatWaterBecomes
                 speedFraction = Mathf.Clamp01(dashTravel.magnitude*step/(dt*31.4f));
             }
             else next += WalkTowards(movement,dt);
+
+            // Both the mouth and the turning skin use the heading after
+            // steering. Keep recoil inside Move, including on stairs and in air.
+            if (spin.Amount>0) spin.Face(transform.right,dt);
+            if (jet.Firing)
+                next += jet.Reaction(this,spin,next-start,dt);
 
             var bounds = ground.bounds;
             float margin = motor.radius+.4f;

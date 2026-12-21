@@ -75,9 +75,8 @@ namespace WhatWaterBecomes
             if (Turning) End = Mathf.Ceil(Age*(Turns/Duration))*Period;
         }
 
-        public void Follow(Vector3 pivot, Vector3 axis, float dt)
+        public void Face(Vector3 axis, float dt)
         {
-            center = pivot;
             bodyRight = axis;
             // BeginDash can reverse the motor instantly. Ease only that
             // extra heading change, paying it back by the final revolution.

@@ -86,6 +86,9 @@ namespace WhatWaterBecomes
         int strandCount, ringCount;
         public WaterWake Wake { get; private set; }
         public LiquidSurface.Landing Landing { get; private set; }
+        public WaterJet JetStream { get; private set; }
+        // Keep space for a landing or a spin during prolonged spraying.
+        internal float JetDetail => 1-.84f*Ease(910,2090,dropCount);
         float nextStream;
 
         struct DashRelease
@@ -158,6 +161,7 @@ namespace WhatWaterBecomes
             system.fineSpray = new FineSpray(system,system.sprayMaterial,3*MaxDrops+system.fragments.Length);
             system.Wake = new WaterWake(system,system.sprayMaterial,field);
             system.Landing = new LiquidSurface.Landing(system,system.sprayMaterial);
+            system.JetStream = new WaterJet(system,source);
             return system;
         }
 
@@ -167,6 +171,7 @@ namespace WhatWaterBecomes
             fineSpray?.Dispose();
             Wake?.Dispose();
             Landing?.Dispose();
+            JetStream?.Dispose();
             if (sprayMaterial) Destroy(sprayMaterial);
             if (mesh) Destroy(mesh);
         }
@@ -176,6 +181,7 @@ namespace WhatWaterBecomes
         public void StopEmitting()
         {
             CutJets();
+            JetStream.Stop();
             spin = default;
             pending = 0;
             draining = true;
@@ -327,9 +333,9 @@ namespace WhatWaterBecomes
 
         // The large drop and its connecting tube follow the same curved
         // flight. Randomness belongs to the launch, never the render loop.
-        void Fling(Vector3 origin, Vector3 baseSpeed, Vector3 tipSpeed, float floor,
-                   float radius, float age=0, float draw=1,
-                   bool fragment=false, Vector3 tailOffset=default)
+        internal void Fling(Vector3 origin, Vector3 baseSpeed, Vector3 tipSpeed, float floor,
+                            float radius, float age=0, float draw=1,
+                            bool fragment=false, Vector3 tailOffset=default)
         {
             if (draining || dropCount>=MaxDrops || origin.y<=floor || radius<.02f) return;
             float life = ReturnTime(origin,tipSpeed,floor);
@@ -551,7 +557,7 @@ namespace WhatWaterBecomes
             }
         }
 
-        void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius, float delay=0, float draw=1)
+        internal void Drip(Vector3 origin, Vector3 velocity, float floorY, float radius, float delay=0, float draw=1)
         {
             float height = origin.y-floorY;
             if (draining || dropCount>=MaxDrops || height<=0 || radius<=0) return;
@@ -1176,6 +1182,50 @@ namespace WhatWaterBecomes
             drying = true;
         }
 
+        // An unobstructed stream rolls over at the tip. The crest carries
+        // its own droplets away even if the player suddenly changes course.
+        internal void BreakTip(Vector3 root, Vector3 forward, Vector3 side, float floor)
+        {
+            if (draining || sheetCount>54 || dropCount>1660 || root.y<=floor) return;
+            float height = root.y-floor;
+            float angle = Range(0,2*Mathf.PI);
+            for (int j=0; j<4; j++)
+            {
+                var outwards = side*Mathf.Cos(angle)+Vector3.up*Mathf.Sin(angle);
+                var speed = forward*Range(2.3f,4.7f)+outwards*Range(1.67f,4.25f);
+                Fling(root+.67f*outwards,.26f*speed,speed,floor,Range(.086f,.154f));
+                angle += Mathf.PI*.5f;
+            }
+            root.y = floor;
+            for (int i=-1; i<=1; i+=2)
+            {
+                var across = i*side;
+                var lip = forward*Range(.41f,1.05f)+across*Range(.42f,1.03f)+Vector3.up*Range(-.32f,.68f);
+                var drift = forward*Range(.43f,1.15f)+across*Range(.46f,1.11f);
+                float life = Mathf.Clamp(Mathf.Sqrt(height/9),.26f,.76f);
+                Crest(root+.23f*across,lip,drift,Range(.18f,.39f),life,6,0,height,i*.5f);
+            }
+        }
+
+        // Water keeps arriving after the first impact. Throw a pair of
+        // curling sheets off the wall without repeating the shock front.
+        internal void Overflow(WaterPlayer.Impact hit, Vector3 across)
+        {
+            if (draining || sheetCount>54 || dropCount>1660) return;
+            for (int side=-1; side<=1; side+=2)
+            {
+                var along = side*across;
+                var root = hit.center+hit.normal*.28f+along*Range(.24f,.69f);
+                float height = Mathf.Max(0,root.y-hit.floor);
+                root.y = hit.floor;
+                var crest = along*Range(.67f,1.68f)+hit.normal*Range(.23f,.89f)
+                          + Vector3.up*Range(.71f,2.47f);
+                var drift = hit.normal*Range(.62f,1.77f)+along*Range(.82f,1.63f);
+                Crest(root,crest,drift,Range(.17f,.43f),Range(.39f,.63f),8,
+                      0,height,side*Range(.23f,.84f));
+            }
+        }
+
         public void Wall(WaterPlayer.Impact hit, Renderer wall)
         {
             if (draining) return;
@@ -1497,10 +1547,12 @@ namespace WhatWaterBecomes
                 else if (d.settle) TouchDown(d);
             }
             dropCount = n;
+            JetStream.Advance(dt);
         }
 
         void LateUpdate()
         {
+            JetStream.Draw(clock);
             Wake.Advance(WaterMorph.FrameDelta);
             Wake.Draw(clock);
             if (previousPhase>=1 && dropCount==0 && sheetCount==0 && filmCount==0 &&
@@ -1509,7 +1561,7 @@ namespace WhatWaterBecomes
                 fineSpray.Draw();
                 if (display.enabled) display.enabled = false;
                 if (mesh.vertexCount!=0) mesh.Clear();
-                if (draining && !drying && !Wake.Active && !Landing.Active) Destroy(gameObject);
+                if (draining && !drying && !Wake.Active && !Landing.Active && !JetStream.Draining) Destroy(gameObject);
                 return;
             }
 
