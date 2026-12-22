@@ -13,7 +13,7 @@ namespace WhatWaterBecomes
         JetFlight flight;
         JetSurface surface;
         float aperture, strain, age, range;
-        float sprayCount, mouthCount, wallCount, wash, cooldown, spill;
+        float sprayCount, mouthCount, mouthAngle, wallCount, wash, cooldown, spill;
         bool touching;
         Vector3 nozzle = new Vector3(0,1.08f,RestDepth);
         Vector3 lastPool;
@@ -156,7 +156,7 @@ namespace WhatWaterBecomes
             bool first = flight.Count==0;
             flight.Pour(mouth,axis,age,dt,elapsed,turning*WaterSpin.AngularSpeed*Mathf.Rad2Deg,
                         player.DashStarted && !spin.Turning);
-            Spit(mouth,(axis+Vector3.up)*.70710678f,player.FloorY,first,elapsed);
+            Spit(player.FloorY,first,elapsed);
             float rate = StreamRate*spray.JetDetail;
             sprayCount += elapsed*rate;
             for (; sprayCount>=1; sprayCount--)
@@ -182,29 +182,40 @@ namespace WhatWaterBecomes
             touching = ground.collider;
         }
 
-        void Spit(Vector3 mouth, Vector3 axis, float floor, bool first, float dt)
+        void Spit(float floor, bool first, float dt)
         {
-            var side = Vector3.Cross(Vector3.up,axis).normalized;
-            var up = Vector3.Cross(axis,side);
             float rate = 104*spray.JetDetail;
             mouthCount += dt*rate;
             int count = (int)mouthCount;
             mouthCount -= count;
-            if (first) count += 61;
-            for (int i=0; i<count; i++)
+            int burst = first ? 61 : 0;
+            if (first) mouthAngle = spray.Range(0,2*Mathf.PI);
+            for (int i=0; i<burst+count; i++)
             {
-                float a = spray.Range(0,2*Mathf.PI);
-                var radial = side*Mathf.Cos(a)+up*Mathf.Sin(a);
+                // Time releases between frames, even during a fast spin.
+                float elapsed = i<burst ? dt : (i-burst+mouthCount)/rate;
+                var (mouth,heading,crest) = flight.LaunchAt(elapsed);
+                var axis = (heading+Vector3.up)*.70710678f;
+                var side = Vector3.Cross(Vector3.up,heading);
+                var up = Vector3.Cross(axis,side);
+                // Spread consecutive openings around the rim, with enough
+                // jitter to let an occasional pair merge into a wider fan.
+                mouthAngle = Mathf.Repeat(mouthAngle+spray.Range(1.93f,2.88f),2*Mathf.PI);
+                var radial = side*Mathf.Cos(mouthAngle)+up*Mathf.Sin(mouthAngle);
                 var tangent = Vector3.Cross(axis,radial);
+                // Let the spray show on the very first frame, but keep the
+                // stretching sheets behind the advancing nose of the jet.
+                if (i<burst) elapsed += spray.Range(.003f,.008f);
+                if (i>=burst || i<18)
+                    spray.OutletFan(mouth,axis,radial,tangent,first ? 1 : Mathf.Clamp01(.5f+.36f*crest),elapsed);
                 var at = mouth+radial*spray.Range(.71f,.84f)+axis*spray.Range(-.09f,.17f);
                 var speed = axis*spray.Range(-3.2f,first ? 10.3f : 5.1f)
                           + radial*spray.Range(2.3f,first ? 7.5f : 5.2f)
                           + tangent*spray.Range(-3.9f,3.9f);
-                // Give the first spray a visible size on the launch frame.
-                float age = first ? spray.Range(.011f,.026f) : spray.Range(0,dt);
+                if (i<burst) elapsed += .009f;
                 if (spray.Range(0,1)<.16f)
-                    spray.Fling(at,.29f*speed,speed,floor,spray.Range(.072f,.139f),age);
-                else spray.Drip(at,speed,floor,spray.Range(.022f,.085f),-age);
+                    spray.Fling(at,.29f*speed,speed,floor,spray.Range(.072f,.139f),elapsed);
+                else spray.Drip(at,speed,floor,spray.Range(.022f,.085f),-elapsed);
             }
         }
 

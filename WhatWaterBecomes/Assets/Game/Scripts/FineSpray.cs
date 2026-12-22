@@ -4,13 +4,14 @@ using UnityEngine.Rendering;
 namespace WhatWaterBecomes
 {
     // One indexed quad per small ellipsoid. The shader projects its two radii
-    // for the current camera. Only the centre, axis and signed radii change.
+    // for the current camera. Entrained air scatters light in the fast mist.
     internal sealed class FineSpray
     {
         struct Corner
         {
             public Vector3 center, axis;
             public Vector2 radii;
+            public float air;
         }
 
         readonly Corner[] corners;
@@ -38,7 +39,8 @@ namespace WhatWaterBecomes
             mesh.SetVertexBufferParams(corners.Length,
                 new VertexAttributeDescriptor(VertexAttribute.Position),
                 new VertexAttributeDescriptor(VertexAttribute.Normal),
-                new VertexAttributeDescriptor(VertexAttribute.TexCoord0,VertexAttributeFormat.Float32,2));
+                new VertexAttributeDescriptor(VertexAttribute.TexCoord0,VertexAttributeFormat.Float32,2),
+                new VertexAttributeDescriptor(VertexAttribute.TexCoord1,VertexAttributeFormat.Float32,1));
             var indices = new ushort[capacity*6];
             for (int i=0, j=0; i<corners.Length; i+=4)
             {
@@ -55,13 +57,13 @@ namespace WhatWaterBecomes
             root.AddComponent<MeshFilter>().sharedMesh = mesh;
         }
 
-        public void Add(Vector3 center, Vector3 axis, float radius, float ratio)
+        public void Add(Vector3 center, Vector3 axis, float radius, float ratio, float air=0)
         {
             float width = radius/Mathf.Sqrt(ratio), length = radius*ratio;
             if (count==0) bounds = new Bounds(center,Vector3.zero);
             else bounds.Encapsulate(center);
             extent = Mathf.Max(extent,Mathf.Max(width,length));
-            var corner = new Corner { center=center, axis=axis, radii=new Vector2(-width,-length) };
+            var corner = new Corner { center=center, axis=axis, radii=new Vector2(-width,-length), air=air };
             corners[count++] = corner;
             corner.radii.y = length;
             corners[count++] = corner;

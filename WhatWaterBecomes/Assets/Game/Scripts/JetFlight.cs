@@ -40,6 +40,7 @@ namespace WhatWaterBecomes
         readonly WaterSplash spray;
         public readonly Slice[] rows = new Slice[Capacity];
         public int Count { get; private set; }
+        public float Reach => range;
         public RaycastHit Ground { get; private set; }
         public RaycastHit Wall { get; private set; }
         public Vector3 GroundAxis { get; private set; }
@@ -58,6 +59,19 @@ namespace WhatWaterBecomes
             // Start the leading hemisphere inside the mouth.
             remainder = spacing-Radius*Horizontal/Speed;
             seed = spray.Range(0,100);
+        }
+
+        // Several sheets can leave the lip in one frame. Sample the same
+        // launch history as the column, never across a dash discontinuity.
+        public (Vector3 mouth, Vector3 heading, float crest) LaunchAt(float delay)
+        {
+            int i = Mathf.RoundToInt((delay*Horizontal-remainder)/spacing);
+            if (i>=0 && i<count)
+            {
+                ref var p = ref history[(head+History-i)%History];
+                if (p.stream==stream) return (p.origin,p.heading,p.crest);
+            }
+            return (lastMouth,lastHeading,count>0 ? history[head].crest : 0);
         }
 
         public float Floor(Vector3 p)

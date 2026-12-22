@@ -20,9 +20,11 @@ namespace WhatWaterBecomes
         struct Sheet
         {
             public Vector3 root, velocity, along, across, normal;
+            public Plane barrier;
             public float length, width, bend, curl, roll, seed, spin, age, life, sweep;
-            public bool wide, impact, airborne;
+            public bool wide, impact, airborne, outlet;
             public float departure, depth, grade;
+            public float Rise => outlet ? .055f : FanRise;
 
             public float Spill(float time)
             {
@@ -55,6 +57,7 @@ namespace WhatWaterBecomes
         {
             public Vector3 origin, velocity, neck;
             public float age, life, radius, stretch;
+            public float air;
             public float fall; // half the launch gravity for water shed in a turn
             public bool settle, released;
         }
@@ -657,7 +660,7 @@ namespace WhatWaterBecomes
         static Vector3 Lip(Sheet fan, float age, float u, float edge)
         {
             fan.age = age;
-            fan.length *= Ease(0,FanRise,age);
+            fan.length *= Ease(0,fan.Rise,age);
             Section(fan,u,out var center,out var side,out var depth);
             var origin = Edge(fan,u,edge,center,side,depth);
             if (fan.impact) origin.y = Mathf.Max(fan.root.y-fan.Spill(age),origin.y);
@@ -1206,6 +1209,80 @@ namespace WhatWaterBecomes
             drying = true;
         }
 
+        // Short, pressure-driven sheets peel off the rim. Their frayed
+        // edges seed fast spray in world space, even during a sharp turn.
+        internal void OutletFan(Vector3 mouth, Vector3 axis, Vector3 radial, Vector3 tangent,
+                                float surge, float elapsed)
+        {
+            // Keep space for the next landing, impact or dash.
+            if (draining || sheetCount>=MaxSheets-24) return;
+            float power = Range(.78f,1.08f)+.27f*surge;
+            // The upper edge runs close to the jet, clear of the eyes.
+            float spread = Range(.48f,1.15f)*(1-.59f*Ease(.2f,.69f,radial.y));
+            var along = (axis+radial*spread).normalized;
+            var fan = new Sheet {
+                wide = true, airborne = true, outlet = true,
+                root = mouth+radial*(JetFlight.Radius*Range(.81f,.95f))-axis*.06f,
+                along = along, across = tangent, normal = Vector3.Cross(tangent,along),
+                velocity = axis*Range(3.3f,6.4f)+radial*(spread*Range(1.6f,4.1f)),
+                length = power*Range(.63f,1.37f), width = power*Range(.16f,.34f),
+                bend = Range(-.25f,.08f), curl = Range(-.24f,.24f),
+                roll = Range(-.45f,.45f), spin = Range(-2.2f,.64f), seed = Range(0,2*Mathf.PI),
+                age = elapsed, life = Range(.123f,.183f)
+            };
+            // A sideways fan can meet a wall even when the main jet clears
+            // it. Sweep once per fan from inside the lip and keep the plane
+            // with the departing sheet. The course is static.
+            var start = mouth-axis;
+            var ray = fan.root+along*4.8f-start;
+            var direction = ray.normalized;
+            const float sweep = .65f;
+            if (Physics.SphereCast(start,sweep,direction,out var hit,ray.magnitude,
+                                   Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
+                && hit.collider is not CharacterController)
+                fan.barrier = new Plane(hit.normal,hit.point+hit.normal*.025f);
+            int beads = Mathf.RoundToInt(Range(9,15)*JetDetail);
+            for (int i=0; i<beads && dropCount<MaxDrops; i++)
+            {
+                // Mist overtakes the opening sheet. Heavier beads leave
+                // the folding lip later, as the sheet starts to contract.
+                bool fast = i%3!=2;
+                float edge = i%2==0 ? 1 : -1;
+                float release = fast ? Range(0,.024f) : Range(.032f,fan.Rise*1.46f);
+                var origin = Lip(fan,release,Range(.43f,1),edge);
+                var velocity = along*(fast ? Range(19,32) : Range(6,14))
+                             + tangent*(edge*Range(.43f,5.7f))+radial*Range(-2,5);
+                var drop = new Drop {
+                    origin = origin, velocity = velocity, age = elapsed-release,
+                    radius = fast ? Range(.012f,.038f) : Range(.023f,.054f),
+                    stretch = Range(.68f,2.28f), life = fast ? Range(.05f,.104f) : Range(.092f,.185f),
+                    air = Range(.47f,1)
+                };
+                // Only the widest sprays can leave the swept volume,
+                // notably when firing parallel to a wall at arm's length.
+                if (fan.barrier.normal==Vector3.zero)
+                {
+                    var end = origin+Offset(velocity,drop.life)-start;
+                    if (Vector3.Cross(end,direction).sqrMagnitude>sweep*sweep &&
+                        Physics.Raycast(start,end,out hit,end.magnitude,Physics.DefaultRaycastLayers,
+                                        QueryTriggerInteraction.Ignore) && hit.collider is not CharacterController)
+                        fan.barrier = new Plane(hit.normal,hit.point+hit.normal*.025f);
+                }
+                if (fan.barrier.normal!=Vector3.zero)
+                {
+                    // Leave room for the elongated bead and its lighter
+                    // satellites. Close to the wall they feed the cascade.
+                    float room = fan.barrier.GetDistanceToPoint(origin)-3*drop.radius;
+                    float closing = 4.8f-Vector3.Dot(velocity,fan.barrier.normal);
+                    if (room<=0) continue;
+                    if (closing>0) drop.life = Mathf.Min(drop.life,room/closing);
+                    if (drop.life<=Mathf.Max(.006f,drop.age)) continue;
+                }
+                drops[dropCount++] = drop;
+            }
+            sheets[sheetCount++] = fan;
+        }
+
         // The water pulled apart by a fast turn is still in ballistic
         // flight. Retain its velocity and gravity, then let the film and
         // smaller satellites leave in slightly different directions.
@@ -1751,7 +1828,7 @@ namespace WhatWaterBecomes
                 // jump between representations as its neck pinches off.
                 if (!d.settle && d.radius<=.065f)
                 {
-                    fineSpray.Add(center,axis,r,ratio);
+                    fineSpray.Add(center,axis,r,ratio,d.air*(1-d.age/d.life));
                     continue;
                 }
                 bool round = r>.08f && spare>=BulbVerts-SmallVerts;
@@ -1813,7 +1890,7 @@ namespace WhatWaterBecomes
                 var point = center+velocity*travel;
                 float speed = v.magnitude;
                 fineSpray.Add(point,speed>.01f ? v/speed : Vector3.down,
-                              radius,1+.128f*speed);
+                              radius,1+.128f*speed,d.air);
                 radius *= .69f;
                 seed = seed*1.37f+1.3f;
             }
@@ -1938,10 +2015,11 @@ namespace WhatWaterBecomes
                 float cap = Mathf.Sqrt(Mathf.Clamp01(10*u*(1-u)));
                 float pinch = Ease(.53f,.77f,u)*(1-Ease(.77f,.92f,u));
                 float lip = Ease(.76f,.92f,u);
-                float bead = .42f+.10f*Mathf.Sin(s.seed);
+                float bead = (s.outlet ? .29f : .42f)+.10f*Mathf.Sin(s.seed);
                 float spanSize = Mathf.Lerp(.31f+.61f*Mathf.Sin(3.2f*u),bead,lip);
-                float thickness = s.wide ? .24f+.07f*ripple : .58f+.10f*ripple;
+                float thickness = s.outlet ? .13f+.04f*ripple : s.wide ? .24f+.07f*ripple : .58f+.10f*ripple;
                 float pulse = 1+.19f*ripple-.13f*Mathf.Sin(6*u+s.seed-4*t);
+                if (s.outlet) pulse *= .88f+.22f*Mathf.Sin(21*u+2*s.seed-4*t);
                 width *= cap*(1-pinch*(.27f+.46f*t));
                 side = span*(width*spanSize*pulse*(1-.38f*t));
                 depth = normal*(width*Mathf.Lerp(thickness,bead,lip));
@@ -2012,13 +2090,13 @@ namespace WhatWaterBecomes
             bool loose = s.impact || s.airborne;
             if (loose)
             {
-                s.length *= Ease(0,FanRise,s.age);
+                s.length *= Ease(0,s.Rise,s.age);
                 if (s.length<.008f) return;
             }
             int first = points.Count;
             // The free sheet spends the old pair of fork meshes on a
             // smoother, rounded lip within the same 198-vertex budget.
-            int rows = loose ? (s.wide ? 24 : 17) : (s.wide ? 19 : 11);
+            int rows = loose ? (s.wide && !s.outlet ? 24 : 17) : (s.wide ? 19 : 11);
             Section(s,0,out var root,out _,out _);
             points.Add(root);
             for (int i=1; i<=rows; i++)
@@ -2038,6 +2116,12 @@ namespace WhatWaterBecomes
             }
             Section(s,1,out var tip,out _,out _);
             points.Add(tip);
+            if (s.barrier.normal!=Vector3.zero)
+                for (int j=first; j<points.Count; j++)
+                {
+                    float gap = s.barrier.GetDistanceToPoint(points[j]);
+                    if (gap<0) points[j] -= gap*s.barrier.normal;
+                }
             Connect(first,rows,Sides);
             if (s.wide && !loose)
             {
@@ -2050,7 +2134,7 @@ namespace WhatWaterBecomes
             for (int i=1; i<=rows; i++)
             {
                 float u = i/(rows+1f);
-                var label = new Vector2(1,u*u);
+                var label = new Vector2(1,s.outlet ? 1.03f+.42f*u : u*u);
                 for (int j=0; j<Sides; j++) uv.Add(label);
             }
             while (uv.Count<points.Count) uv.Add(Vector2.one);

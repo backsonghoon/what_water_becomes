@@ -57,6 +57,7 @@ Shader "What Water Becomes/Suspended Water"
                 float4 _Mouth;     // world-space throat and jaw opening
                 float3 _JetAim;   // pitched launch axis shared with the fluid
                 float _JawStrain;  // signed squeeze and rebound at launch
+                float _JetMidpoint; // halfway to the target, in flow coordinates
             CBUFFER_END
 
             struct WaterPoint
@@ -66,7 +67,7 @@ Shader "What Water Becomes/Suspended Water"
                 float3 normal : TEXCOORD1;
                 float3 local : TEXCOORD2;
                 float2 label : TEXCOORD3;
-                float2 surf : TEXCOORD4;
+                float3 surf : TEXCOORD4;
                 float cavity : TEXCOORD5;
             };
 
@@ -402,7 +403,7 @@ Shader "What Water Becomes/Suspended Water"
             // Project the moving ellipsoid onto the camera plane. Its long
             // axis foreshortens towards the viewer. The shear also tilts the
             // depth plane and the inverse transpose used for lighting.
-            WaterPoint fineVertex(float3 center, float3 axis, float2 radii)
+            WaterPoint fineVertex(float3 center, float3 axis, float2 radii, float air)
             {
                 WaterPoint o = (WaterPoint)0;
                 float3 v = GetWorldSpaceNormalizeViewDir(center);
@@ -424,14 +425,14 @@ Shader "What Water Becomes/Suspended Water"
                 o.normal = side;
                 o.local = along*(a/span);
                 o.pos = (v*span-along*shear)/b;
-                o.surf = float2(a,rcp(max(1.,o.clip.w)));
+                o.surf = float3(a,rcp(max(1.,o.clip.w)),air);
                 return o;
             }
 
             WaterPoint WaterVertex(float3 position : POSITION, float3 normal : NORMAL, float2 uv : TEXCOORD0, float2 surf : TEXCOORD1)
             {
                 WaterPoint o = (WaterPoint)0;
-                if (_Spray>2.5 && _Spray<3.5) return fineVertex(position,normal,uv);
+                if (_Spray>2.5 && _Spray<3.5) return fineVertex(position,normal,uv,surf.x);
                 o.normal = TransformObjectToWorldNormal(normal);
                 if (_Character.w > .5)
                 {
@@ -489,7 +490,7 @@ Shader "What Water Becomes/Suspended Water"
                     o.pos = TransformObjectToWorld(o.local);
                     o.pos.y -= _FootHeight;
                     o.label = uv;
-                    o.surf = surf;
+                    o.surf = float3(surf,0);
                 }
                 if (_FaceAnchor.w>0 || (_Character.w>.5 && _EyeCenter.w>0 && _Contraction==0))
                     seatFace(faceFrame(),o);
@@ -747,7 +748,24 @@ Shader "What Water Becomes/Suspended Water"
                 clip(h2);
                 float3 v = normalize(cross(i.local,i.normal));
                 float3 n = normalize(i.normal*i.label.x+i.local*i.label.y+i.pos*sqrt(saturate(h2)));
-                return dropLight(n,v,GetNormalizedScreenSpaceUV(i.clip.xy),i.surf.x,i.surf.y);
+                half4 c = dropLight(n,v,GetNormalizedScreenSpaceUV(i.clip.xy),i.surf.x,i.surf.y);
+                c.rgb = lerp(c.rgb,WaterGlint*(.73+.37*h2),saturate(i.surf.z*_FoamStrength));
+                return c;
+            }
+
+            // Long ropes of aerated water run just inside the clear skin.
+            // Sample across the section on a different axis from the surface,
+            // so the fine trails move through the wider refracted highlights.
+            float3 outletWater(float3 c, float2 section, float s, float pressure, float2 slope)
+            {
+                float lane = section.y-.37*section.x;
+                float surge = sin(3.7*s+3.2*lane+1.3*sin(1.9*s-5.1*section.x));
+                float2 p = float2(.193*s,.63*lane+.031*surge)+slope*float2(.009,.023);
+                float4 mist = SAMPLE_TEXTURE2D(_WaterDetail,sampler_WaterDetail,p);
+                float air = smoothstep(.24,.82,mist.a+.26*surge+.19*mist.b);
+                float streak = bell(3.1*sin(21*lane+2.8*section.x+.85*surge+.57*slope.y));
+                float density = .035+.63*air+.32*streak*(.64+.36*surge);
+                return lerp(c,WaterGlint*(.64+.48*mist.a+.18*mist.b),saturate(pressure*density*_FoamStrength));
             }
 
             half4 WaterFragment(WaterPoint i) : SV_Target
@@ -793,7 +811,13 @@ Shader "What Water Becomes/Suspended Water"
                             c = lerp(c,WaterGlint*(.63+.5*detail.a),.32*air*air);
                             c = lerp(clear,c,saturate(i.surf.x*2.1));
                         }
-                        else c *= lerp(float3(.16,.27,.41),1.,smoothstep(-.59,.14,i.label.x));
+                        else
+                        {
+                            float outlet = i.label.x/_JetMidpoint;
+                            float pressure = (1-cap)*(1-smoothstep(.28,1.36,outlet));
+                            c = outletWater(c,section,s,pressure,detail.xy);
+                            c *= lerp(float3(.16,.27,.41),1.,smoothstep(-.59,.07,i.label.x));
+                        }
                         return half4(c,1);
                     }
                     if (_Spray>1.5)
@@ -887,7 +911,7 @@ Shader "What Water Becomes/Suspended Water"
                 // Its new surface no longer carries the old crest's foam.
                 float wave = 1-smoothstep(.05,.72,_DashForm);
                 float surge = _Surge*wave;
-                float2 surf = _Character.w>1.5 ? 0 : i.surf * (saturate(_Surge*12.)*wave);
+                float2 surf = _Character.w>1.5 ? 0 : i.surf.xy * (saturate(_Surge*12.)*wave);
                 float3 stream = p;
                 stream.y = (abs(i.label.y-.5) - .49*_Travel)*5.5;
                 stream.xz *= 1.0 - .23*surf.y;

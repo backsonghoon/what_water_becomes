@@ -115,12 +115,26 @@ namespace WhatWaterBecomes
             return point+n*Mathf.Max(0,wall.w-Vector3.Dot(point,n));
         }
 
+        // Integrate the inverse flow speed. Half the texture distance per
+        // metre gives twice the speed up to mid-flight. Ease back to 1:1
+        // without scaling time by position (which would shear with uptime).
+        float FlowDistance(float distance)
+        {
+            if (distance<=0) return distance;
+            float tail = distance-.5f*jet.Reach;
+            float ramp = .16f*jet.Reach;
+            float u = Mathf.Clamp01(tail/ramp);
+            return .5f*distance+.25f*ramp*u*u+.5f*Mathf.Max(0,tail-ramp);
+        }
+
         void Ring(in JetFlight.Slice row, float angle, float clock, float froth, bool join)
         {
             float scale = Mathf.Cos(angle);
             var along = Vector3.Cross(row.side,row.up);
             var center = row.spine+along*(row.radius*Mathf.Sin(angle));
-            float phase = 2.94f*row.distance-48*clock;
+            float travel = FlowDistance(row.distance);
+            float phase = 2.94f*travel-48*clock;
+            if (angle!=0) travel = FlowDistance(row.distance+angle*row.radius);
             float foam = .32f+froth+.17f*row.crest+.13f*Mathf.Sin(phase);
             float billow = Mathf.SmoothStep(0,1,row.distance/.86f)*scale*(.033f+.031f*Mathf.Abs(row.crest));
             int ring = points.Count;
@@ -132,7 +146,7 @@ namespace WhatWaterBecomes
                 var v = circle[j]*scale;
                 var normal = row.side*v.x+row.up*v.y;
                 points.Add(Clip(center+normal*(row.radius*(1+billow*wave)),row.wall));
-                uv.Add(new Vector2(row.distance+angle*row.radius,v.x));
+                uv.Add(new Vector2(travel,v.x));
                 flow.Add(new Vector2(v.y,Mathf.Clamp01(foam+.13f*wave+.18f*(1-scale))));
                 if (!join) continue;
                 int next = (j+1)%Sides;
@@ -145,7 +159,7 @@ namespace WhatWaterBecomes
             int pole = points.Count;
             var along = Vector3.Cross(row.side,row.up);
             points.Add(Clip(row.spine+along*(direction*row.radius),row.wall));
-            uv.Add(new Vector2(row.distance+direction*.5f*Mathf.PI*row.radius,0));
+            uv.Add(new Vector2(FlowDistance(row.distance+direction*.5f*Mathf.PI*row.radius),0));
             flow.Add(new Vector2(0,.86f));
             for (int j=0; j<Sides; j++)
             {
@@ -279,6 +293,7 @@ namespace WhatWaterBecomes
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
             properties.SetFloat("_Clock",clock);
+            properties.SetFloat("_JetMidpoint",FlowDistance(.5f*jet.Reach));
             display.SetPropertyBlock(properties);
         }
     }
