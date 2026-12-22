@@ -9,8 +9,8 @@ namespace WhatWaterBecomes
     {
         const int Sides = 24, Cap = 8;
         const int Across = 56, Down = 24, Rings = 10;
-        const float PulseLife = .84f, PulseSpacing = .13f;
-        const int Pulses = 1+(int)(PulseLife/PulseSpacing), Rays = 120, Bands = 12;
+        const float PulseLife = .51f, PulseSpacing = .1f;
+        const int Pulses = 1+(int)(PulseLife/PulseSpacing), Rays = 120, Bands = 8;
         const int Plumes = 18, Width = 36, Height = 11;
         // A single detached slice needs two short caps. Longer spans
         // share that budget and the main stream gets a full rounded nose.
@@ -46,7 +46,7 @@ namespace WhatWaterBecomes
         {
             public readonly float[] shore = new float[Rays];
             public Vector3 origin;
-            public float age, phase, reach, power;
+            public float age, phase, reach, power, width, deceleration, drift;
             public bool raised;
         }
 
@@ -108,9 +108,14 @@ namespace WhatWaterBecomes
             wave.origin = hit.point;
             wave.age = 0;
             wave.phase = spray.Range(0,2*Mathf.PI);
-            wave.power = fresh ? 1 : spray.Range(.68f,.93f);
-            wave.reach = jet.Reach*(.61f+.22f*wave.power);
-            interval = spray.Range(.32f,.44f);
+            // Pick a profile once per impact. Small follow-up ripples can
+            // catch a slower front without flickering between frames.
+            wave.power = fresh ? spray.Range(.87f,1) : spray.Range(.55f,.94f);
+            wave.reach = jet.Reach*spray.Range(.71f,.91f);
+            wave.width = spray.Range(.32f,.53f);
+            wave.deceleration = spray.Range(.58f,.94f);
+            wave.drift = spray.Range(-1.8f,1.8f);
+            interval = spray.Range(.14f,.41f);
             var terrain = spray.Wake.Terrain;
             wave.raised = hit.point.y>terrain.floor+WaterTerrain.LevelTolerance;
             for (int j=0; j<Rays; j++)
@@ -118,7 +123,7 @@ namespace WhatWaterBecomes
                 var direction = new Vector3(directions[j].x,0,directions[j].y);
                 // Keep a dry cell at the lip of a drop so the interpolated
                 // crest cannot sample the floor on the far side.
-                wave.shore[j] = terrain.Spread(hit.point,direction,wave.reach+1,wave.raised,WaterTerrain.Cell);
+                wave.shore[j] = terrain.Spread(hit.point,direction,wave.reach+1.4f,wave.raised,WaterTerrain.Cell);
             }
         }
 
@@ -314,37 +319,37 @@ namespace WhatWaterBecomes
             }
         }
 
-        // A fast leading wave with a smaller, breaking ridge in its wake.
-        // Let both lose height and slow down as the circumference grows.
+        // Each impulse launches a single narrow crest. Broad folds alter
+        // the radius and finer ripples break the reflected rim into arcs.
         void Lake(Pulse pulse)
         {
             float t = pulse.age/PulseLife;
-            float radius = Mathf.Lerp(.74f,pulse.reach,t*(1.84f-.84f*t));
-            float strength = pulse.power*(1-.41f*t)*(1-Mathf.SmoothStep(0,1,(t-.53f)/.47f));
-            float span = Mathf.Min(radius-.12f,1.13f+.56f*t);
+            float radius = Mathf.Lerp(.74f,pulse.reach,t*(1+pulse.deceleration*(1-t)));
+            float strength = pulse.power*(1-.31f*t)*(1-Mathf.SmoothStep(0,1,(t-.32f)/.68f));
             var terrain = spray.Wake.Terrain;
-            float drift = pulse.phase+2.1f*t;
+            float drift = pulse.phase+pulse.drift*t;
             for (int j=0; j<Rays; j++)
             {
                 strips[j] = points.Count;
                 float a = j*(2*Mathf.PI/Rays);
-                float roll = Mathf.Sin(3*a+drift)+.45f*Mathf.Sin(7*a-1.4f*drift);
-                float chop = Mathf.Sin(13*a-3*drift)+.61f*Mathf.Sin(19*a+drift);
-                float crest = radius*(1+.022f*roll)+.029f*chop;
-                float foam = .78f+.22f*roll+.14f*chop;
+                float roll = Mathf.Sin(2*a+drift)+.53f*Mathf.Sin(5*a-1.4f*drift);
+                float chop = Mathf.Sin(9*a-2*drift)+.62f*Mathf.Sin(17*a+drift);
+                float crest = radius*(1+.042f*roll)+.038f*chop;
+                float span = pulse.width*(1+.22f*t+.14f*roll+.08f*chop);
+                float foam = .62f+.22f*roll+.28f*chop;
+                float arc = strength*Mathf.Clamp01(foam+.17f);
                 var dir = new Vector3(directions[j].x,0,directions[j].y);
                 for (int k=0; k<=Bands; k++)
                 {
-                    float u = 1.5f*k/Bands-1;
+                    float u = 2f*k/Bands-1;
                     float r = crest+span*u;
                     float room = pulse.shore[j]-r;
                     if (room<=0 && k==0) break;
-                    float power = strength*Mathf.Clamp01(3.7f*room);
+                    float power = arc*Mathf.Clamp01(3.7f*room);
                     var p = pulse.origin+dir*Mathf.Min(r,pulse.shore[j]);
                     p.y = pulse.raised ? terrain.Height(p) : terrain.floor;
-                    float wake = u+.51f-.037f*roll;
-                    float rise = .225f*Mathf.Exp(-47*u*u)+.105f*Mathf.Exp(-54*wake*wake);
-                    points.Add(p+Vector3.up*(.022f+power*rise*(.45f+.68f*foam)));
+                    float rise = .135f*span*Mathf.Exp(-11*u*u);
+                    points.Add(p+Vector3.up*(.018f+power*rise));
                     uv.Add(new Vector2(u,foam));
                     flow.Add(new Vector2(power,4));
                     if (room<=0) break;

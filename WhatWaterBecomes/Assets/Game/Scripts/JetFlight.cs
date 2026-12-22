@@ -49,11 +49,13 @@ namespace WhatWaterBecomes
         int head, count, stream;
         float spacing, range, remainder, seed;
         Vector3 lastMouth, lastHeading;
+        bool spinning;
 
         public JetFlight(WaterSplash spray) => this.spray = spray;
 
         public void Begin(float reach)
         {
+            spinning = false;
             range = reach;
             spacing = range/Steps;
             // Start the leading hemisphere inside the mouth.
@@ -89,6 +91,8 @@ namespace WhatWaterBecomes
         {
             float spread = count>0 && history[head].stream==stream ?
                 (heading-history[head].heading).magnitude/spacing : 0;
+            // The first sample of a sweep can still have the old bearing.
+            if (spinning) spread = Mathf.Max(spread,WaterSpin.AngularSpeed/Horizontal);
             head = (head+1)%History;
             count = Mathf.Min(History,count+1);
             ref var p = ref history[head];
@@ -187,6 +191,22 @@ namespace WhatWaterBecomes
             stream++;
         }
 
+        // A few straight launches can slip between successive spins. Tear
+        // the unsupported column over part of a turn, before it can land
+        // as a separate jet. Keep each parcel's original ballistic path.
+        void Shear()
+        {
+            for (int i=0; i<count; i++)
+            {
+                ref var p = ref history[(head+History-i)%History];
+                float s = remainder+i*spacing;
+                if (p.stream!=stream) break;
+                if (s>=p.end || s>=p.tear) continue;
+                float travel = Horizontal*WaterSpin.Period*(.38f+.07f*p.crest);
+                p.tear = Mathf.Min(p.tear,s+Mathf.Min(travel,.8f*(p.end-s)));
+            }
+        }
+
         // Interpolate only the nozzle poses between input samples. Unwrap
         // the spin before interpolating so even a slow frame gets the full
         // sweep. An instantaneous pivot starts a separate stream.
@@ -194,6 +214,8 @@ namespace WhatWaterBecomes
                          float spinDegrees, bool pivot)
         {
             bool first = Count==0;
+            if (spinDegrees>0 && !spinning) Shear();
+            spinning = spinDegrees>0;
             if (first)
             {
                 lastMouth = mouth;

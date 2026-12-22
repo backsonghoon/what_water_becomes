@@ -795,29 +795,27 @@ Shader "What Water Becomes/Suspended Water"
             half4 lakeWave(WaterPoint i, float3 n, float3 v, float2 uv, float projection)
             {
                 float u = i.label.x;
-                float strength = i.surf.x*smoothstep(-1.,-.67,u)*(1.-smoothstep(.2,.5,u));
+                float strength = i.surf.x*(1.-smoothstep(.28,.92,abs(u)));
                 clip(strength-.015);
-                float4 detail = waterDetail(.284*i.pos.xz,_Clock*.48);
-                float froth = i.label.y+.38*detail.y+.39*detail.a;
-                float d = u+.022*detail.x;
-                float lip = bell(d*lerp(18.,8.,saturate(froth-.46)));
-                float echo = bell((d+.51+.045*detail.y)*16.);
-                float crest = lip+.58*echo;
-                float swell = bell(4.*u)+.41*bell(5.*(u+.48));
-                n.xz += .071*detail.xy*(swell+.13);
+                float4 detail = waterDetail(.32*i.pos.xz,_Clock*.58);
+                float froth = i.label.y+.32*detail.y+.26*detail.a;
+                float d = u+.048*detail.x;
+                float crest = bell(d*lerp(10.,6.5,saturate(froth-.25)));
+                float swell = bell(3.5*u);
+                n.xz += .042*detail.xy*swell;
                 n = normalize(n);
                 float3 flat = refract(-v,float3(0,1,0),.75);
                 float3 bent = refract(-v,n,.75);
                 float3 shift = bent/max(.25,-bent.y)-flat/max(.25,-flat.y);
-                float3 clear = behindWater(uv,projection*shift*.61*strength);
+                float3 clear = behindWater(uv,projection*shift*.21*strength);
                 float3 ray = reflect(-v,n);
                 float gleam = bell(10.*(ray.y-.16))+.64*bell(15.*(ray.y-.53));
-                float3 water = lerp(.83*waterTransmission(clear,.45),lightField(ray),.06+.18*swell);
-                water += WaterRim*(.13*gleam+.17*swell+.056*detail.b);
-                float air = crest*smoothstep(.19,1.16,froth);
-                water = whiteWater(water,detail,air,.64*swell);
-                water += WaterGlint*(.19*air+.45*air*air)*_FoamStrength;
-                return half4(lerp(clear,water,saturate(strength*(.53+.78*swell+.56*crest))),1);
+                float3 water = lerp(clear,lightField(ray),.14*swell);
+                water += WaterRim*(.09*gleam+.14*swell+.035*detail.b);
+                float air = crest*smoothstep(.12,1.13,froth);
+                water = whiteWater(water,detail,.67*air,.37*swell);
+                water += WaterGlint*(.16*air+.19*air*air)*_FoamStrength;
+                return half4(lerp(clear,water,strength*(.19+.31*swell+.24*crest)),1);
             }
 
             // Foam gathers on the ridges of the reflected fan. Leave the
