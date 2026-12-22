@@ -7,13 +7,13 @@ namespace WhatWaterBecomes
     internal sealed class WaterJet
     {
         const float Windup = .11f, RestDepth = .84f;
-        const float StreamRate = 245, WallRate = 292;
+        const float StreamRate = 245;
         readonly WaterSplash spray;
         readonly Material water;
         JetFlight flight;
         JetSurface surface;
         float aperture, strain, age, range;
-        float sprayCount, mouthCount, mouthAngle, wallCount, wash, cooldown, spill;
+        float sprayCount, mouthCount, mouthAngle, spill;
         bool touching;
         Vector3 nozzle = new Vector3(0,1.08f,RestDepth);
         Vector3 lastPool;
@@ -40,7 +40,7 @@ namespace WhatWaterBecomes
             range = 3*tile;
             flight.Begin(range);
             age = 0;
-            sprayCount = mouthCount = wallCount = spill = wash = 0;
+            sprayCount = mouthCount = spill = 0;
         }
 
         void Release()
@@ -60,7 +60,6 @@ namespace WhatWaterBecomes
         public void Step(float dt)
         {
             aperture = Mathf.MoveTowards(aperture,Firing ? 1 : 0,dt/(Firing ? Windup : .15f));
-            cooldown = Mathf.Max(0,cooldown-dt);
             if (!Firing)
             {
                 strain = Mathf.MoveTowards(strain,0,dt*12);
@@ -168,7 +167,7 @@ namespace WhatWaterBecomes
             var ground = flight.Ground;
             if (ground.collider)
             {
-                surface.SplashDown(ground,dt);
+                surface.SplashDown(ground,dt,!touching);
                 spill = touching ? spill-dt : 0;
                 // Rapid turns spread the landing zone over several tiles.
                 // Keep the resulting foam on the ground it actually hit.
@@ -239,47 +238,16 @@ namespace WhatWaterBecomes
 
         void Strike(RaycastHit hit, Vector3 axis, float dt)
         {
-            var normal = new Vector3(hit.normal.x,0,hit.normal.z).normalized;
-            var across = Vector3.Cross(Vector3.up,normal);
-            float floor = flight.Floor(hit.point+normal*.14f);
+            var across = Vector3.Cross(Vector3.up,hit.normal).normalized;
             var strike = new WaterPlayer.Impact {
-                center=hit.point, normal=normal, floor=floor, energy=1,
+                center=hit.point, normal=hit.normal,
+                floor=flight.Floor(hit.point+hit.normal*.14f),
                 tangent=Vector3.Dot(axis,across)
             };
-            bool fresh = wall!=hit.collider;
+            // A stream spreads up and across the wall. The radial shock
+            // and the surface light bands belong to body impacts only.
+            surface.Cascade(strike,dt,wall!=hit.collider);
             wall = hit.collider;
-            if (fresh && cooldown<=0)
-            {
-                spray.Wall(strike,wall.GetComponent<Renderer>());
-                cooldown = .32f;
-            }
-            wash -= dt;
-            if (wash<=0)
-            {
-                spray.Overflow(strike,across);
-                wash += spray.Range(.072f,.126f);
-            }
-            surface.Cascade(strike,dt,fresh);
-            // Feed both the high reflected fan and the foot of the falls.
-            float rate = WallRate*spray.JetDetail;
-            wallCount += dt*rate;
-            for (; wallCount>=1; wallCount--)
-            {
-                float a = spray.Range(0,2*Mathf.PI);
-                var radial = across*Mathf.Cos(a)+Vector3.up*Mathf.Sin(a);
-                var root = hit.point+normal*.25f+radial*spray.Range(.46f,1.16f);
-                var velocity = radial*spray.Range(2.8f,10.4f)+normal*spray.Range(1.6f,6.2f);
-                if (root.y<floor+.24f || spray.Range(0,1)<.22f)
-                {
-                    root.y = floor+.09f;
-                    root += across*spray.Range(-1.36f,1.36f)+normal*spray.Range(.05f,.5f);
-                    velocity.y = spray.Range(.76f,4.6f);
-                }
-                float elapsed = (wallCount-1)/rate;
-                if (spray.Range(0,1)<.17f)
-                    spray.Fling(root,.27f*velocity,velocity,floor,spray.Range(.083f,.182f),elapsed);
-                else spray.Drip(root,velocity,floor,spray.Range(.022f,.092f),-elapsed);
-            }
         }
 
         public void Advance(float dt) => surface?.Advance(dt);

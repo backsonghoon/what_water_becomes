@@ -138,15 +138,22 @@ namespace WhatWaterBecomes
         public float Height(int x, int z) => floor+Read(x,z).rise;
         public float Height(Vector3 p) => Height(Mathf.RoundToInt(p.x/Cell),Mathf.RoundToInt(p.z/Cell));
 
-        // Follow a sloping or stepped walk sideways until the water reaches
-        // a vertical face. A horizontal ray would hit the slope itself.
-        public float Spread(Vector3 point, Vector3 side, float reach)
+        // Follow the waterline along a ramp or a flight of stairs. At
+        // basin level pass under a vault, but stop at its supporting piers.
+        public float Spread(Vector3 point, Vector3 side, float reach, bool raised=true, float inset=0)
         {
             float previous = point.y;
-            for (float r=Cell;r<reach+Cell;r+=Cell)
+            for (float r=Cell; r<reach+Cell; r+=Cell)
             {
-                float y = Height(point+side*r);
-                if (Mathf.Abs(y-previous)>Riser) return Mathf.Clamp(r-.5f*Cell,.13f,reach);
+                var p = point+side*r;
+                var sample = Read(Mathf.RoundToInt(p.x/Cell),Mathf.RoundToInt(p.z/Cell));
+                float y = floor+sample.rise;
+                bool blocked = raised ? Mathf.Abs(y-previous)>Riser : sample.basin==Solid;
+                // A crest has width. Adjacent rays can straddle a concave
+                // corner even if both run entirely along the upper deck.
+                if (raised && inset>0 && sample.rise>LevelTolerance && sample.walk==Solid)
+                    blocked = true;
+                if (blocked) return Mathf.Max(0,Mathf.Clamp(r-.5f*Cell,.13f,reach)-inset);
                 previous = y;
             }
             return reach;

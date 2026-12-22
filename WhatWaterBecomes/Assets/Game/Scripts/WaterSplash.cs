@@ -1410,22 +1410,50 @@ namespace WhatWaterBecomes
             }
         }
 
-        // Water keeps arriving after the first impact. Throw a pair of
-        // curling sheets off the wall without repeating the shock front.
-        internal void Overflow(WaterPlayer.Impact hit, Vector3 across)
+        // The light spray overtakes the rising sheet in narrow streaks.
+        // Slower beads peel away from its flanks and arc back to the floor.
+        internal void WallJet(in JetSurface.Plume p, bool fresh)
         {
-            if (draining || sheetCount>54 || dropCount>1660) return;
-            for (int side=-1; side<=1; side+=2)
+            if (draining) return;
+            int count = Mathf.RoundToInt((fresh ? 104 : 61)*JetDetail);
+            for (int i=0; i<count && dropCount<MaxDrops; i++)
             {
-                var along = side*across;
-                var root = hit.center+hit.normal*.28f+along*Range(.24f,.69f);
-                float height = Mathf.Max(0,root.y-hit.floor);
-                root.y = hit.floor;
-                var crest = along*Range(.67f,1.68f)+hit.normal*Range(.23f,.89f)
-                          + Vector3.up*Range(.71f,2.47f);
-                var drift = hit.normal*Range(.62f,1.77f)+along*Range(.82f,1.63f);
-                Crest(root,crest,drift,Range(.17f,.43f),Range(.39f,.63f),8,
-                      0,height,side*Range(.23f,.84f));
+                float skew = Range(-.72f,.72f);
+                var dir = (p.along+p.across*skew).normalized;
+                float width = Range(-.43f,.43f);
+                var root = p.origin+p.normal*Range(.15f,.52f)+dir*Range(.34f,.82f)+p.across*width;
+                root.y = Mathf.Max(root.y,p.floor+.07f);
+                bool fast = i%5!=0;
+                float elapsed = p.age-Range(0,.166f);
+                if (fast)
+                {
+                    bool streak = i%4==1;
+                    var v = dir*(p.reach*Range(3.4f,6.8f))+p.normal*(p.kick*Range(2.3f,5.48f));
+                    float life = Range(.14f,.255f);
+                    if (!streak && i%2==0)
+                    {
+                        // Round flecks leave the upper third of the fan as
+                        // the leading fingers start to bend and break up.
+                        float rise = Range(.28f,.74f);
+                        elapsed -= .128f*rise;
+                        root += (p.along*p.reach+p.normal*(p.kick*rise))*rise;
+                        v *= .42f;
+                        life *= 1.25f;
+                    }
+                    drops[dropCount++] = new Drop {
+                        origin = root, velocity = v, age = elapsed, life = life,
+                        radius = streak ? Range(.036f,.064f) : Range(.017f,.065f),
+                        stretch = streak ? Range(5,13) : Range(.10f,.92f),
+                        air = Range(1.39f,2.54f)
+                    };
+                }
+                else
+                {
+                    var v = dir*Range(2.1f,9.43f)+p.normal*Range(1.2f,6.5f);
+                    v.y += Range(-4.8f,2.2f);
+                    if (i%15==0) Fling(root,v*.28f,v,p.floor,Range(.075f,.134f),elapsed);
+                    else Drip(root,v,p.floor,Range(.026f,.096f),-elapsed);
+                }
             }
         }
 

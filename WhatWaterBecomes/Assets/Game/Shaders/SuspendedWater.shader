@@ -768,6 +768,65 @@ Shader "What Water Becomes/Suspended Water"
                 return lerp(c,WaterGlint*(.64+.48*mist.a+.18*mist.b),saturate(pressure*density*_FoamStrength));
             }
 
+            // The front bends the floor grid through a shallow lens. The
+            // thin white lip breaks up before the last of the swell dies out.
+            half4 lakeWave(WaterPoint i, float3 n, float3 v, float2 uv, float projection)
+            {
+                float u = i.label.x;
+                float strength = i.surf.x*smoothstep(-1.,-.67,u)*(1.-smoothstep(.2,.5,u));
+                clip(strength-.015);
+                float4 detail = waterDetail(.284*i.pos.xz,_Clock*.48);
+                float froth = i.label.y+.38*detail.y+.39*detail.a;
+                float d = u+.022*detail.x;
+                float lip = bell(d*lerp(18.,8.,saturate(froth-.46)));
+                float echo = bell((d+.51+.045*detail.y)*16.);
+                float crest = lip+.58*echo;
+                float swell = bell(4.*u)+.41*bell(5.*(u+.48));
+                n.xz += .071*detail.xy*(swell+.13);
+                n = normalize(n);
+                float3 flat = refract(-v,float3(0,1,0),.75);
+                float3 bent = refract(-v,n,.75);
+                float3 shift = bent/max(.25,-bent.y)-flat/max(.25,-flat.y);
+                float3 clear = behindWater(uv,projection*shift*.61*strength);
+                float3 ray = reflect(-v,n);
+                float gleam = bell(10.*(ray.y-.16))+.64*bell(15.*(ray.y-.53));
+                float3 water = lerp(.83*waterTransmission(clear,.45),lightField(ray),.06+.18*swell);
+                water += WaterRim*(.13*gleam+.17*swell+.056*detail.b);
+                float air = crest*smoothstep(.19,1.16,froth);
+                water = whiteWater(water,detail,air,.64*swell);
+                water += WaterGlint*(.19*air+.45*air*air)*_FoamStrength;
+                return half4(lerp(clear,water,saturate(strength*(.53+.78*swell+.56*crest))),1);
+            }
+
+            // Foam gathers on the ridges of the reflected fan. Leave the
+            // valleys blue so the split tips read against both sky and wall.
+            half4 wallSpray(WaterPoint i, float3 n, float3 v, float2 uv, float projection)
+            {
+                float energy = i.surf.x;
+                float u = i.surf.y-5.;
+                float2 p = i.label*float2(.87,.61)+float2(0,-2.38*_Clock);
+                float4 detail = waterDetail(p,_Clock*.62);
+                float fingers = sin(23*i.label.x+1.7*detail.x+3.2*i.label.y-4.*_Clock);
+                float tip = smoothstep(.51,1.,u);
+                float root = 1.-smoothstep(.11,.52,u);
+                float air = .51*detail.a+.36*detail.b+.19*fingers+.11*detail.x;
+                // The rim drains into filaments, then into the free droplets
+                // taking over the same direction of travel.
+                float coverage = air+.94*energy+.6*root-.87*tip-.28;
+                coverage -= 1.3*(1.-smoothstep(.01,.27,energy));
+                clip(coverage);
+                float rim = 1.-smoothstep(.02,.24,coverage);
+                float3 clear = behindWater(uv,-projection*.17*energy*n);
+                n = normalize(n+.21*float3(detail.x,detail.y,-detail.x*.62));
+                float3 c = sprayLight(n,v,clear,.74);
+                float edge = 1.-saturate(dot(n,v));
+                float oxygen = saturate(.07+.64*air+.37*edge+.48*tip+.75*root);
+                c = lerp(c,float3(.091,.29,.62),.28+.16*fingers);
+                c = whiteWater(c,detail,oxygen,.76);
+                c = lerp(c,WaterGlint*(.77+.42*detail.a),saturate(.71*oxygen*oxygen+.51*rim));
+                return half4(lerp(clear,c,saturate(1.7*energy)*smoothstep(0,.09,coverage)),1);
+            }
+
             half4 WaterFragment(WaterPoint i) : SV_Target
             {
                 if (_Spray>2.5 && _Spray<3.5) return fineFragment(i);
@@ -781,6 +840,8 @@ Shader "What Water Becomes/Suspended Water"
                 {
                     if (_Spray>3.5)
                     {
+                        if (i.surf.y>4.5) return wallSpray(i,smoothN,v,uv,projection);
+                        if (i.surf.y>3.5) return lakeWave(i,smoothN,v,uv,projection);
                         // Advect narrow glints and white water along the
                         // stream, then down the fan and across its foot.
                         bool curtain = i.surf.y>1.5;

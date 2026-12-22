@@ -4,18 +4,21 @@ using UnityEngine.Rendering;
 
 namespace WhatWaterBecomes
 {
-    // One world-space mesh for the moving stream, the wall waterfall
-    // and the foaming water at the point of contact with the ground.
+    // One world-space mesh for the stream and both impact surfaces.
     internal sealed class JetSurface
     {
         const int Sides = 24, Cap = 8;
         const int Across = 56, Down = 24, Rings = 10;
+        const float PulseLife = .84f, PulseSpacing = .13f;
+        const int Pulses = 1+(int)(PulseLife/PulseSpacing), Rays = 120, Bands = 12;
+        const int Plumes = 18, Width = 36, Height = 11;
         // A single detached slice needs two short caps. Longer spans
         // share that budget and the main stream gets a full rounded nose.
         const int Capacity = JetFlight.Capacity*(5*Sides+2)+2*Cap*Sides
-                           +(Across+1)*(Down+1)+Across*(Rings+1);
+                           +(Across+1)*(Down+1)+Across*(Rings+1)+Pulses*Rays*(Bands+1)
+                           +Plumes*2*(Width+1)*(Height+1);
         const float Gravity = 18;
-        static readonly Vector2[] circle = Circle();
+        static readonly Vector2[] circle = Circle(Sides), directions = Circle(Rays);
         readonly WaterSplash spray;
         readonly JetFlight jet;
         readonly MeshRenderer display;
@@ -29,15 +32,36 @@ namespace WhatWaterBecomes
 
         RaycastHit ground;
         WaterPlayer.Impact wall;
-        float cascade, released, ripple, pool, draining;
-        public bool Draining => cascade>0 || pool>0;
+        float cascade, released, pool, draining, nextBurst;
 
-        static Vector2[] Circle()
+        internal struct Plume
         {
-            var ring = new Vector2[Sides];
-            for (int j=0; j<Sides; j++)
+            public Vector3 origin, normal, along, across;
+            public float span, reach, kick, age, life, seed, floor, bend;
+        }
+        readonly Plume[] plumes = new Plume[Plumes];
+        int plumeCount;
+
+        sealed class Pulse
+        {
+            public readonly float[] shore = new float[Rays];
+            public Vector3 origin;
+            public float age, phase, reach, power;
+            public bool raised;
+        }
+
+        readonly Pulse[] pulses = new Pulse[Pulses];
+        readonly int[] strips = new int[Rays+1];
+        int pulseCount;
+        float interval;
+        public bool Draining => cascade>0 || pool>0 || pulseCount>0 || plumeCount>0;
+
+        static Vector2[] Circle(int count)
+        {
+            var ring = new Vector2[count];
+            for (int j=0; j<count; j++)
             {
-                float a = j*(2*Mathf.PI/Sides);
+                float a = j*(2*Mathf.PI/count);
                 ring[j] = new Vector2(Mathf.Cos(a),Mathf.Sin(a));
             }
             return ring;
@@ -47,6 +71,7 @@ namespace WhatWaterBecomes
         {
             spray = owner;
             jet = flight;
+            for (int i=0; i<pulses.Length; i++) pulses[i] = new Pulse();
             var root = new GameObject("Mouth jet") { layer=owner.gameObject.layer };
             root.transform.SetParent(owner.transform,false);
             display = root.AddComponent<MeshRenderer>();
@@ -64,29 +89,91 @@ namespace WhatWaterBecomes
             if (mesh) Object.Destroy(mesh);
         }
 
-        public void SplashDown(RaycastHit hit, float dt)
+        public void SplashDown(RaycastHit hit, float dt, bool fresh)
         {
-            if (!ground.collider || (ground.point-hit.point).sqrMagnitude>2) pool = 0;
+            if (fresh || (ground.point-hit.point).sqrMagnitude>2) pool = 0;
             ground = hit;
             pool += dt;
             draining = 0;
+
+            // The foam follows the landing, but each wave stays where the
+            // jet struck. Space the crests by distance on a sweeping turn.
+            if (pulseCount>0)
+            {
+                var last = pulses[pulseCount-1];
+                if (last.age<PulseSpacing || (!fresh && last.age<interval &&
+                    (last.origin-hit.point).sqrMagnitude<4)) return;
+            }
+            var wave = pulses[pulseCount++];
+            wave.origin = hit.point;
+            wave.age = 0;
+            wave.phase = spray.Range(0,2*Mathf.PI);
+            wave.power = fresh ? 1 : spray.Range(.68f,.93f);
+            wave.reach = jet.Reach*(.61f+.22f*wave.power);
+            interval = spray.Range(.32f,.44f);
+            var terrain = spray.Wake.Terrain;
+            wave.raised = hit.point.y>terrain.floor+WaterTerrain.LevelTolerance;
+            for (int j=0; j<Rays; j++)
+            {
+                var direction = new Vector3(directions[j].x,0,directions[j].y);
+                // Keep a dry cell at the lip of a drop so the interpolated
+                // crest cannot sample the floor on the far side.
+                wave.shore[j] = terrain.Spread(hit.point,direction,wave.reach+1,wave.raised,WaterTerrain.Cell);
+            }
         }
 
         public void Cascade(WaterPlayer.Impact hit, float dt, bool fresh)
         {
+            bool moved = (wall.center-hit.center).sqrMagnitude>1.96f ||
+                         Vector3.Dot(wall.normal,hit.normal)<.8f;
             wall = hit;
-            cascade = (fresh ? 0 : cascade)+dt;
+            cascade = (fresh || moved ? 0 : cascade)+dt;
             released = 0;
-            ripple -= dt;
-            if (ripple>0) return;
-            ripple = .13f;
-            var foot = hit.center+.32f*hit.normal;
-            foot.y = hit.floor;
-            spray.Wake.Impulse(foot,.79f,hit.normal);
+            if (fresh || moved) nextBurst = 0;
+            if (nextBurst>0 || plumeCount>Plumes-3) return;
+            // Independent lobes stay at their original strike point as the
+            // jet sweeps past. Bias both wings toward the incoming current.
+            var across = Vector3.Cross(Vector3.up,hit.normal).normalized;
+            var up = Vector3.Cross(hit.normal,across);
+            float power = fresh ? 1.11f : spray.Range(.90f,1.08f);
+            for (int side=-1; side<=1; side++)
+            {
+                bool high = side==0;
+                float angle = (high ? spray.Range(-.19f,.19f) : side*spray.Range(.78f,1.12f))
+                            + .27f*hit.tangent;
+                var p = new Plume {
+                    origin = hit.center, normal = hit.normal, floor = hit.floor,
+                    along = up*Mathf.Cos(angle)+across*Mathf.Sin(angle),
+                    across = across*Mathf.Cos(angle)-up*Mathf.Sin(angle),
+                    span = high ? spray.Range(.97f,1.35f) : spray.Range(.52f,.85f),
+                    bend = high ? spray.Range(-.48f,.48f) : side*spray.Range(.41f,.83f),
+                    reach = power*(high ? spray.Range(3.18f,3.92f) :
+                            spray.Range(3.36f,4.24f)*(1+.24f*side*hit.tangent)),
+                    kick = high ? spray.Range(.72f,1.61f) : spray.Range(1.44f,2.63f),
+                    age = high ? dt*.6f : dt*.4f-spray.Range(0,.039f),
+                    life = spray.Range(.30f,.37f), seed = spray.Range(0,2*Mathf.PI)
+                };
+                plumes[plumeCount++] = p;
+                spray.WallJet(p,fresh);
+            }
+            nextBurst = spray.Range(.116f,.171f);
         }
 
         public void Advance(float dt)
         {
+            nextBurst = Mathf.Max(0,nextBurst-dt);
+            for (int i=plumeCount-1; i>=0; i--)
+            {
+                plumes[i].age += dt;
+                if (plumes[i].age>=plumes[i].life) plumes[i] = plumes[--plumeCount];
+            }
+            for (int i=0; i<pulseCount; i++) pulses[i].age += dt;
+            while (pulseCount>0 && pulses[0].age>=PulseLife)
+            {
+                var expired = pulses[0];
+                System.Array.Copy(pulses,1,pulses,0,--pulseCount);
+                pulses[pulseCount] = expired;
+            }
             if (cascade>0)
             {
                 released += dt;
@@ -227,47 +314,160 @@ namespace WhatWaterBecomes
             }
         }
 
-        // A climbing fan folds over into a broad sheet. At the foot of the
-        // wall the falling sheet curves outwards and runs along the floor.
-        void Curtain(float clock)
+        // A fast leading wave with a smaller, breaking ridge in its wake.
+        // Let both lose height and slow down as the circumference grows.
+        void Lake(Pulse pulse)
         {
-            float fill = Mathf.SmoothStep(0,1,cascade/.14f);
+            float t = pulse.age/PulseLife;
+            float radius = Mathf.Lerp(.74f,pulse.reach,t*(1.84f-.84f*t));
+            float strength = pulse.power*(1-.41f*t)*(1-Mathf.SmoothStep(0,1,(t-.53f)/.47f));
+            float span = Mathf.Min(radius-.12f,1.13f+.56f*t);
+            var terrain = spray.Wake.Terrain;
+            float drift = pulse.phase+2.1f*t;
+            for (int j=0; j<Rays; j++)
+            {
+                strips[j] = points.Count;
+                float a = j*(2*Mathf.PI/Rays);
+                float roll = Mathf.Sin(3*a+drift)+.45f*Mathf.Sin(7*a-1.4f*drift);
+                float chop = Mathf.Sin(13*a-3*drift)+.61f*Mathf.Sin(19*a+drift);
+                float crest = radius*(1+.022f*roll)+.029f*chop;
+                float foam = .78f+.22f*roll+.14f*chop;
+                var dir = new Vector3(directions[j].x,0,directions[j].y);
+                for (int k=0; k<=Bands; k++)
+                {
+                    float u = 1.5f*k/Bands-1;
+                    float r = crest+span*u;
+                    float room = pulse.shore[j]-r;
+                    if (room<=0 && k==0) break;
+                    float power = strength*Mathf.Clamp01(3.7f*room);
+                    var p = pulse.origin+dir*Mathf.Min(r,pulse.shore[j]);
+                    p.y = pulse.raised ? terrain.Height(p) : terrain.floor;
+                    float wake = u+.51f-.037f*roll;
+                    float rise = .225f*Mathf.Exp(-47*u*u)+.105f*Mathf.Exp(-54*wake*wake);
+                    points.Add(p+Vector3.up*(.022f+power*rise*(.45f+.68f*foam)));
+                    uv.Add(new Vector2(u,foam));
+                    flow.Add(new Vector2(power,4));
+                    if (room<=0) break;
+                }
+            }
+            strips[Rays] = points.Count;
+            // Adjacent rays have different radii and can reach the same
+            // shore at different times. Never join across a missing band.
+            for (int j=0; j<Rays; j++)
+            {
+                int next = (j+1)%Rays;
+                int a = strips[j], b = strips[next];
+                int bands = Mathf.Min(strips[j+1]-a,strips[next+1]-b);
+                for (int k=1; k<bands; k++,a++,b++)
+                {
+                    if (pulse.raised)
+                    {
+                        float low = Mathf.Min(Mathf.Min(points[a].y,points[b].y),
+                                              Mathf.Min(points[a+1].y,points[b+1].y));
+                        float high = Mathf.Max(Mathf.Max(points[a].y,points[b].y),
+                                               Mathf.Max(points[a+1].y,points[b+1].y));
+                        if (high-low>WaterTerrain.Riser+.15f) continue;
+                    }
+                    Quad(a,b,a+1,b+1);
+                }
+            }
+        }
+
+        // A folded, two-sided sheet with a torn leading edge. Each finger
+        // has its own reach. Curl the crest out from the wall and drop the
+        // detached root as the pressure passes to the next sheet.
+        void Crown(in Plume p)
+        {
+            float t = p.age/p.life;
+            if (t<=0) return;
+            float grow = Mathf.Clamp01(t*2.26f);
+            grow *= 2-grow;
+            float thin = 1-Mathf.SmoothStep(0,1,(t-.49f)/.51f);
+            float power = thin*grow;
+            if (power<.026f) return;
+            float phase = p.seed+4.2f*t;
+            float fall = .5f*Gravity*p.age*p.age;
+            const int stride = 2*(Height+1);
+            for (int j=0; j<=Width; j++)
+            {
+                float x = 2f*j/Width-1;
+                float middle = 1-x*x;
+                float rib = Mathf.Sin(10*x+p.seed)+.44f*Mathf.Sin(23*x-.6f*phase);
+                float tip = Mathf.Abs(Mathf.Sin(6.7f*x+p.seed+.41f*rib+.55f*t));
+                float peak = .29f+.38f*middle+.37f*tip*tip+.12f*rib;
+                float length = p.reach*peak*grow*(.72f+.28f*thin);
+                float width = p.span*x*(.38f+.62f*power);
+                for (int k=0; k<=Height; k++)
+                {
+                    float u = k/(float)Height;
+                    float h = u*peak;
+                    float wave = Mathf.Sin(10*h-1.8f*phase+4*x);
+                    float curl = .12f+.98f*h*h;
+                    float lift = length*u-.38f*power+.62f*(1-thin);
+                    float spread = width*(.9f+.28f*h+.11f*wave)+.067f*rib*lift
+                                 + grow*p.bend*h*(1.43f*h-.85f);
+                    float depth = .11f+grow*(.43f+.18f*rib+.104f*wave)
+                                + p.kick*grow*curl+.41f*(1-thin);
+                    var center = p.origin+p.along*lift+p.across*spread+p.normal*depth;
+                    center.y = Mathf.Max(p.floor+.016f,center.y-fall);
+                    float thickness = Mathf.Sin(Mathf.PI*u)*middle*power*(.41f+.13f*rib);
+                    int front = points.Count;
+                    points.Add(center+p.normal*thickness);
+                    points.Add(center-p.normal*thickness);
+                    var label = new Vector2(x+.045f*rib+p.seed,h);
+                    var face = new Vector2(power,5+u);
+                    uv.Add(label);
+                    uv.Add(label);
+                    flow.Add(face);
+                    flow.Add(face);
+                    if (k==0 || j==0) continue;
+                    Quad(front-stride-2,front-2,front-stride,front);
+                    Quad(front-1,front-stride-1,front+1,front-stride+1);
+                }
+            }
+        }
+
+        // Water left beneath the crown drains down in a much narrower,
+        // broken sheet. Keep its leading edge off the floor until it arrives.
+        void Runoff(float clock)
+        {
+            float fill = Mathf.Clamp01(cascade/.13f);
             float strength = fill*(1-Mathf.SmoothStep(0,1,released/.38f));
             if (strength<=0) return;
-            var across = Vector3.Cross(Vector3.up,wall.normal);
-            float height = Mathf.Max(.1f,wall.center.y-wall.floor);
-            for (int i=0; i<=Down; i++)
+            var across = Vector3.Cross(Vector3.up,wall.normal).normalized;
+            var up = Vector3.Cross(wall.normal,across);
+            float drop = Mathf.Max(.1f,wall.center.y-wall.floor)/up.y;
+            for (int j=0; j<=Across; j++)
             {
-                float v = i/(float)Down;
-                for (int j=0; j<=Across; j++)
+                float u = 2f*j/Across-1;
+                float fold = Mathf.Sin(19*u-4*clock)+.52f*Mathf.Sin(31*u+3*clock);
+                float fringe = .77f+.10f*fold+.32f*(1-u*u);
+                float length = Mathf.Min(drop+1.2f,cascade*9+released*12)*fringe;
+                for (int i=0; i<=Down; i++)
                 {
-                    float u = 2f*j/Across-1;
-                    float a = Mathf.Abs(u);
-                    float fold = Mathf.Sin(16*u-5*clock+v*3)+.52f*Mathf.Sin(31*u+clock*4.2f-v*6);
-                    float ripple = Mathf.Sin(17*v-19*clock+u*5+fold);
-                    float span = (2.09f+.87f*v+.085f*ripple)*strength;
-                    float x = u*span+wall.tangent*.46f*strength;
-                    float top = height+strength*(2.26f-1.93f*u*u+.167f*fold)-Gravity*.5f*released*released;
-                    float y = Mathf.Lerp(top,-1.59f+.65f*u*u-.21f*fold,v*fill);
-                    float curl = Mathf.SmoothStep(1,0,v/.24f);
-                    float z = .056f+(.21f+.09f*fold+.044f*ripple+.32f*a*a+.34f*curl)*strength;
-                    const float corner = .48f;
-                    if (y<corner)
+                    float v = i/(float)Down;
+                    float ripple = Mathf.Sin(14*v-17*clock+u*5+fold);
+                    float span = (1.16f+.55f*v+.09f*ripple)*strength;
+                    float x = u*span+wall.tangent*(.36f+.55f*v);
+                    float y = .37f*strength-length*v-.5f*Gravity*released*released;
+                    float z = .04f+(.21f+.10f*fold+.04f*ripple+.19f*u*u)*strength;
+                    if (y<-drop+.28f)
                     {
-                        float angle = Mathf.Min((corner-y)/corner,Mathf.PI*.5f);
-                        z += corner*(1-Mathf.Cos(angle))+Mathf.Max(0,corner-y-angle*corner);
-                        y = corner*(1-Mathf.Sin(angle))+.036f*strength*(1.5f+ripple);
+                        float reach = Mathf.Min(1.4f,.28f-drop-y);
+                        z += reach*(.66f+.13f*fold);
+                        y = -drop+.28f/(1+reach*5);
                     }
-                    var p = wall.center+across*x+wall.normal*z;
-                    p.y = wall.floor+.02f+y;
                     int k = points.Count;
-                    points.Add(p);
-                    uv.Add(new Vector2(v*3.6f,x));
-                    flow.Add(new Vector2(strength,2.76f+.16f*ripple+.10f*fold+.2f*a+.2f*curl));
+                    var point = wall.center+across*x+wall.normal*z+up*y;
+                    point.y = Mathf.Max(point.y,wall.floor+.028f);
+                    points.Add(point);
+                    uv.Add(new Vector2(v*length,x));
+                    float edge = (1-u*u)*(1-v*v);
+                    flow.Add(new Vector2(strength*edge,2.37f+.21f*ripple+.13f*fold));
                     if (i>0 && j>0)
                     {
-                        int above = k-(Across+1);
-                        Quad(above-1,k-1,above,k);
+                        int last = k-(Down+1);
+                        Quad(last-1,last,k-1,k);
                     }
                 }
             }
@@ -282,7 +482,9 @@ namespace WhatWaterBecomes
             indices = 0;
             if (jet.Count>0) Tube(clock);
             if (pool>0) Foam(clock);
-            if (cascade>0) Curtain(clock);
+            for (int i=0; i<pulseCount; i++) Lake(pulses[i]);
+            if (cascade>0) Runoff(clock);
+            for (int i=0; i<plumeCount; i++) Crown(plumes[i]);
             mesh.Clear();
             display.enabled = indices>0;
             if (!display.enabled) return;
