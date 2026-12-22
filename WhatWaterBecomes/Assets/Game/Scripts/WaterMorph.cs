@@ -551,6 +551,7 @@ namespace WhatWaterBecomes
             float skin = gather*(1-Mathf.SmoothStep(0,1,(dashForm-.46f)/.34f));
             if (whirl>0) skin = Mathf.Lerp(skin,1,spin.Rig);
             PlaceFace(showDrop || returning,airborne || returning,tuck,skin,jet*(1-whirl),plant,visibleCollapse);
+            contact?.Brace(properties,spray.JetStream.Open*skin*(1-tuck)*(1-whirl),t,dt);
             spray.JetStream.Pour(player,spin,properties,transform.position,dt);
             water.SetPropertyBlock(properties);
             ShowCharacter(skin,footHeight);

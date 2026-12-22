@@ -57,6 +57,7 @@ Shader "What Water Becomes/Suspended Water"
                 float4 _Mouth;     // world-space throat and jaw opening
                 float3 _JetAim;   // pitched launch axis shared with the fluid
                 float _JawStrain;  // signed squeeze and rebound at launch
+                float3 _JetLoad;   // bracing weight, travelling phase, pressure pulse
                 float _JetMidpoint; // halfway to the target, in flow coordinates
             CBUFFER_END
 
@@ -108,6 +109,7 @@ Shader "What Water Becomes/Suspended Water"
                 // Pressure keeps the brow supported when the feet reverse
                 // on impact. Jump and dash compression still take over.
                 stretch += _Mouth.w*(.92*max(0.,1.-stretch)+.068*moving+.045*_Slosh.z);
+                stretch += .084*_JetLoad.x*_JetLoad.z;
                 stretch = lerp(stretch,1.,saturate(1.61*abs(_Shape.x)+_JumpTuck));
                 stretch += .117*_JawStrain;
                 float3 q = p;
@@ -142,6 +144,19 @@ Shader "What Water Becomes/Suspended Water"
                 float pulse = sin(6.1*p.y-5.1*t+1.6*side+.62*tide);
                 float second = sin(4.5*p.y+3.8*t-2.2*side-.48*tide);
                 float flex = (.049+.051*rush)*loose;
+                if (_JetLoad.x>0)
+                {
+                    // A fast compression descends from the jaw and meets
+                    // the returning swell. Keep the soles and brow quiet.
+                    float load = _JetLoad.x*loose*smoothstep(.04,.31,h);
+                    float along = dot(p.xz,_Facing.xz);
+                    pulse = lerp(pulse,sin(5.8*p.y+_JetLoad.y+1.9*along+.97*side),load);
+                    second = lerp(second,sin(4.2*p.y-10.1*t-1.82*side),load);
+                    flex += (.077-.044*rush)*load;
+                    q.xz += right*(.145*second-.035*pulse)*load;
+                    q.xz -= _Facing.xz*(.13*pulse+.11*_JetLoad.z)*load*h;
+                    q.y += .054*second*load;
+                }
                 float wave = flex*(pulse+.55*second);
                 q.xz += p.xz*wave+.12*right*(pulse-second)*h*h*loose;
                 q.y += (.86*flex*second+.145*loadWave)*cuff;
@@ -162,6 +177,19 @@ Shader "What Water Becomes/Suspended Water"
                 float3 flow = sin(5.7*p.yzx+2.9*t+sin(3.6*p.zxy-2.1*t))+
                                .41*sin(12.5*p.zxy-4.1*t);
                 q += flow*(.019+.015*rush+.062*_Surge)*(1-.78*face)*smoothstep(0,.12,h);
+                if (_JetLoad.x>0)
+                {
+                    // Past the shoulders, let the rig carry the motion.
+                    // A torso-sized wave would fold the small hands flat.
+                    float back = -dot(p.xz,_Facing.xz);
+                    float arm = smoothstep(.84,1.38,abs(side)+.42*back);
+                    float curl = smoothstep(.38,1.33,p.y+.44*back);
+                    float3 trail = p;
+                    trail.xz += .65*_Slosh.xy-.25*_Current.xy;
+                    trail.xz -= _Facing.xz*(.1*arm+.41*curl);
+                    trail.y += curl*(.16+.064*second);
+                    q = lerp(q,trail,.91*max(arm,curl)*_JetLoad.x);
+                }
                 if (_DashForm>0)
                 {
                     // Draw the limbs back into the sheet while the face dives
@@ -242,15 +270,6 @@ Shader "What Water Becomes/Suspended Water"
                 // Beyond the shoulder the bones already describe the fluid
                 // curve, including its exact outlet position in world space.
                 q = lerp(q,p,_Spin.z*smoothstep(1.02,1.52,abs(side)));
-                // Brace the shoulders against the flow. Let the hands and
-                // the loose curl lag behind the cheeks during the push.
-                if (_Mouth.w>0)
-                {
-                    float brace = _Mouth.w*(1-_Spin.z)*(1-_JumpTuck)*(1-_DashForm);
-                    q.xz -= _Facing.xz*brace*(.26*h*h+.16*cuff);
-                    q.xz += right*side*.07*brace*face;
-                    q.y += brace*(.08*cuff+.055*h*sin(14*t-3*p.y));
-                }
                 return spinYaw(q+held);
             }
 
@@ -276,16 +295,17 @@ Shader "What Water Becomes/Suspended Water"
                 f.up = cross(f.forward,f.right);
                 if (_Mouth.w>0)
                 {
-                    // The original cheek and eyes rise together, leaving
-                    // room for the stream in the water below them.
+                    // Seat the inset behind the rim. Tilt it with the crown
+                    // without changing the launch angle or the throat.
                     float lockOn = smoothstep(.025,.97,_Mouth.w);
                     float3 axis = spinYaw(_Facing.xyz);
                     float3 up = cross(_JetAim,float3(axis.z,0,-axis.x));
-                    float3 brow = _Mouth.xyz+(.012+.028*_JawStrain)*_JetAim
-                                +(1.062+.066*_JawStrain)*up;
+                    float recoil = _JetLoad.x*_JetLoad.z;
+                    float3 brow = _Mouth.xyz+(-.172+.028*_JawStrain-.025*recoil)*_JetAim
+                                +(1.213+.066*_JawStrain+.034*recoil)*up;
                     f.center = lerp(f.center,brow,lockOn);
                     f.right = normalize(lerp(f.right,float3(axis.z,0,-axis.x),lockOn));
-                    f.forward = normalize(cross(f.right,lerp(f.up,up,lockOn)));
+                    f.forward = normalize(cross(f.right,lerp(f.up,up-(.16+.04*recoil)*_JetAim,lockOn)));
                     f.up = cross(f.forward,f.right);
                 }
                 return f;
@@ -339,6 +359,7 @@ Shader "What Water Becomes/Suspended Water"
                 float load = max(0.,-.59*_Shape.x-.32*_Shape.w+.12*_DashForm);
                 float sink = min(.68,.085+1.4*load);
                 float3 radii = float3(1.055,1.21+.065*_JawStrain,1.065);
+                radii += float3(-.095,.063,-.05)*(_JetLoad.x*_JetLoad.z);
                 // The head pitches up but a jump still compresses the
                 // body straight down. Keep the ray origin inside the
                 // planted shoulders even on the lowest frame of takeoff.
@@ -392,9 +413,10 @@ Shader "What Water Becomes/Suspended Water"
                 float depth = dot(offset,f.forward);
                 // Leave clearance at the lower corners through the jaw's
                 // rebound and the handoff between both meshes on takeoff.
-                float r = (x*x*2.42+y*y*9.5)*(1.-.24*_Mouth.w);
-                float cap = .002-.48*x*x-.33*y*y-.039*_Mouth.w;
-                float weight = (1-smoothstep(1.,2.1,r))*smoothstep(-.53-.55*_Mouth.w,-.17-.38*_Mouth.w,depth-cap);
+                float r = (x*x*2.42+y*y*(9.5-2.4*_Mouth.w))*(1.-.24*_Mouth.w);
+                float cap = .002-.48*x*x-.33*y*y+.007*_Mouth.w;
+                float handoff = _Mouth.w*(1.-_JetLoad.x);
+                float weight = (1-smoothstep(1.,2.1,r))*smoothstep(-.53-.55*handoff,-.17-.38*handoff,depth-cap);
                 o.pos += f.forward*((cap-depth)*weight);
                 float3 normal = normalize(f.forward+.96*x*f.right+.66*y*f.up);
                 o.normal = normalize(lerp(o.normal,normal,weight));
@@ -1001,6 +1023,14 @@ Shader "What Water Becomes/Suspended Water"
                     flow.y = .52*p.y+.43*_Clock+.104*_LiquidMotion.x+.13*_LiquidMotion.z;
                     flow.xz += .052*sin(7*p.zx+3.3*p.y+2.8*_Clock);
                     w = lerp(w,capillary(flow,_Clock*.47),.32+.44*_Current.z);
+                    if (_JetLoad.x>0 && _Character.w<1.5)
+                    {
+                        // Drive the reflected streaks down the sides with
+                        // the compression, independent of ground speed.
+                        flow.y = .74*p.y+.117*_JetLoad.y;
+                        flow.xz += _Facing.xz*(.28*p.y+.31*_Clock);
+                        w = lerp(w,1.55*capillary(flow,_Clock*1.17),.83*_JetLoad.x);
+                    }
                     bump = lerp(bump,w*(_Character.w > 1.5 ? .42 : 1.12+.34*_Slosh.z),expression);
                 }
                 // The colliding ridges carry entrained air for a moment.
@@ -1134,7 +1164,7 @@ Shader "What Water Becomes/Suspended Water"
                     // Moving folds catch the same light, with no extra dye
                     // during takeoff, rebound or a hit against a wall.
                     float streaks = bell(8.7*(nv-.54+.17*w.y+.066*w.x));
-                    float energy = .15+.12*_Current.z+.18*_Slosh.z+.14*abs(_LiquidMotion.y);
+                    float energy = .15+.12*_Current.z+.18*_Slosh.z+.14*abs(_LiquidMotion.y)+.29*_JetLoad.x;
                     c += WaterGlint*streaks*(.19+lace)*energy*.41;
                     if (_Spin.z>0)
                     {

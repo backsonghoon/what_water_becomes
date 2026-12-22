@@ -25,7 +25,7 @@ namespace WhatWaterBecomes
             public int side;
             public bool foot;
             public bool Arm => side!=0 && !foot;
-            public Quaternion restRotation, targetRotation, spread;
+            public Quaternion restRotation, targetRotation, spread, swept;
             public Vector3 restScale, axis;
             public float reach;
 
@@ -37,6 +37,21 @@ namespace WhatWaterBecomes
                 reach = u;
                 axis = bind.MultiplyPoint3x4(new Vector3(side*x,-.094f,.454f));
                 spread = Quaternion.Euler(-90,-31*u,0)*bind.inverse.rotation;
+                swept = Quaternion.Euler(-90,side*(44+29*u),0)*bind.inverse.rotation;
+            }
+
+            public void Sweep(Vector3 origin, Quaternion heading, float weight, float phase)
+            {
+                // The elbows open first. The wrists ride the same surge a
+                // little later and higher, on opposite sides of the back.
+                float wave = Mathf.Sin(phase-1.34f*reach+.42f*side);
+                float flare = .99f+reach*(.58f-.16f*reach+.07f*wave);
+                float height = 1.08f+reach*(.34f*reach-.11f+.15f*wave);
+                float trail = .15f+reach*(.8f+.14f*reach+.09f*wave);
+                var point = origin+heading*new Vector3(side*flare,height,-trail);
+                targetRotation = Quaternion.Slerp(targetRotation,heading*swept,weight);
+                bone.rotation = targetRotation;
+                bone.position = Vector3.Lerp(bone.position,point-bone.TransformVector(axis),weight);
             }
 
             public void Extend(in WaterSpin spin, Quaternion heading)
@@ -76,12 +91,14 @@ namespace WhatWaterBecomes
 
         readonly WaterBounce bounce;
         readonly SkinnedMeshRenderer skinMesh;
-        readonly Transform head;
+        readonly Transform head, chest;
         readonly Material[] originalMaterials;
         readonly Material faceMaterial;
         readonly Joint[] joints = new Joint[13];
         int jointCount;
         bool posed, tracking, extended;
+        Quaternion chestRest;
+        float brace, wrist, jetPhase, kick;
         float variation;
         float ripplePhase, dashExit = 1, laggedStretch, followThrough;
 
@@ -100,6 +117,7 @@ namespace WhatWaterBecomes
         public void RestorePose()
         {
             if (!posed) return;
+            if (brace>0 && chest) chest.localRotation = chestRest;
             for (int i=0; i<jointCount; i++)
             {
                 ref var joint = ref joints[i];
@@ -112,6 +130,19 @@ namespace WhatWaterBecomes
             posed = false;
         }
 
+        // Only the visible rig braces. Hand the pose back to the spinning
+        // arms and the folded jump/dash silhouettes as they take over.
+        public void Brace(MaterialPropertyBlock skin, float load, float t, float dt)
+        {
+            if (load==0 && brace==0 && wrist==0) return;
+            brace = load;
+            wrist = Mathf.Lerp(wrist,load,1-Mathf.Exp(-19*dt));
+            if (load==0 && wrist<.001f) wrist = 0;
+            jetPhase = 13.6f*t+.79f*Mathf.Sin(4.4f*t);
+            kick = .73f*Mathf.Sin(jetPhase)+.27f*Mathf.Sin(21.3f*t);
+            skin.SetVector("_JetLoad",brace>0 ? new Vector4(brace,jetPhase,kick,0) : Vector4.zero);
+        }
+
         public void FollowPose(WaterPlayer player, float t, float dt, in WaterSpin spin)
         {
             if (!skinMesh || !skinMesh.enabled || !skinMesh.gameObject.activeInHierarchy)
@@ -120,9 +151,17 @@ namespace WhatWaterBecomes
                 return;
             }
 
+            // The inset is weighted to both Spine2 and Head. Pitch their
+            // common parent so the chin stays round as the head tips back.
+            var rightAxis = player.transform.right;
+            if (brace>0 && chest)
+            {
+                chestRest = chest.localRotation;
+                chest.rotation = Quaternion.AngleAxis(-brace*(21+3.5f*kick),rightAxis)*chest.rotation;
+            }
             // Read every target before writing its parents. This also works
             // when some tracks are static or an animation is cross-fading.
-            extended = spin.Amount>0;
+            extended = spin.Amount>0 || brace>0 || wrist>0;
             for (int i=0; i<jointCount; i++)
             {
                 ref var j = ref joints[i];
@@ -134,7 +173,6 @@ namespace WhatWaterBecomes
                 j.targetRotation = j.bone.rotation;
             }
             var origin = player.transform.position;
-            var rightAxis = player.transform.right;
             var facing = player.transform.forward;
             float run = current.magnitude;
             float strideSwing = Mathf.Sin(stride)*run;
@@ -146,6 +184,7 @@ namespace WhatWaterBecomes
             var crest = .74f*offset-.21f*current +
                 rightAxis*(.095f*Mathf.Sin(tide)+.061f*Mathf.Cos(t*6.9f)-.31f*turn+.105f*strideSwing)
               + Vector3.up*(.078f*Mathf.Cos(.89f*tide)+.073f*run-.26f*vertical-.24f*heave+.41f*followThrough);
+            crest += brace*(Vector3.up*(.205f+.14f*kick)-facing*(.32f+.11f*kick));
             for (int i=0; i<jointCount; i++)
             {
                 ref var j = ref joints[i];
@@ -170,7 +209,10 @@ namespace WhatWaterBecomes
                     }
                 }
                 j.Follow(bias,origin,dt,!tracking);
-                if (extended && j.Arm) j.Extend(spin,player.transform.rotation);
+                if (!extended || !j.Arm) continue;
+                float sweep = Mathf.Lerp(brace,wrist,j.reach);
+                if (sweep>0) j.Sweep(origin,player.transform.rotation,sweep,jetPhase);
+                if (spin.Amount>0) j.Extend(spin,player.transform.rotation);
             }
             tracking = posed = true;
         }
@@ -207,6 +249,7 @@ namespace WhatWaterBecomes
                     int side = bone.name.Contains("Left") ? -1 : 1;
                     switch (bone.name)
                     {
+                        case "mixamorigSpine2": chest = bone; break;
                         case "mixamorigHead": head = bone; break;
                         case "HeadTip_01": AddJoint(bone,0,.09f,22); break;
                         case "HeadTip_02": AddJoint(bone,0,.26f,19); break;
