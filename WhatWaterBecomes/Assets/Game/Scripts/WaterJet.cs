@@ -250,6 +250,7 @@ namespace WhatWaterBecomes
             wall = hit.collider;
         }
 
+        public bool TrySpinSplash(Vector3 at, float radius, float age) => surface.TrySpinSplash(at,radius,age);
         public void Advance(float dt) => surface?.Advance(dt);
         public void Draw(float clock) => surface?.Draw(clock);
         public void Dispose() => surface?.Dispose();

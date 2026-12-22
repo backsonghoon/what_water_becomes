@@ -59,7 +59,7 @@ namespace WhatWaterBecomes
             public float age, life, radius, stretch;
             public float air;
             public float fall; // half the launch gravity for water shed in a turn
-            public bool settle, released;
+            public bool settle, released, swept;
         }
         // Two material points leave the crest with different velocities.
         // The neck between them bows, pinches, then feeds the leading bead.
@@ -140,6 +140,10 @@ namespace WhatWaterBecomes
         bool draining;
         WaterSpin spin;
         Vector2 spinSeeds;
+        bool Sweeping => JetStream.Firing && spin.Amount>0;
+        int sprayRun;
+        float burstCarry, burstSlip, burstScale;
+
         public static WaterSplash Create(MeshRenderer emitter, Bounds field)
         {
             // Identity scene root. Neither the renderer nor any live particle
@@ -349,7 +353,7 @@ namespace WhatWaterBecomes
             if (life<=age) return;
             var bead = new Drop {
                 origin=origin, velocity=tipSpeed, age=age, life=life, radius=radius,
-                stretch=Range(.74f,1.6f)*draw, settle=true
+                stretch=Range(.74f,1.6f)*draw, settle=true, swept=Sweeping
             };
             Vector3 span = tipSpeed-baseSpeed;
             Vector3 across = Vector3.Cross(span,Vector3.up).normalized;
@@ -520,11 +524,26 @@ namespace WhatWaterBecomes
         // Check the actual floor so a drop beyond a step cannot ripple in air.
         void TouchDown(Drop d)
         {
-            if (d.age-d.life>.1f || (ringCount==rings.Length && d.radius<.075f)) return;
+            if (d.age-d.life>.1f) return;
+            // Sample the larger spin impacts before the floor query. They
+            // share the jet's fine crests instead of forcing the wake grid
+            // and an extra sheet of foam at every landing.
+            if (d.swept)
+            {
+                if (draining || d.radius<.09f || Range(0,1)>d.radius) return;
+            }
+            else if (ringCount==rings.Length && d.radius<.075f) return;
             Vector3 at = d.origin+Offset(d.velocity,d.life,d.fall);
             if (!Physics.Raycast(at+Vector3.up*.13f,Vector3.down,out var hit,.26f,
                                  Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) ||
                 hit.normal.y<.7f || hit.collider is CharacterController) return;
+            if (d.swept)
+            {
+                float age = d.age-d.life;
+                if (JetStream.TrySpinSplash(hit.point,d.radius,age) && d.radius>.215f && CanSplitJet)
+                    SkipDrops(hit,d.velocity,age);
+                return;
+            }
             var velocity = Velocity(d.velocity,d.life,d.fall);
             Wake.Drop(hit,d.radius,-velocity.y);
             // Release waves at the actual, staggered touchdowns. A heavy
@@ -551,6 +570,24 @@ namespace WhatWaterBecomes
                 point=hit.point+Vector3.up*.012f, normal=hit.normal, age=d.age-d.life,
                 size=Mathf.Clamp(d.radius*Range(2.3f,3.8f),.11f,.48f), seed=Range(0,6.28f)
             };
+        }
+
+        // A few low skips at the centre of a strong ripple. These use the
+        // existing fine spray buffer and cannot spawn further contacts.
+        void SkipDrops(RaycastHit hit, Vector3 incoming, float age)
+        {
+            var drift = new Vector3(incoming.x,0,incoming.z)*.006f;
+            int count = random.Next(3,6);
+            float a = Range(0,2*Mathf.PI);
+            for (int i=0; i<count && fragmentCount<fragments.Length; i++,a+=2.4f)
+            {
+                float life = Range(.17f,.36f);
+                var offset = drift+new Vector3(Mathf.Cos(a),0,Mathf.Sin(a))*Range(.18f,.71f);
+                fragments[fragmentCount++] = new Fragment {
+                    origin=hit.point+.054f*hit.normal, age=age, life=life,
+                    velocity=Launch(Vector3.ProjectOnPlane(offset,hit.normal),life), radius=Range(.038f,.09f)
+                };
+            }
         }
 
         void DrawRing(Ringlet ring)
@@ -592,7 +629,7 @@ namespace WhatWaterBecomes
             float life = settle ? ReturnTime(origin,velocity,floorY) : TimeToFloor(height,velocity);
             var drop = new Drop {
                 origin = origin, velocity = velocity, radius = radius, life = life, age = -delay,
-                stretch = Range(.54f,1.38f)*draw, settle = settle
+                stretch = Range(.54f,1.38f)*draw, settle = settle, swept=Sweeping
             };
             drops[dropCount++] = drop;
             float angle = Range(0,2*Mathf.PI);
@@ -1283,17 +1320,32 @@ namespace WhatWaterBecomes
             sheets[sheetCount++] = fan;
         }
 
-        // The water pulled apart by a fast turn is still in ballistic
-        // flight. Retain its velocity and gravity, then let the film and
-        // smaller satellites leave in slightly different directions.
+        // Nearby launches share a burst, not a landing radius. Vary the
+        // momentum carried out of the turn, then release each drop once in
+        // world space. The spacing of the launches is independent of FPS.
         internal void TearJet(Vector3 origin, Vector3 velocity, float fall, float remaining,
-                              float elapsed, float radius)
+                              float elapsed, float radius, bool swept)
         {
             if (draining || elapsed>=remaining) return;
             var along = velocity.normalized;
             var side = Vector3.Cross(Vector3.up,along).normalized;
             var up = Vector3.Cross(along,side);
-            int count = 2+Mathf.RoundToInt(Range(3,8)*JetDetail);
+            if (swept)
+            {
+                if (sprayRun==0)
+                {
+                    sprayRun = random.Next(2,6);
+                    burstCarry = Range(-.12f,1.56f);
+                    burstSlip = Range(-7,10);
+                    burstScale = Range(.50f,1.26f);
+                }
+                sprayRun--;
+                radius *= burstScale;
+                float reach = burstCarry+Range(-.22f,.22f);
+                velocity = new Vector3(velocity.x*reach,velocity.y+Range(-5,4)+3.8f*(reach-.5f),
+                                       velocity.z*reach)+side*burstSlip;
+            }
+            int count = 2+Mathf.RoundToInt((swept ? Range(2,6) : Range(3,8))*JetDetail);
             float phase = Range(0,2*Mathf.PI);
             for (int j=0; j<count && dropCount<MaxDrops; j++)
             {
@@ -1303,12 +1355,19 @@ namespace WhatWaterBecomes
                 float size = radius*(j==0 ? Range(.15f,.43f) : j==1 ? Range(.08f,.27f) : Range(.026f,.128f));
                 var start = origin+radial*(fan*radius*Range(.08f,.53f));
                 var speed = velocity+fan*(radial*Range(3,12)+along*Range(-13,6));
-                bool settle = j<2;
+                // Only the core of a spun tuft needs a collision trace.
+                // Its lighter spray fades by the same time of impact.
+                bool settle = j==0 || (!swept && j==1);
                 float life = settle ? FragmentTime(start,speed,fall) : remaining*Range(.54f,1);
+                if (swept && settle)
+                {
+                    if (life<=elapsed) return;
+                    remaining = life;
+                }
                 if (elapsed>=life) continue;
                 drops[dropCount++] = new Drop {
                     origin=start, velocity=speed, radius=size, stretch=Range(.39f,1.23f),
-                    life=life, age=elapsed, settle=settle, released=settle, fall=fall
+                    life=life, age=elapsed, settle=settle, released=settle, fall=fall, swept=swept
                 };
             }
         }
@@ -1769,6 +1828,8 @@ namespace WhatWaterBecomes
                 if (f.age<f.life) sheets[n++] = f;
             }
             sheetCount = n;
+            // TouchDown supplies the fractional age of each new ripple.
+            JetStream.Advance(dt);
             n = 0;
             for (int i=0; i<dropCount; i++)
             {
@@ -1778,7 +1839,6 @@ namespace WhatWaterBecomes
                 else if (d.settle) TouchDown(d);
             }
             dropCount = n;
-            JetStream.Advance(dt);
         }
 
         void LateUpdate()

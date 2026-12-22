@@ -20,7 +20,7 @@ namespace WhatWaterBecomes
             public Vector3 origin, heading;
             public float curve, end, width, crest, tear;
             public int stream;
-            public bool torn;
+            public bool torn, swept;
             public RaycastHit hit;
 
             public Vector3 Point(float s) =>
@@ -98,7 +98,7 @@ namespace WhatWaterBecomes
             ref var p = ref history[head];
             float floor = Floor(origin+heading*range+Vector3.up*1.2f);
             p = new Parcel {
-                origin=origin, heading=heading, stream=stream,
+                origin=origin, heading=heading, stream=stream, swept=spinning,
                 curve=(range+origin.y-floor-ContactRadius)/(range*range)
             };
 
@@ -110,10 +110,10 @@ namespace WhatWaterBecomes
                          +.31f*Mathf.Sin(49*time+3.7f);
             p.crest = swell*Mathf.SmoothStep(.22f,1,(tide-.18f)*1.7f);
             p.width = Radius*Mathf.Clamp(1+.24f*p.crest+.10f*(tide-.5f),.74f,1.34f);
-            Trace(ref p);
             // Neighbouring launches diverge by (s + nozzle depth) * spread.
             // A whip-thin sheet breaks into independent tumbling drops.
             p.tear = Mathf.Max(1.3f,(4.82f+.66f*swell)/Mathf.Max(.01f,spread)-.68f);
+            Trace(ref p);
             if (p.tear>p.end-.48f) p.tear = float.PositiveInfinity;
         }
 
@@ -145,6 +145,9 @@ namespace WhatWaterBecomes
             var start = p.origin;
             for (int i=0; i<chords+2; i++)
             {
+                // The separated spray traces its own flight. Keep a full
+                // contact radius past the break for nearby walls and steps.
+                if (p.swept && step*i>=p.tear+ContactRadius) break;
                 var next = p.Point(step*(i+1));
                 var delta = next-start;
                 float span = delta.magnitude;
@@ -171,7 +174,7 @@ namespace WhatWaterBecomes
         {
             var velocity = Horizontal*(p.heading+Vector3.up*(1-2*p.curve*s));
             spray.TearJet(p.Point(s),velocity,p.curve*Horizontal*Horizontal,
-                          (p.end-s)/Horizontal,elapsed,radius);
+                          (p.end-s)/Horizontal,elapsed,radius,p.swept);
         }
 
         // A dash can snap the nozzle away in a single frame. Let the
@@ -203,6 +206,7 @@ namespace WhatWaterBecomes
                 if (p.stream!=stream) break;
                 if (s>=p.end || s>=p.tear) continue;
                 float travel = Horizontal*WaterSpin.Period*(.38f+.07f*p.crest);
+                p.swept = true;
                 p.tear = Mathf.Min(p.tear,s+Mathf.Min(travel,.8f*(p.end-s)));
             }
         }
