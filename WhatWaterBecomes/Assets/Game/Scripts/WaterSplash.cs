@@ -109,6 +109,11 @@ namespace WhatWaterBecomes
         readonly DashRelease[] releases = new DashRelease[19+37];
         int pending;
         float lastDash, dashVolume = -1;
+        readonly DashWave[] dashWaves = new DashWave[3];
+        int dashWaveCount;
+        Vector3 dashCenter, dashBack;
+        float dashFloor, nextSpray, sprayAngle;
+        int sprayIndex;
 
         struct Spray
         {
@@ -228,6 +233,7 @@ namespace WhatWaterBecomes
             // A new input cuts the remaining necks. Never redirect an
             // earlier burst or clear particles which are still in flight.
             CutJets();
+            pending = 0;
             previousPhase = 0;
             float offset = Range(0,1), wind = Range(-1.8f,1.8f);
             float cross = Range(0,2*Mathf.PI);
@@ -305,7 +311,9 @@ namespace WhatWaterBecomes
         // A transverse split keeps both drops on the same vertical arc.
         void Satellite(Drop parent, Vector3 scatter)
         {
-            if (dropCount>=MaxDrops) return;
+            // During a chain of dashes with the jet running, leave room
+            // for primary drops from the body, the next wave and impacts.
+            if (dropCount>=MaxDrops || (dashWaveCount>0 && dropCount>=MaxDrops*2/3)) return;
             float split = parent.life*Range(.16f,.37f);
             drops[dropCount++] = new Drop {
                 origin = parent.origin+Offset(parent.velocity,split), radius = .43f*parent.radius,
@@ -837,7 +845,7 @@ namespace WhatWaterBecomes
 
         // Set the water budget and the breakup pattern once per stroke.
         // A new stroke replaces only the pending releases, never live spray.
-        public void BeginDash(LiquidSurface surface)
+        public void BeginDash(LiquidSurface surface, Vector3 center, Vector3 forward, float floor, float dt)
         {
             // Skip the neighbourhood of the previous volume on held Shift.
             dashVolume = dashVolume<0 ? Range(0,1) : Mathf.Repeat(dashVolume+Range(.23f,.77f),1);
@@ -876,6 +884,58 @@ namespace WhatWaterBecomes
                     kick = new Vector3(speed*Mathf.Cos(angle),speed*Mathf.Sin(angle),-Range(.6f,6.3f))
                 };
             }
+            dashCenter = center;
+            dashBack = -forward;
+            dashFloor = floor;
+            nextSpray = 0;
+            sprayIndex = 0;
+            sprayAngle = Range(0,2*Mathf.PI);
+            if (dashWaveCount==dashWaves.Length)
+            {
+                dashWaveCount--;
+                System.Array.Copy(dashWaves,1,dashWaves,0,dashWaveCount);
+            }
+            var wave = new DashWave(center,forward,floor,sprayAngle,dt);
+            dashWaves[dashWaveCount++] = wave;
+            wave.Break(this,edgeRing);
+        }
+
+        // The moving shoulders keep shedding water after the big jets
+        // separate. Distribute releases through each frame, including the
+        // first and last steps, then fan sideways as the water rebounds.
+        public void DashSpray(Vector3 center, float floor, float dt, float recovery)
+        {
+            if (recovery>=0) pending = 0;
+            var side = Vector3.Cross(dashBack,Vector3.up);
+            float end = dt-Mathf.Max(0,recovery-WaterPlayer.DashSettleTime);
+            while (nextSpray<end)
+            {
+                float age = dt-nextSpray;
+                float t = nextSpray/dt;
+                float exit = recovery-age;
+                float brake = Ease(-.054f,.04f,exit);
+                float burst = LiquidSurface.Pulse(-.055f,.012f,.115f,exit);
+                float fade = 1-Ease(.098f,WaterPlayer.DashSettleTime,exit);
+                var source = Vector3.Lerp(dashCenter,center,t);
+                float ground = Mathf.Lerp(dashFloor,floor,t);
+                sprayAngle += Range(2.16f,2.65f);
+                var radial = side*Mathf.Cos(sprayAngle)+Vector3.up*(.76f*Mathf.Sin(sprayAngle)+.24f);
+                var origin = source+radial*Range(.61f,.85f)+dashBack*Range(.19f,.56f);
+                var kick = radial*(Range(4.6f,10.3f)*(.53f+.47f*fade+.22f*burst))
+                         + dashBack*Range(5,13)*(1-1.22f*brake)+Vector3.up*Range(.45f,3.4f);
+                bool launch = sprayIndex<9;
+                if (sprayIndex++%(launch ? 2 : 4)==0 && fade>.43f)
+                {
+                    var stem = kick*.21f-dashBack*(launch ? 13 : 4*(1-brake));
+                    Fling(origin,stem,kick,ground,Range(.084f,.14f)*fade,age,launch ? .62f : .86f);
+                    if (burst>.42f) Scatter(origin,kick,ground,age,6);
+                }
+                else Drip(origin,kick,ground,Range(.044f,.089f)*fade,-age,2-.97f*brake);
+                nextSpray += Mathf.Lerp(.004f,.018f,1-fade)+.003f*brake-.0037f*burst;
+            }
+            nextSpray -= end;
+            dashCenter = center;
+            dashFloor = floor;
         }
 
         // Follow the very same material point until it tears free. A slow
@@ -884,6 +944,9 @@ namespace WhatWaterBecomes
                          float dt, float phase)
         {
             if (dt<=0 || pending==0) return;
+            // Locate a cut at full speed, but let the strand carry only
+            // half that momentum so it pulls away from the passing body.
+            var carried = .5f*velocity;
             for (int i=pending-1; i>=0; i--)
             {
                 ref var e = ref releases[i];
@@ -906,8 +969,8 @@ namespace WhatWaterBecomes
                 if (e.heavy)
                 {
                     float retract = Ease(.51f,.70f,e.at);
-                    var tip = .084f*velocity+scatter;
-                    var stem = velocity*(Range(.49f,.83f)+.28f*retract)+Vector3.up*Range(-.24f,2.42f);
+                    var tip = .084f*carried+scatter;
+                    var stem = carried*(Range(.49f,.83f)+.28f*retract)+Vector3.up*Range(-.24f,2.42f);
                     // The snapped tip starts with a length of its own.
                     // Carry its two ends closer together in flight.
                     if (e.snap)
@@ -919,7 +982,7 @@ namespace WhatWaterBecomes
                           floorY,Range(.078f,.17f)*size*(1-.21f*retract),age,e.draw,
                           fragment:true,tailOffset:tail);
                 }
-                else Drip(origin,scatter+Range(.03f,.27f)*velocity,
+                else Drip(origin,scatter+Range(.03f,.27f)*carried,
                           floorY,Range(.024f,.073f)*size,-age,e.draw);
                 releases[i] = releases[--pending];
             }
@@ -1696,6 +1759,28 @@ namespace WhatWaterBecomes
             }
         }
 
+        void DrawDashWave(in DashWave wave, bool echo)
+        {
+            if (echo && wave.age<DashWave.EchoDelay) return;
+            int first = points.Count;
+            for (int j=0; j<FilmSides; j++)
+            {
+                var band = wave.Front(edgeRing[j],j*(2*Mathf.PI/FilmSides),wave.age,echo);
+                for (int k=0; k<Sides; k++)
+                {
+                    var section = circle[k];
+                    // Roll a round leading lip over a thin skirt trailing
+                    // towards the launch point so it reads even edge-on.
+                    float skirt = Mathf.Max(0,-section.x);
+                    float r = section.x-3.35f*skirt*skirt;
+                    float z = .87f*section.y-.47f*section.x+3.65f*skirt*skirt;
+                    points.Add(wave.Confine(band.point+band.width*(band.outward*r+band.forward*z)));
+                    uv.Add(new Vector2(4+.41f*section.x,band.foam*(.79f+.21f*section.y)));
+                }
+            }
+            JoinFront(first);
+        }
+
         void DrawShock(WallFilm film, bool echo)
         {
             float age = film.age-(echo ? .083f : 0);
@@ -1705,7 +1790,6 @@ namespace WhatWaterBecomes
             {
                 var dir = edgeRing[j];
                 var p = Front(film,j,age,echo,out float width,out float foam);
-                int a = first+j*Sides, b = first+(j+1)%FilmSides*Sides;
                 for (int k=0; k<Sides; k++)
                 {
                     // Stretch the back of each crest into a transparent skirt,
@@ -1716,6 +1800,18 @@ namespace WhatWaterBecomes
                     float z = p.z+width*(.78f*section.y+.16f*section.x-.56f*back);
                     points.Add(OnWall(film,p.x+dir.x*r,p.y+dir.y*r,Mathf.Max(.004f,z)));
                     uv.Add(new Vector2(4+.41f*section.x,foam*(.77f+.23f*section.y)));
+                }
+            }
+            JoinFront(first);
+        }
+
+        void JoinFront(int first)
+        {
+            for (int j=0; j<FilmSides; j++)
+            {
+                int a = first+j*Sides, b = first+(j+1)%FilmSides*Sides;
+                for (int k=0; k<Sides; k++)
+                {
                     int next = (k+1)%Sides;
                     Triangle(a+k,b+k,a+next);
                     Triangle(a+next,b+k,b+next);
@@ -1799,6 +1895,14 @@ namespace WhatWaterBecomes
             }
             ringCount = n;
             n = 0;
+            for (int i=0; i<dashWaveCount; i++)
+            {
+                var wave = dashWaves[i];
+                wave.age += dt;
+                if (wave.age<DashWave.Life) dashWaves[n++] = wave;
+            }
+            dashWaveCount = n;
+            n = 0;
             for (int i=0; i<filmCount; i++)
             {
                 var f = films[i];
@@ -1846,7 +1950,7 @@ namespace WhatWaterBecomes
             JetStream.Draw(clock);
             Wake.Advance(WaterMorph.FrameDelta);
             Wake.Draw(clock);
-            if (previousPhase>=1 && dropCount==0 && sheetCount==0 && filmCount==0 &&
+            if (previousPhase>=1 && dropCount==0 && sheetCount==0 && filmCount==0 && dashWaveCount==0 &&
                 strandCount==0 && ringCount==0 && fragmentCount==0)
             {
                 fineSpray.Draw();
@@ -1868,6 +1972,11 @@ namespace WhatWaterBecomes
             // Keep the 16-bit mesh safe even on a morph interrupted by a
             // landing. Reserve all live beads before optional surface detail.
             int room = MaxVertices-dropCount*SmallVerts;
+            for (int i=dashWaveCount-1; i>=0; i--)
+            {
+                if (points.Count+FilmSides*Sides<=room) DrawDashWave(dashWaves[i],false);
+                if (points.Count+FilmSides*Sides<=room) DrawDashWave(dashWaves[i],true);
+            }
             for (int i=filmCount-1; i>=0; i--)
             {
                 if (points.Count+FilmSides*Sides<=room) DrawShock(films[i],false);

@@ -44,7 +44,7 @@ namespace WhatWaterBecomes
         Vector2 orbit, goalOrbit, pitchLimits, lastPointer;
         float targetHeight, initialSize, terrainHeight;
         float simulationTime, zoom, goalZoom;
-        float lastFlight = -1, takeoff, launchTuck, launchGap, dashForm;
+        float lastFlight = -1, takeoff, launchTuck, launchGap, dashForm, dropOffset;
         WaterSpin spin;
         enum Button { None, Dash, Jump, Spin, Jet }
         Button hover;
@@ -223,13 +223,19 @@ namespace WhatWaterBecomes
                 else if (jumpPressed) SelectForm(Character);
                 spray.JetStream.Step(dt);
                 spin.Step(spinPressed,dt,bounce.Tempo);
+                // Remember the body before Move. A single slow frame can
+                // already carry it several metres past the launch wave.
+                Vector3 start = transform.position-Vector3.up*dropOffset;
                 player.Step(Form==Character,dt,movement,jumpPressed,dashPressed,dashHeld,spray.JetStream,ref spin);
                 dashPressed = jumpPressed = spinPressed = jetPressed = false;
-                if (player.DashStarted) spray.BeginDash(surface);
-                if (player.DashStarted && surface.Flow.Active)
+                if (player.DashStarted)
                 {
-                    quickReturn = true;
-                    spray.CutJets();
+                    spray.BeginDash(surface,Chest(start),player.transform.forward,player.DashFloor,dt);
+                    if (surface.Flow.Active)
+                    {
+                        quickReturn = true;
+                        spray.CutJets();
+                    }
                 }
                 if (player.WallHit.energy>0) spray.Wall(player.WallHit,player.WallSurface);
             }
@@ -357,6 +363,12 @@ namespace WhatWaterBecomes
         static float CharacterScale(float weight) =>
             Mathf.SmoothStep(0,1,Mathf.InverseLerp(.27f,.98f,weight));
 
+        Vector3 Chest(Vector3 center)
+        {
+            var shape = properties.GetVector("_Shape");
+            return center+Vector3.up*(shape.w+shape.x*(1.12f-1.29f*shape.z)-.17f);
+        }
+
         void Advance(float dt)
         {
             simulationTime += dt;
@@ -367,8 +379,8 @@ namespace WhatWaterBecomes
             float phase = rushing ? player.DashProgress : 1;
             // A short wind-up, a sustained horizontal pull, then a quick
             // catch. The motor still moves on the first frame of input.
-            float sweep = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.045f,.386f,phase))
-                        * (1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.55f,.985f,phase)));
+            float sweep = Mathf.SmoothStep(0,1,Mathf.InverseLerp(.036f,.315f,phase))
+                        * (1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.574f,.975f,phase)));
             dashForm = Mathf.Max(sweep,dashForm-dt*14);
             // Once a landing has fed a full speed dash, finish in the wake.
             // Replaying the pool under a departing jet would snap the water back.
@@ -529,6 +541,19 @@ namespace WhatWaterBecomes
                     spray.Emit(flow,surface.Vertices,world,dt);
                 }
             }
+            float skin = gather*(1-Mathf.SmoothStep(0,1,(dashForm-.46f)/.34f));
+            if (whirl>0) skin = Mathf.Lerp(skin,1,spin.Rig);
+            // Only the free drop is shifted to plant its underside. Follow
+            // the chest back up as the standing body emerges from it.
+            dropOffset = plant*(1-skin);
+            if (player && dt>0 && Form==Character && player.DashExit-dt<WaterPlayer.DashSettleTime)
+            {
+                var center = Chest(transform.position);
+                if (dashForm>0)
+                    center = Vector3.Lerp(center,transform.TransformPoint(surface.DashCenter),jet*(1-whirl));
+                center.y -= dropOffset;
+                spray.DashSpray(center,player.FloorY,dt,player.DashExit);
+            }
             tuck *= 1-whirl;
             water.enabled = (showDrop || dashForm>0 || Form!=Character || flow.Active) && visibleCollapse<1;
             FrameView(dt,elevation);
@@ -548,8 +573,6 @@ namespace WhatWaterBecomes
             properties.SetFloat("_JumpTuck",tuck);
             properties.SetFloat("_DashForm",dashForm*(1-whirl));
             properties.SetFloat("_FootHeight",plant);
-            float skin = gather*(1-Mathf.SmoothStep(0,1,(dashForm-.46f)/.34f));
-            if (whirl>0) skin = Mathf.Lerp(skin,1,spin.Rig);
             PlaceFace(showDrop || returning,airborne || returning,tuck,skin,jet*(1-whirl),plant,visibleCollapse);
             contact?.Brace(properties,spray.JetStream.Open*skin*(1-tuck)*(1-whirl),t,dt);
             spray.JetStream.Pour(player,spin,properties,transform.position,dt);

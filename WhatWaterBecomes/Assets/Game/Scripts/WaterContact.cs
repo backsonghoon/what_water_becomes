@@ -100,7 +100,7 @@ namespace WhatWaterBecomes
         Quaternion chestRest;
         float brace, wrist, jetPhase, kick;
         float variation;
-        float ripplePhase, dashExit = 1, laggedStretch, followThrough;
+        float ripplePhase, laggedStretch, followThrough;
 
         void AddJoint(Transform bone, int side, float gain, float frequency, bool foot=false,
                       Matrix4x4 bind=default, float reach=0, float section=0)
@@ -323,20 +323,26 @@ namespace WhatWaterBecomes
             // Compression travels from the nose to the tail at the end of
             // a dash. On a collision the wall supplies the longitudinal stop.
             bool active = player.DashStep && player.DashProgress<1;
-            if (player.DashStep) dashExit = active ? 1 : 0;
-            else dashExit += dt;
+            float dashExit = player.DashExit;
             float phase = active ? player.DashProgress : 1;
-            float brace = LiquidSurface.Pulse(0,.103f,.226f,phase);
-            float drive = LiquidSurface.Pulse(.096f,.295f,.847f,phase);
-            float stop = active ? Mathf.SmoothStep(0,1,(phase-.728f)/.242f)
-                                : 1-Mathf.SmoothStep(0,1,dashExit/.092f);
-            float release = LiquidSurface.Pulse(.021f,.118f,.234f,dashExit)
-                         - .44f*LiquidSurface.Pulse(.189f,.268f,.382f,dashExit);
+            float brace = LiquidSurface.Pulse(0,.087f,.208f,phase);
+            float drive = Mathf.SmoothStep(0,1,(phase-.086f)/.18f)
+                        * (1-Mathf.SmoothStep(0,1,(phase-.57f)/.253f));
+            float stop = active ? Mathf.SmoothStep(0,1,(phase-.721f)/.245f)
+                                : 1-Mathf.SmoothStep(0,1,dashExit/.086f);
+            // The tail catches the nose, then the water pools low and
+            // springs up again with two successively smaller oscillations.
+            float release = LiquidSurface.Pulse(.018f,.099f,.188f,dashExit)
+                         - .46f*LiquidSurface.Pulse(.152f,.211f,.287f,dashExit)
+                         + .15f*LiquidSurface.Pulse(.261f,.313f,WaterPlayer.DashSettleTime,dashExit);
             float collision = energy*(1-Mathf.SmoothStep(0,1,wallAge/.21f));
-            float along = -.22f*brace+.35f*drive-.23f*stop*(1-collision)+.083f*release;
-            float stroke = -.23f*brace-.31f*drive+(.29f+.073f*collision)*stop-.164f*release;
+            float along = -.16f*brace+.48f*drive-.315f*stop*(1-collision)+.124f*release;
+            float stroke = -.355f*brace-.37f*drive+(.415f-.052f*collision)*stop-.275f*release;
+            // Let the tail catch up before the falling drop stretches out
+            // again. Yield to the landing cushion as the floor approaches.
+            float hold = .064f*lift*(1-Mathf.SmoothStep(0,1,(flight-.8f)/.2f));
             float takeover = active ? Mathf.SmoothStep(0,1,phase/.171f)
-                                    : 1-Mathf.SmoothStep(0,1,dashExit/.15f);
+                                    : 1-Mathf.SmoothStep(0,1,(dashExit-hold)/.15f);
             stretch = Mathf.Clamp(stretch*(1-takeover)+stroke,-.562f,.62f);
             // A new launch or impact absorbs the remaining spin recoil.
             stretch *= 1-.43f*spin.Amount;
@@ -356,7 +362,6 @@ namespace WhatWaterBecomes
                 tracking = false;
                 velocity = current = offset = rate = default;
                 dash = turn = energy = laggedStretch = followThrough = 0;
-                dashExit = 1;
                 skin.SetVector("_Shape",Vector4.zero);
                 skin.SetFloat("_DropTaper",0);
                 skin.SetVector("_LiquidMotion",Vector4.zero);
@@ -401,6 +406,9 @@ namespace WhatWaterBecomes
             float flight = jumping ? player.JumpProgress : -1;
             var shape = Shape(player,flight,dt,spin);
             skin.SetVector("_Shape",shape);
+            // In flight the visible torso is the free drop. Hand it the
+            // same strain as the rig without changing its ballistic spring.
+            if (flight>=0 && flight<1 && player.DashExit<WaterPlayer.DashSettleTime) bounce.Stretch = shape.x;
             skin.SetFloat("_DropTaper",bounce.Taper);
             float lift = flight<0 ? 0 : Mathf.SmoothStep(0,1,(flight-.058f)/.11f)
                                         * (1-Mathf.SmoothStep(0,1,(flight-.17f)/.17f));

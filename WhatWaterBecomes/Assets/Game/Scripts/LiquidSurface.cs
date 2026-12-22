@@ -139,6 +139,7 @@ namespace WhatWaterBecomes
         }
 
         public Vector3 DashFace { get; private set; }
+        public Vector3 DashCenter { get; private set; }
         public Mesh Mesh { get; }
         public Vector3[] Vertices => vertices;
         public float Agitation { get; set; } = 1;
@@ -283,14 +284,19 @@ namespace WhatWaterBecomes
             float sink = Ease(0,.76f,amount);
             float crouch = Ease(.12f,.43f,amount)*(1-Ease(.49f,.78f,amount));
             float air = Ease(0,.72f,clearance);
-            var center = new Vector3(0,(-.36f+.28f*air)*sink-.22f*crouch,.16f*pull+.06f*crouch);
-            var axis = new Vector3(0,.083f*sink,-.96f-.235f*pull);
-            float height = .96f-.136f*pull-.21f*crouch;
-            float width = .96f+.094f*pull;
+            // Let the cheek lead. Most of the extra length comes from
+            // pulling the belly and tail back, thinning both cross axes.
+            float speed = pull*(1-Ease(.53f,.82f,progress));
+            var center = new Vector3(0,(-.39f+.31f*air)*sink-.22f*crouch,
+                                     .16f*pull+.06f*crouch-.23f*speed);
+            var axis = new Vector3(0,.083f*sink,-.96f-.235f*pull-.61f*speed);
+            float height = .96f-.136f*pull-.21f*crouch-.173f*speed;
+            float width = .96f+.094f*pull-.185f*speed;
+            DashCenter = center;
             transient[0] = center-axis;
             float back = pull*(.23f+.38f*dashVolume);
             transient[Top] = center+axis-Vector3.forward*back;
-            DashFace = transient[0]+new Vector3(0,.243f,-.05f);
+            DashFace = transient[0]+new Vector3(0,.243f-.065f*speed,-.05f-.061f*speed);
             int index = 1;
             for (int i=1; i<Rings; i++)
             {
@@ -302,6 +308,9 @@ namespace WhatWaterBecomes
                 float b = 1.81f*wave+.58f*Mathf.Cos(a);
                 var roll = new Vector4(Mathf.Sin(a),Mathf.Cos(a),Mathf.Cos(b),Mathf.Sin(b));
                 float churn = pull*Agitation*Ease(.13f,.5f,s)*r;
+                // Bias the volume towards the face, with a narrow waist
+                // that travels back down the drop as the nose brakes.
+                r *= 1+speed*(.22f-.46f*Ease(.19f,.78f,s));
                 origin.z -= back*Ease(.37f,.92f,s);
                 float web = .13f*churn*Ease(.45f,.78f,s);
                 origin.x += churn*.073f*Mathf.Sin(7*s-.57f*wave);

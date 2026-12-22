@@ -14,6 +14,8 @@ namespace WhatWaterBecomes
         [SerializeField, Min(1)] float gravity = 26;
 
         const float DashDuration = .26f;
+        const float DashTiles = 4;
+        internal const float DashSettleTime = .382f;
         const float RepeatDelay = .105f;
         const float CoyoteTime = .085f;
         const float JumpBuffer = .13f;
@@ -42,6 +44,11 @@ namespace WhatWaterBecomes
         internal bool JumpStarted { get; private set; }
         internal bool DashStarted { get; private set; }
         internal bool DashStep { get; private set; }
+        internal float DashFloor { get; private set; }
+
+        // Signed time from the stop, negative while approaching it. Drive
+        // the body and the spray from the same instant between frames.
+        internal float DashExit { get; private set; } = 1;
         internal float Turn { get; private set; }
         float dashProgress = 1;
         float verticalSpeed, launchSpeed;
@@ -170,7 +177,7 @@ namespace WhatWaterBecomes
             animationState = 0;
             WalkLift = 0;
             JumpProgress = -1;
-            dashProgress = 1;
+            dashProgress = DashExit = 1;
             queuedDash = tracingDash = DashStep = DashStarted = JumpStarted = false;
             repeat = jumpBuffer = grace = verticalSpeed = Turn = 0;
             blockedNormal = default;
@@ -252,7 +259,8 @@ namespace WhatWaterBecomes
         void BeginDash(Vector3 direction)
         {
             transform.rotation = Quaternion.LookRotation(direction);
-            dashTravel = direction*(2*TileSize);
+            dashTravel = direction*(DashTiles*TileSize);
+            DashFloor = FloorY;
             DashStarted = true;
             queuedDash = false;
             dashProgress = 0;
@@ -313,6 +321,33 @@ namespace WhatWaterBecomes
             return hits;
         }
 
+        // The court is rotated. The corners of its world bounds extend into
+        // empty space, so keep the capsule margin in the floor's own axes.
+        Vector3 LimitToField(Vector3 start, Vector3 next)
+        {
+            var field = ground.transform;
+            var bounds = ground.localBounds;
+            var scale = field.lossyScale;
+            float margin = motor.radius+.4f;
+            float x = bounds.extents.x-margin/Mathf.Abs(scale.x);
+            float z = bounds.extents.z-margin/Mathf.Abs(scale.z);
+            var to = field.InverseTransformPoint(next)-bounds.center;
+            if (Mathf.Abs(to.x)<=x && Mathf.Abs(to.z)<=z) return next;
+
+            float edgeX = Mathf.Clamp(to.x,-x,x), edgeZ = Mathf.Clamp(to.z,-z,z);
+            if (!DashStep) return next+field.TransformVector(edgeX-to.x,0,edgeZ-to.z);
+
+            // Stop the stroke at the first edge, without sliding a different
+            // distance along it depending on the length of the last frame.
+            var from = field.InverseTransformPoint(start)-bounds.center;
+            float tx = edgeX==to.x ? 1 : Mathf.InverseLerp(from.x,to.x,edgeX);
+            float tz = edgeZ==to.z ? 1 : Mathf.InverseLerp(from.z,to.z,edgeZ);
+            blockedNormal = tx<tz ? -Mathf.Sign(to.x)*field.right : -Mathf.Sign(to.z)*field.forward;
+            blockedHeight = float.PositiveInfinity;
+            dashProgress = 1;
+            return Vector3.Lerp(start,next,Mathf.Min(tx,tz));
+        }
+
         // WaterMorph passes one input sample before updating water and camera.
         // Horizontal dashes never reset the jump's vertical trajectory.
         internal void Step(bool playable, float dt, Vector3 movement, bool jumpPressed, bool dashPressed, bool dashHeld,
@@ -363,13 +398,16 @@ namespace WhatWaterBecomes
             DashStep = Dashing;
             var next = start;
             float speedFraction = 0;
+            float remaining = (1-dashProgress)*DashDuration;
             if (DashStep)
             {
                 float from = DashDistance(dashProgress);
-                dashProgress = Mathf.Min(1,dashProgress+dt/DashDuration);
+                dashProgress = dt+1e-6f>=remaining ? 1 : dashProgress+dt/DashDuration;
                 float step = DashDistance(dashProgress)-from;
                 next += dashTravel*step;
-                speedFraction = Mathf.Clamp01(dashTravel.magnitude*step/(dt*31.4f));
+                // Peak slope of DashDistance. Keep the wall response relative
+                // to the stroke even when the course tile size changes.
+                speedFraction = Mathf.Clamp01(step*DashDuration/(dt*1.572f));
             }
             else next += WalkTowards(movement,dt);
 
@@ -379,18 +417,7 @@ namespace WhatWaterBecomes
             if (jet.Firing)
                 next += jet.Reaction(this,spin,next-start,dt);
 
-            var bounds = ground.bounds;
-            float margin = motor.radius+.4f;
-            var intended = next;
-            next.x = Mathf.Clamp(next.x,bounds.min.x+margin,bounds.max.x-margin);
-            next.z = Mathf.Clamp(next.z,bounds.min.z+margin,bounds.max.z-margin);
-            if (DashStep && next!=intended)
-            {
-                // The field edge blocks repeats like a wall, but cannot be jumped.
-                blockedNormal = (next-intended).normalized;
-                blockedHeight = float.PositiveInfinity;
-                dashProgress = 1;
-            }
+            next = LimitToField(start,next);
             next.y += (verticalSpeed - .5f*gravity*dt)*dt;
             bool falling = !Grounded && verticalSpeed < 0;
             closing = 0;
@@ -400,7 +427,13 @@ namespace WhatWaterBecomes
             var delta = transform.position-start;
             Velocity = new Vector3(delta.x,0,delta.z)/dt;
             if (closing>0) HitWall(speedFraction);
-            if (DashStep && !Dashing) repeat = RepeatDelay;
+            if (DashStep && !Dashing)
+            {
+                repeat = RepeatDelay;
+                DashExit = closing>0 ? 0 : Mathf.Max(0,dt-remaining);
+            }
+            else if (Dashing) DashExit = dt-remaining;
+            else DashExit = playable ? Mathf.Min(1,DashExit+dt) : 1;
             bool below = (hits & CollisionFlags.Below)!=0;
             if (!below) Support = null;
             // Only one step crosses the floor, including on a ledge drop

@@ -17,7 +17,9 @@ namespace WhatWaterBecomes
 
         const float ReferenceSpeed = 9.26f;
         float strain, rate, loadTime, thrust, contactPressure;
-        public float Stretch { get; private set; }
+        // Display strain. The dash can override it after Advance without
+        // feeding a pose back into the spring's strain or velocity.
+        public float Stretch { get; set; }
         public float Taper { get; private set; }
         public float Pressure { get; private set; }
         public float Fall { get; private set; }
