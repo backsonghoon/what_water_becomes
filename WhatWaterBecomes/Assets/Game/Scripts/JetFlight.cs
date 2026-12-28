@@ -7,10 +7,12 @@ namespace WhatWaterBecomes
     internal sealed class JetFlight
     {
         public const float Radius = .77f;
-        const float Speed = 40.5f;
-        const float Horizontal = Speed*.70710678f;
+        const float RangeTiles = 4;
+        // Raise the exit speed with the reach to keep the time to impact.
+        const float Speed = 54;
+        public const float Horizontal = Speed*.70710678f;
         const float ContactRadius = .66f;
-        // At three tiles, neighbouring emissions are about 3 ms apart.
+        // At the course tile size, emissions are about 3 ms apart.
         // The extra history covers the last falling section beyond a ledge.
         const int Steps = 90, History = 128;
         public const int Capacity = History+2;
@@ -18,10 +20,12 @@ namespace WhatWaterBecomes
         struct Parcel
         {
             public Vector3 origin, heading;
-            public float curve, end, width, crest, tear;
+            public float curve, end, width, crest, tear, peel;
             public int stream;
             public bool torn, swept;
             public RaycastHit hit;
+
+            public Vector3 Velocity(float s) => Horizontal*(heading+Vector3.up*(1-2*curve*s));
 
             public Vector3 Point(float s) =>
                 origin+heading*s+Vector3.up*(s*(1-curve*s));
@@ -40,12 +44,11 @@ namespace WhatWaterBecomes
         readonly WaterSplash spray;
         public readonly Slice[] rows = new Slice[Capacity];
         public int Count { get; private set; }
-        public float Reach => range;
+        public float TileSize { get; private set; }
         public RaycastHit Ground { get; private set; }
         public RaycastHit Wall { get; private set; }
         public Vector3 GroundAxis { get; private set; }
         public Vector3 WallAxis { get; private set; }
-        public bool Pressurized { get; private set; }
         int head, count, stream;
         float spacing, range, remainder, seed;
         Vector3 lastMouth, lastHeading;
@@ -53,10 +56,11 @@ namespace WhatWaterBecomes
 
         public JetFlight(WaterSplash spray) => this.spray = spray;
 
-        public void Begin(float reach)
+        public void Begin(float tile)
         {
             spinning = false;
-            range = reach;
+            TileSize = tile;
+            range = RangeTiles*tile;
             spacing = range/Steps;
             // Start the leading hemisphere inside the mouth.
             remainder = spacing-Radius*Horizontal/Speed;
@@ -86,7 +90,7 @@ namespace WhatWaterBecomes
 
         // Freeze the trajectory at launch. In horizontal distance s a
         // 45-degree ballistic trajectory is y = y0 + s - k*s². Choose k
-        // so the leading surface just reaches the ground three tiles out.
+        // so the leading surface reaches the ground at the requested range.
         void Launch(Vector3 origin, Vector3 heading, float time)
         {
             float spread = count>0 && history[head].stream==stream ?
@@ -102,19 +106,23 @@ namespace WhatWaterBecomes
                 curve=(range+origin.y-floor-ContactRadius)/(range*range)
             };
 
-            // A slow change of pressure carries short, uneven crests with
-            // it. These values travel with the water, even after a turn.
-            float tide = Mathf.PerlinNoise(seed,time*1.56f);
-            float phase = 27*time+1.34f*Mathf.Sin(6.3f*time+seed);
-            float swell = Mathf.Sin(phase)+.45f*Mathf.Sin(1.86f*phase+seed)
-                         +.31f*Mathf.Sin(49*time+3.7f);
-            p.crest = swell*Mathf.SmoothStep(.22f,1,(tide-.18f)*1.7f);
-            p.width = Radius*Mathf.Clamp(1+.24f*p.crest+.10f*(tide-.5f),.74f,1.34f);
+            // A surge has a broad shoulder and smaller, faster ripples.
+            // Sample once at emission so a turn cannot move an old crest.
+            float tide = Mathf.PerlinNoise(seed,time*3.2f);
+            float phase = 51*time+1.12f*Mathf.Sin(9.4f*time+seed);
+            float swell = Mathf.Sin(phase)+.48f*Mathf.Sin(1.73f*phase+seed)
+                         +.29f*Mathf.Sin(127*time+3.7f);
+            p.crest = swell*Mathf.Lerp(.62f,1.11f,tide);
+            p.width = Radius*Mathf.Clamp(.97f+.26f*p.crest+.14f*(tide-.5f),.66f,1.35f);
             // Neighbouring launches diverge by (s + nozzle depth) * spread.
             // A whip-thin sheet breaks into independent tumbling drops.
             p.tear = Mathf.Max(1.3f,(4.82f+.66f*swell)/Mathf.Max(.01f,spread)-.68f);
             Trace(ref p);
             if (p.tear>p.end-.48f) p.tear = float.PositiveInfinity;
+            // Spin has its own whole-column breakup. On a steady stream,
+            // release just the outer edge, at a different point per parcel.
+            if (!spinning && p.tear>p.end && p.end>1.5f)
+                p.peel = spray.Range(.48f,.73f*p.end);
         }
 
         // Even a nearly tangential shot can start with the sphere over
@@ -172,8 +180,7 @@ namespace WhatWaterBecomes
 
         void Scatter(in Parcel p, float s, float elapsed, float radius)
         {
-            var velocity = Horizontal*(p.heading+Vector3.up*(1-2*p.curve*s));
-            spray.TearJet(p.Point(s),velocity,p.curve*Horizontal*Horizontal,
+            spray.TearJet(p.Point(s),p.Velocity(s),p.curve*Horizontal*Horizontal,
                           (p.end-s)/Horizontal,elapsed,radius,p.swept);
         }
 
@@ -254,7 +261,6 @@ namespace WhatWaterBecomes
         void Sample(Vector3 mouth, Vector3 heading, float advance)
         {
             Wall = Ground = default;
-            Pressurized = false;
             var aim = (heading+Vector3.up)*.70710678f;
             // Seat the open seam well inside the bowl, even while both
             // body meshes contract during a change of form. The water
@@ -275,7 +281,7 @@ namespace WhatWaterBecomes
                 };
                 return;
             }
-            bool gap = false, attached = true;
+            bool gap = false;
             int last = stream;
             for (int i=0; i<count; i++)
             {
@@ -283,7 +289,13 @@ namespace WhatWaterBecomes
                 float s = remainder+i*spacing;
                 bool ended = s>=p.end;
                 bool split = gap || p.stream!=last;
-                if (split) attached = false;
+                if (p.peel>0 && s>=p.peel && !p.swept)
+                {
+                    float at = p.peel;
+                    p.peel = 0;
+                    spray.PeelJet(p.Point(at),p.Velocity(at),p.curve*Horizontal*Horizontal,p.width,
+                                  (p.end-at)/Horizontal,(s-at)/Horizontal);
+                }
                 if (s>=p.tear)
                 {
                     if (!p.torn)
@@ -296,7 +308,7 @@ namespace WhatWaterBecomes
                 }
                 if (ended)
                 {
-                    // Pressure and spray belong to the water arriving now,
+                    // Impacts belong to the water arriving now,
                     // never to a ray from the current head pose.
                     if ((!split || s-p.end<advance) && p.hit.collider)
                     {
@@ -309,7 +321,6 @@ namespace WhatWaterBecomes
                         {
                             Wall = p.hit;
                             WallAxis = p.heading;
-                            Pressurized = attached;
                         }
                     }
                     if (split) continue;
@@ -319,15 +330,15 @@ namespace WhatWaterBecomes
                 var flow = p.heading+Vector3.up*(1-2*p.curve*s);
                 // Never skin across a gap left by a wall or a sudden change
                 // of floor height. The older water keeps flying on its own.
-                if ((point-rows[Count-1].center).sqrMagnitude>2.25f)
-                {
-                    split = true;
-                    attached = false;
-                }
+                if ((point-rows[Count-1].center).sqrMagnitude>2.25f) split = true;
                 var row = new Slice {
                     center=point, flow=flow, radius=Mathf.Lerp(Radius,p.width,Mathf.SmoothStep(0,1,s/.82f)),
                     distance=s, crest=p.crest, split=split
                 };
+                // Leave a progressively smaller core as the outer films spread.
+                row.radius *= 1-.23f*Mathf.SmoothStep(0,1,s/(.74f*range));
+                if (p.hit.collider && p.end-s<ContactRadius)
+                    row.radius = Mathf.Max(row.radius,ContactRadius-.22f*(p.end-s));
                 row.radius *= Mathf.SmoothStep(.45f,1,(p.tear-s)/.86f);
                 if (p.hit.collider && Mathf.Abs(p.hit.normal.y)<=.64f)
                 {

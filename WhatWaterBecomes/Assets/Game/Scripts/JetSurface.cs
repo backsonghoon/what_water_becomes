@@ -8,6 +8,7 @@ namespace WhatWaterBecomes
     internal sealed class JetSurface
     {
         const int Sides = 24, Cap = 8;
+        const int Folds = 8, FoldSides = 8;
         const int Across = 56, Down = 24, Rings = 10;
         const float PulseLife = .51f, PulseSpacing = .1f;
         const int Pulses = 1+(int)(PulseLife/PulseSpacing), Rays = 120, Bands = 8;
@@ -17,6 +18,7 @@ namespace WhatWaterBecomes
         // A single detached slice needs two short caps. Longer spans
         // share that budget and the main stream gets a full rounded nose.
         const int Capacity = JetFlight.Capacity*(5*Sides+2)+2*Cap*Sides
+                           +JetFlight.Capacity*Folds*FoldSides
                            +(Across+1)*(Down+1)+Across*(Rings+1)+Pulses*Rays*(Bands+1)
                            +Splashes*SplashRays*(SplashBands+1)
                            +Plumes*2*(Width+1)*(Height+1);
@@ -129,7 +131,7 @@ namespace WhatWaterBecomes
             // Pick a profile once per impact. Small follow-up ripples can
             // catch a slower front without flickering between frames.
             wave.power = fresh ? spray.Range(.87f,1) : spray.Range(.55f,.94f);
-            wave.reach = jet.Reach*spray.Range(.71f,.91f);
+            wave.reach = jet.TileSize*spray.Range(2.13f,2.73f);
             wave.width = spray.Range(.32f,.53f);
             TraceShore(wave,1.4f);
             interval = spray.Range(.14f,.41f);
@@ -259,34 +261,26 @@ namespace WhatWaterBecomes
             return point+n*Mathf.Max(0,wall.w-Vector3.Dot(point,n));
         }
 
-        // Integrate the inverse flow speed. Half the texture distance per
-        // metre gives twice the speed up to mid-flight. Ease back to 1:1
-        // without scaling time by position (which would shear with uptime).
-        float FlowDistance(float distance)
-        {
-            if (distance<=0) return distance;
-            float tail = distance-.5f*jet.Reach;
-            float ramp = .16f*jet.Reach;
-            float u = Mathf.Clamp01(tail/ramp);
-            return .5f*distance+.25f*ramp*u*u+.5f*Mathf.Max(0,tail-ramp);
-        }
-
         void Ring(in JetFlight.Slice row, float angle, float clock, float froth, bool join)
         {
             float scale = Mathf.Cos(angle);
             var along = Vector3.Cross(row.side,row.up);
             var center = row.spine+along*(row.radius*Mathf.Sin(angle));
-            float travel = FlowDistance(row.distance);
-            float phase = 2.94f*travel-48*clock;
-            if (angle!=0) travel = FlowDistance(row.distance+angle*row.radius);
-            float foam = .32f+froth+.17f*row.crest+.13f*Mathf.Sin(phase);
-            float billow = Mathf.SmoothStep(0,1,row.distance/.86f)*scale*(.033f+.031f*Mathf.Abs(row.crest));
+            // The outside of the jet rolls more slowly than the water
+            // beneath it. Break up the silhouette without steering the arc.
+            float travel = row.distance+angle*row.radius;
+            float run = clock*JetFlight.Horizontal;
+            float roll = 1.39f*(row.distance-.88f*run);
+            float ripple = 2.54f*(row.distance-.74f*run);
+            float free = Mathf.SmoothStep(0,1,row.distance/1.13f)*scale;
+            float foam = .35f+froth+.19f*row.crest+.12f*Mathf.Sin(roll);
+            float billow = free*(.076f+.025f*Mathf.Abs(row.crest));
             int ring = points.Count;
             for (int j=0; j<Sides; j++)
             {
                 float theta = j*(2*Mathf.PI/Sides);
-                float wave = Mathf.Sin(3*theta+.56f*phase)+.72f*Mathf.Sin(6*theta-.44f*phase)
-                           + .55f*Mathf.Cos(10*theta+.34f*phase);
+                float wave = Mathf.Sin(theta+roll)+.86f*Mathf.Sin(3*theta-.78f*roll)
+                           + .69f*Mathf.Sin(5*theta+ripple)+.44f*Mathf.Cos(9*theta-.81f*ripple);
                 var v = circle[j]*scale;
                 var normal = row.side*v.x+row.up*v.y;
                 points.Add(Clip(center+normal*(row.radius*(1+billow*wave)),row.wall));
@@ -303,13 +297,65 @@ namespace WhatWaterBecomes
             int pole = points.Count;
             var along = Vector3.Cross(row.side,row.up);
             points.Add(Clip(row.spine+along*(direction*row.radius),row.wall));
-            uv.Add(new Vector2(FlowDistance(row.distance+direction*.5f*Mathf.PI*row.radius),0));
+            uv.Add(new Vector2(row.distance+direction*.5f*Mathf.PI*row.radius,0));
             flow.Add(new Vector2(0,.86f));
             for (int j=0; j<Sides; j++)
             {
                 faces[indices++] = (ushort)(ring+j);
                 faces[indices++] = (ushort)(ring+(j+Sides+direction)%Sides);
                 faces[indices++] = (ushort)pole;
+            }
+        }
+
+        // Slower films roll off the core and pull apart towards the end of
+        // the arc. Keep their tips inside the water at a split or impact.
+        void Films(int start, int end, float travel)
+        {
+            if (end-start<6) return;
+            for (int j=0; j<Folds; j++)
+            {
+                float seed = j*2.4f;
+                float slip = travel*(.83f+.12f*Mathf.Sin(seed));
+                bool join = false;
+                for (int k=start; k<=end; k++)
+                {
+                    ref var row = ref jet.rows[k];
+                    float s = row.distance-slip;
+                    float fold = Mathf.Sin(1.53f*s+seed)+.52f*Mathf.Sin(2.61f*s-1.7f*seed);
+                    float edge = Mathf.Min(k-start,end-k);
+                    float lift = Mathf.SmoothStep(0,1,.54f+.49f*fold)*Mathf.SmoothStep(0,1,edge/5);
+                    if (lift<.18f || row.stretch<.55f)
+                    {
+                        join = false;
+                        continue;
+                    }
+                    float curl = Mathf.Sin(.91f*s+2*seed);
+                    float spread = Mathf.SmoothStep(0,1,row.distance/(2.7f*jet.TileSize));
+                    float angle = j*(2*Mathf.PI/Folds)+.26f*curl+.074f*fold;
+                    var dir = new Vector2(Mathf.Cos(angle),Mathf.Sin(angle));
+                    var radial = row.side*dir.x+row.up*dir.y;
+                    var across = row.up*dir.x-row.side*dir.y;
+                    float radius = Mathf.Lerp(row.radius,JetFlight.Radius*row.stretch,.59f*lift);
+                    float chop = Mathf.Sin(3.8f*s+seed+curl);
+                    float depth = .54f+lift*(.43f+.25f*spread+.11f*curl+.067f*chop);
+                    float width = radius*(.063f+lift*(.49f+.13f*curl-.12f*chop));
+                    int ring = points.Count;
+                    for (int i=0; i<FoldSides; i++)
+                    {
+                        var v = circle[i*(Sides/FoldSides)];
+                        float ridge = .21f*v.x-.26f*v.y*v.y+.18f*chop*v.y;
+                        var p = row.spine+radial*(radius*depth+width*ridge)+across*(width*v.y);
+                        points.Add(Clip(p,row.wall));
+                        // Share the fraying edges of the wall splash. Here
+                        // the foam travels along the film instead of rising.
+                        uv.Add(new Vector2(seed+.38f*v.y+.086f*v.x+.051f*fold,.31f*s+.13f*curl));
+                        flow.Add(new Vector2(.75f*lift,5.51f+.47f*Mathf.Abs(v.y)));
+                        if (!join) continue;
+                        int next = (i+1)%FoldSides;
+                        Quad(ring-FoldSides+i,ring-FoldSides+next,ring+i,ring+next);
+                    }
+                    join = true;
+                }
             }
         }
 
@@ -335,6 +381,7 @@ namespace WhatWaterBecomes
                 for (int k=1; k<caps; k++) Ring(jet.rows[end],step*k,clock,.36f,true);
                 Pole(jet.rows[end],points.Count-Sides,1);
                 if (start>0) Pole(jet.rows[start],ring,-1);
+                Films(Mathf.Max(start,2),end,clock*JetFlight.Horizontal);
                 start = end+1;
             }
         }
@@ -561,7 +608,7 @@ namespace WhatWaterBecomes
             mesh.RecalculateNormals();
             mesh.RecalculateBounds();
             properties.SetFloat("_Clock",clock);
-            properties.SetFloat("_JetMidpoint",FlowDistance(.5f*jet.Reach));
+            properties.SetFloat("_JetTravel",clock*JetFlight.Horizontal);
             display.SetPropertyBlock(properties);
         }
     }

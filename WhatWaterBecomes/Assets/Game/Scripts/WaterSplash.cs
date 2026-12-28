@@ -58,7 +58,7 @@ namespace WhatWaterBecomes
             public Vector3 origin, velocity, neck;
             public float age, life, radius, stretch;
             public float air;
-            public float fall; // half the launch gravity for water shed in a turn
+            public float fall; // half the launch gravity for ballistic spray
             public bool settle, released, swept;
         }
         // Two material points leave the crest with different velocities.
@@ -1381,6 +1381,36 @@ namespace WhatWaterBecomes
                 drops[dropCount++] = drop;
             }
             sheets[sheetCount++] = fan;
+        }
+
+        // A stretched piece of the rim and its thinner spray leave together.
+        // They inherit the arc's velocity and gravity, then slip apart. Fade
+        // into the impact before the leading bead can cross the hit plane.
+        internal void PeelJet(Vector3 center, Vector3 velocity, float fall, float width,
+                              float remaining, float elapsed)
+        {
+            float life = Mathf.Min(.145f,.85f*remaining-.014f);
+            if (draining || life<=elapsed || dropCount>=MaxDrops) return;
+            var along = velocity.normalized;
+            var side = Vector3.Cross(Vector3.up,along).normalized;
+            float a = Range(0,2*Mathf.PI);
+            var radial = side*Mathf.Cos(a)+Vector3.Cross(along,side)*Mathf.Sin(a);
+            var tangent = Vector3.Cross(along,radial);
+            var root = center+radial*(width*Range(.81f,1.01f));
+            var carry = velocity*Range(.83f,.99f)+radial*Range(1.8f,4.7f);
+            int count = 1+Mathf.RoundToInt(Range(1,4)*JetDetail);
+            for (int i=0; i<count && dropCount<MaxDrops; i++)
+            {
+                bool heavy = i==0;
+                var slip = heavy ? Vector3.zero :
+                    tangent*Range(-2.7f,2.7f)+radial*Range(.5f,3.2f)-along*Range(1,7);
+                drops[dropCount++] = new Drop {
+                    origin=root, velocity=carry+slip, fall=fall, released=heavy,
+                    radius=heavy ? width*Range(.13f,.245f) : Range(.018f,.059f),
+                    age=elapsed, life=life*Range(.74f,1), air=Range(.47f,.94f),
+                    stretch=Range(1.6f,4.4f)
+                };
+            }
         }
 
         // Nearby launches share a burst, not a landing radius. Vary the

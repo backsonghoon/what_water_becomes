@@ -226,7 +226,7 @@ namespace WhatWaterBecomes
                 // Remember the body before Move. A single slow frame can
                 // already carry it several metres past the launch wave.
                 Vector3 start = transform.position-Vector3.up*dropOffset;
-                player.Step(Form==Character,dt,movement,jumpPressed,dashPressed,dashHeld,spray.JetStream,ref spin);
+                player.Step(Form==Character,dt,movement,jumpPressed,dashPressed,dashHeld,ref spin);
                 dashPressed = jumpPressed = spinPressed = jetPressed = false;
                 if (player.DashStarted)
                 {

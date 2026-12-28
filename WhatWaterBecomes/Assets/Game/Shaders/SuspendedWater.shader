@@ -58,7 +58,7 @@ Shader "What Water Becomes/Suspended Water"
                 float3 _JetAim;   // pitched launch axis shared with the fluid
                 float _JawStrain;  // signed squeeze and rebound at launch
                 float3 _JetLoad;   // bracing weight, travelling phase, pressure pulse
-                float _JetMidpoint; // halfway to the target, in flow coordinates
+                float _JetTravel; // horizontal distance travelled at launch speed
             CBUFFER_END
 
             struct WaterPoint
@@ -818,9 +818,9 @@ Shader "What Water Becomes/Suspended Water"
                 return half4(lerp(clear,water,strength*(.19+.31*swell+.24*crest)),1);
             }
 
-            // Foam gathers on the ridges of the reflected fan. Leave the
-            // valleys blue so the split tips read against both sky and wall.
-            half4 wallSpray(WaterPoint i, float3 n, float3 v, float2 uv, float projection)
+            // Foamy films on the free jet and the reflected wall fan share
+            // the same thin, broken rim. Keep the valleys blue.
+            half4 sprayFilm(WaterPoint i, float3 n, float3 v, float2 uv, float projection)
             {
                 float energy = i.surf.x;
                 float u = i.surf.y-5.;
@@ -860,13 +860,13 @@ Shader "What Water Becomes/Suspended Water"
                 {
                     if (_Spray>3.5)
                     {
-                        if (i.surf.y>4.5) return wallSpray(i,smoothN,v,uv,projection);
+                        if (i.surf.y>4.5) return sprayFilm(i,smoothN,v,uv,projection);
                         if (i.surf.y>3.5) return lakeWave(i,smoothN,v,uv,projection);
                         // Advect narrow glints and white water along the
                         // stream, then down the fan and across its foot.
                         bool curtain = i.surf.y>1.5;
                         float time = _Clock*(curtain ? 1. : 2.);
-                        float s = i.label.x-time*(curtain ? 4.6 : 8.3);
+                        float s = curtain ? i.label.x-4.6*time : .55*(i.label.x-_JetTravel);
                         float transverse = curtain ? i.label.y : i.label.y+.62*i.surf.x;
                         float air = curtain ? saturate(i.surf.y-2) : i.surf.y;
                         float2 p = float2(.117*s,.85*transverse+.063*sin(1.7*s+transverse*4.));
@@ -894,9 +894,11 @@ Shader "What Water Becomes/Suspended Water"
                         }
                         else
                         {
-                            float outlet = i.label.x/_JetMidpoint;
-                            float pressure = (1-cap)*(1-smoothstep(.28,1.36,outlet));
-                            c = outletWater(c,section,s,pressure,detail.xy);
+                            // Faster aerated streaks overtake the surface
+                            // highlights all the way to the splash.
+                            float inner = .47*(i.label.x-1.29*_JetTravel);
+                            float pressure = (1-cap)*(.45+.65*air);
+                            c = outletWater(c,section,inner,pressure,detail.xy);
                             c *= lerp(float3(.16,.27,.41),1.,smoothstep(-.59,.07,i.label.x));
                         }
                         return half4(c,1);

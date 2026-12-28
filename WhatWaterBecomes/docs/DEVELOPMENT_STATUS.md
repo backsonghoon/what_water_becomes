@@ -1,5 +1,21 @@
 # 개발 상태
 
+## 2026-12-28 쭈디의 2번 물줄기 사거리와 벽 반동
+
+- [WaterJet](../Assets/Game/Scripts/WaterJet.cs)에서 바닥 타일 크기를 [JetFlight](../Assets/Game/Scripts/JetFlight.cs)에 전달한다. 장애물이 없는 평지에서 입부터 착수점까지 수평 거리를 3칸에서 4칸으로 늘렸다. 현재 타일은 한 칸에 2.6유닛이다. 발사 각도는 45도로 유지하고 초기 속도는 초당 40.5유닛에서 54유닛으로 높였다. 2번 입력 후 첫 착수까지 약 0.4초가 걸린다. 중간에 벽이나 단차가 있으면 물이 먼저 닿는 곳에서 터진다.
+- [JetSurface](../Assets/Game/Scripts/JetSurface.cs)와 [SuspendedWater](../Assets/Game/Shaders/SuspendedWater.shader)에서 표면을 따라가는 반사광보다 안쪽의 흰 물살이 29% 빠르게 흐르게 했다. 입에서 나온 굵기 변화는 발사 방향을 따라 이동한다. 바깥쪽은 속도가 다른 얇은 물막으로 갈라지며 [WaterSplash](../Assets/Game/Scripts/WaterSplash.cs)에서 그 지점의 속도와 중력으로 물방울이 떨어져 나온다. 착수 파문의 반경은 기존 2.13~2.73칸을 유지했다.
+- [WaterPlayer](../Assets/Game/Scripts/WaterPlayer.cs)와 [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)에서 물줄기 충돌을 이동에 반영하던 경로를 없앴다. 벽에 부딪힌 물보라와 흘러내리는 물막, 몸으로 벽에 부딪히는 동작은 유지했다.
+- Unity 6000.7.0f1의 `InGameScene` 복제본에서 가상 키보드로 15·30·60·120fps 간격을 검사했다. 총 3,270프레임에서 숫자 2와 숫자패드 2를 64회 전환했고 누락은 없었다. 평지 사거리는 10.4유닛으로 최대 오차가 0.000006유닛 미만이었다. 정지 분사와 점프 중 벽 반동으로 인한 수평 이동은 0이었다. 벽을 향한 보행, 4칸 대시, 1번 회전과 분사 복귀, 종료 후 잔류도 검사했다. 별도 6개 거리·각도에서 벽을 향해 쏴도 밀리지 않았다.
+- 루프 안에서 물줄기와 충돌 메시의 정점 18,272,163개를 검사해 비정상 좌표가 없었다. 평지 분사와 파문 2개가 보일 때 이 Mac에서 `JetSurface.Draw` 120회 중앙값은 1.99ms였고 해당 스레드의 관리 힙 할당은 0바이트였다. 렌더링 전체나 기기 빌드 성능은 측정하지 않았다.
+- 촬영용 코드가 분사 전의 빈 발사 기록을 읽다 중단돼 검사 코드를 고쳤다. 확대 화면에서 물막 가장자리가 네모나게 보이는 문제는 단면과 텍스처 좌표를 수정하고 다시 확인했다. 저장소 밖의 `JJudy-WaterJet.mp4`는 3초부터 평지 전후, 5.5초부터 ¼배속 물살, 9.5초부터 벽 충돌 전후, 12초부터 이동과 회전을 보여 준다. 1600×900 60fps 960프레임의 누락과 중복이 없었다.
+- Unity CLI의 `script recompile_status`와 `console status`로 컴파일 성공과 오류·경고 0건을 확인했다. 물 셰이더 컴파일 메시지도 없었다. 원본 씬을 복원하고 임시 씬을 삭제했다. Unity Pipeline 1.0.1의 `connectivity.md`, `commands/`의 `editor-lifecycle-and-observability.md`, `scenes.md`, `assets-and-files.md`, `scripts.md`, `build-and-compilation.md`, `runtime.md`, `capture.md`를 참고했다.
+
+## 2026-12-23 쭈디의 기본 이동속도
+
+- [WaterPlayer](../Assets/Game/Scripts/WaterPlayer.cs)의 기본값과 [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 쭈디 이동속도를 초당 3.6유닛에서 7.2유닛으로 높였다. 대시 거리와 시간, 회전 속도는 유지했다.
+- Unity 6000.7.0f1의 임시 프리뷰 씬에서 `WalkTowards`가 1초 동안 반환하는 직진 이동량을 합산했다. 30·60·120fps 모두 약 3.6유닛에서 7.2유닛으로 늘었다. 컴파일에 성공했고 새 콘솔 오류와 경고는 없었다. Play Mode에서 충돌과 조작감은 확인하지 않았다.
+- Unity Pipeline 1.0.1의 `connectivity.md`와 `commands/`의 `editor-lifecycle-and-observability.md`, `scenes.md`, `scripts.md`, `build-and-compilation.md`, `runtime.md`를 참고했다.
+
 ## 2026-12-22 쭈디의 4칸 대시와 몸통에서 퍼지는 물파동
 
 - [WaterPlayer](../Assets/Game/Scripts/WaterPlayer.cs)에서 대시 거리를 바닥 타일 2칸에서 4칸으로 늘렸다. `InGameScene`에서는 5.2유닛에서 10.4유닛으로 바뀐다. 0.26초의 이동 시간과 키를 길게 누를 때의 반복 대기 0.105초를 유지했다. 벽과 필드 끝에서는 일찍 멈추며, 멈춘 시점을 기준으로 몸과 물보라의 반동을 함께 시작한다.

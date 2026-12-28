@@ -7,7 +7,7 @@ namespace WhatWaterBecomes
     {
         [SerializeField] Animator animator;
         [SerializeField] MeshRenderer ground;
-        [SerializeField, Min(0)] float speed = 3.6f;
+        [SerializeField, Min(0)] float speed = 7.2f;
         [SerializeField, Min(1), Tooltip("Turn speed in degrees per second before the reversal boost.")]
         float turnSpeed = 450;
         [SerializeField, Min(0)] float jumpHeight = 1.65f;
@@ -351,7 +351,7 @@ namespace WhatWaterBecomes
         // WaterMorph passes one input sample before updating water and camera.
         // Horizontal dashes never reset the jump's vertical trajectory.
         internal void Step(bool playable, float dt, Vector3 movement, bool jumpPressed, bool dashPressed, bool dashHeld,
-                           WaterJet jet, ref WaterSpin spin)
+                           ref WaterSpin spin)
         {
             var start = transform.position;
             landingAge += dt;
@@ -411,11 +411,8 @@ namespace WhatWaterBecomes
             }
             else next += WalkTowards(movement,dt);
 
-            // Both the mouth and the turning skin use the heading after
-            // steering. Keep recoil inside Move, including on stairs and in air.
+            // Turn the skin and mouth together after steering.
             if (spin.Amount>0) spin.Face(transform.right,dt);
-            if (jet.Firing)
-                next += jet.Reaction(this,spin,next-start,dt);
 
             next = LimitToField(start,next);
             next.y += (verticalSpeed - .5f*gravity*dt)*dt;

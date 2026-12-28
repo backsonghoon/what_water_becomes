@@ -7,12 +7,12 @@ namespace WhatWaterBecomes
     internal sealed class WaterJet
     {
         const float Windup = .11f, RestDepth = .84f;
-        const float StreamRate = 245;
+        const float StreamRate = 160;
         readonly WaterSplash spray;
         readonly Material water;
         JetFlight flight;
         JetSurface surface;
-        float aperture, strain, age, range;
+        float aperture, strain, age;
         float sprayCount, mouthCount, mouthAngle, spill;
         bool touching;
         Vector3 nozzle = new Vector3(0,1.08f,RestDepth);
@@ -37,8 +37,7 @@ namespace WhatWaterBecomes
             flight ??= new JetFlight(spray);
             surface ??= new JetSurface(spray,water,flight);
             Firing = true;
-            range = 3*tile;
-            flight.Begin(range);
+            flight.Begin(tile);
             age = 0;
             sprayCount = mouthCount = spill = 0;
         }
@@ -75,26 +74,6 @@ namespace WhatWaterBecomes
         {
             var turn = spin.Surface;
             return body.forward*turn.x+body.right*turn.y;
-        }
-
-        public Vector3 Reaction(WaterPlayer player, in WaterSpin spin, Vector3 move, float dt)
-        {
-            if (!wall || !flight.Pressurized || spin.Turning) return default;
-            var hit = flight.Wall;
-            var body = player.transform;
-            var axis = Aim(body,spin);
-            // An old tail hitting a wall behind a turning player cannot
-            // push the new stream. Only carry pressure through a connected jet.
-            float aligned = Mathf.SmoothStep(0,1,(Vector3.Dot(axis,flight.WallAxis)-.76f)/.21f);
-            float pressure = -Vector3.Dot(hit.normal,axis);
-            if (aligned<=0 || pressure<.06f) return default;
-            float advance = Vector3.Dot(move,axis);
-            float sweep = Mathf.Max(0,advance);
-            float distance = Vector3.Dot(body.position-hit.point,hit.normal)/pressure;
-            float excess = range+RestDepth+(advance>0 ? .11f : .25f)-distance;
-            float push = Mathf.Min(excess,dt*(advance>0 ? 2.35f : 3.7f)*(.45f+.55f*pressure));
-            push = Mathf.Max(push,-Mathf.Min(sweep,.24f*dt));
-            return -axis*(aligned*(sweep+push));
         }
 
         Vector3 Outlet(Transform body, Vector3 axis) =>
