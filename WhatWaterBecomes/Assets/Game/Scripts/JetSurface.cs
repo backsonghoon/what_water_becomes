@@ -270,8 +270,8 @@ namespace WhatWaterBecomes
             // beneath it. Break up the silhouette without steering the arc.
             float travel = row.distance+angle*row.radius;
             float run = clock*JetFlight.Horizontal;
-            float roll = 1.39f*(row.distance-.88f*run);
-            float ripple = 2.54f*(row.distance-.74f*run);
+            float roll = 1.39f*(row.distance-.88f*run)+row.bias.x;
+            float ripple = 2.54f*(row.distance-.74f*run)+.84f*row.crest-row.bias.y;
             float free = Mathf.SmoothStep(0,1,row.distance/1.13f)*scale;
             float foam = .35f+froth+.19f*row.crest+.12f*Mathf.Sin(roll);
             float billow = free*(.076f+.025f*Mathf.Abs(row.crest));
@@ -316,12 +316,16 @@ namespace WhatWaterBecomes
             {
                 float seed = j*2.4f;
                 float slip = travel*(.83f+.12f*Mathf.Sin(seed));
+                var side = circle[j*(Sides/Folds)];
                 bool join = false;
                 for (int k=start; k<=end; k++)
                 {
                     ref var row = ref jet.rows[k];
-                    float s = row.distance-slip;
-                    float fold = Mathf.Sin(1.53f*s+seed)+.52f*Mathf.Sin(2.61f*s-1.7f*seed);
+                    // Favour the side that carried more water out of the mouth.
+                    float lean = Vector2.Dot(row.bias,side);
+                    float s = row.distance-slip+.37f*lean+.22f*row.crest;
+                    float fold = .79f*Mathf.Sin(1.53f*s+seed)+.49f*Mathf.Sin(2.61f*s-1.7f*seed)
+                               + .86f*lean+.23f*row.crest;
                     float edge = Mathf.Min(k-start,end-k);
                     float lift = Mathf.SmoothStep(0,1,.54f+.49f*fold)*Mathf.SmoothStep(0,1,edge/5);
                     if (lift<.18f || row.stretch<.55f)

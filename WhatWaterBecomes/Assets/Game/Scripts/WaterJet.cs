@@ -205,7 +205,7 @@ namespace WhatWaterBecomes
             ref var row = ref flight.rows[2+Mathf.RoundToInt(u*(flight.Count-3))];
             float a = spray.Range(0,2*Mathf.PI);
             var outward = row.side*Mathf.Cos(a)+row.up*Mathf.Sin(a);
-            var root = row.center+outward*row.radius;
+            var root = row.spine+outward*row.radius;
             float floor = flight.Floor(root);
             float speed = end ? spray.Range(.6f,3.7f) : spray.Range(5,11);
             var velocity = row.flow*speed+outward*spray.Range(1.6f,end ? 5.7f : 4.4f);

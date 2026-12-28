@@ -22,7 +22,8 @@ namespace WhatWaterBecomes
             public Vector3 origin, heading;
             public float curve, end, width, crest, tear, peel;
             public int stream;
-            public bool torn, swept;
+            public Vector2 bias;
+            public bool torn, swept, burst;
             public RaycastHit hit;
 
             public Vector3 Velocity(float s) => Horizontal*(heading+Vector3.up*(1-2*curve*s));
@@ -35,6 +36,7 @@ namespace WhatWaterBecomes
         {
             public Vector3 center, spine, flow, side, up;
             public float distance, radius, crest, arc, stretch;
+            public Vector2 bias;
             public bool split;
             public Vector4 wall;
         }
@@ -51,6 +53,8 @@ namespace WhatWaterBecomes
         public Vector3 WallAxis { get; private set; }
         int head, count, stream;
         float spacing, range, remainder, seed;
+        float pulseStart, pulseEnd, nextBurst;
+        Vector3 previousLoad, load;
         Vector3 lastMouth, lastHeading;
         bool spinning;
 
@@ -65,6 +69,9 @@ namespace WhatWaterBecomes
             // Start the leading hemisphere inside the mouth.
             remainder = spacing-Radius*Horizontal/Speed;
             seed = spray.Range(0,100);
+            load = default;
+            pulseEnd = 0;
+            nextBurst = spray.Range(.32f,.68f);
         }
 
         // Several sheets can leave the lip in one frame. Sample the same
@@ -88,6 +95,23 @@ namespace WhatWaterBecomes
             return spray.Wake.Terrain.floor;
         }
 
+        // Interpolate between short, irregular changes of pressure at the
+        // lip. All the launches between two frames sample the same timeline.
+        Vector3 Pressure(float time)
+        {
+            if (time>=pulseEnd)
+            {
+                pulseStart = pulseEnd>0 ? pulseEnd : time;
+                pulseEnd = pulseStart+spray.Range(.035f,.079f);
+                previousLoad = load;
+                float angle = spray.Range(0,2*Mathf.PI);
+                var turn = new Vector2(Mathf.Cos(angle),Mathf.Sin(angle))*spray.Range(.35f,1);
+                load = new Vector3(turn.x,turn.y,spray.Range(-1.16f,1.31f));
+            }
+            float u = Mathf.SmoothStep(0,1,(time-pulseStart)/(pulseEnd-pulseStart));
+            return Vector3.Lerp(previousLoad,load,u);
+        }
+
         // Freeze the trajectory at launch. In horizontal distance s a
         // 45-degree ballistic trajectory is y = y0 + s - k*s². Choose k
         // so the leading surface reaches the ground at the requested range.
@@ -106,23 +130,30 @@ namespace WhatWaterBecomes
                 curve=(range+origin.y-floor-ContactRadius)/(range*range)
             };
 
-            // A surge has a broad shoulder and smaller, faster ripples.
-            // Sample once at emission so a turn cannot move an old crest.
-            float tide = Mathf.PerlinNoise(seed,time*3.2f);
-            float phase = 51*time+1.12f*Mathf.Sin(9.4f*time+seed);
-            float swell = Mathf.Sin(phase)+.48f*Mathf.Sin(1.73f*phase+seed)
-                         +.29f*Mathf.Sin(127*time+3.7f);
-            p.crest = swell*Mathf.Lerp(.62f,1.11f,tide);
-            p.width = Radius*Mathf.Clamp(.97f+.26f*p.crest+.14f*(tide-.5f),.66f,1.35f);
+            // The tilt and width travel with this water. Short ripples
+            // break up stretches where successive pressures are similar.
+            var pressure = Pressure(time);
+            float ripple = Mathf.PerlinNoise(seed,time*33)-.5f;
+            p.bias = new Vector2(pressure.x,pressure.y);
+            p.crest = pressure.z+1.46f*ripple;
+            p.width = Radius*Mathf.Clamp(.97f+.30f*p.crest,.64f,1.37f);
             // Neighbouring launches diverge by (s + nozzle depth) * spread.
             // A whip-thin sheet breaks into independent tumbling drops.
-            p.tear = Mathf.Max(1.3f,(4.82f+.66f*swell)/Mathf.Max(.01f,spread)-.68f);
+            p.tear = Mathf.Max(1.3f,(4.82f+.66f*p.crest)/Mathf.Max(.01f,spread)-.68f);
             Trace(ref p);
             if (p.tear>p.end-.48f) p.tear = float.PositiveInfinity;
             // Spin has its own whole-column breakup. On a steady stream,
             // release just the outer edge, at a different point per parcel.
-            if (!spinning && p.tear>p.end && p.end>1.5f)
-                p.peel = spray.Range(.48f,.73f*p.end);
+            if (spinning || p.tear<=p.end || p.end<=1.5f) return;
+            // Pick a raised crest after a quiet interval. Tag one launch
+            // so the burst stays on its old path when the player turns.
+            if (time>=nextBurst && p.crest>.36f && p.end>4)
+            {
+                p.burst = true;
+                p.peel = spray.Range(.29f,.71f)*p.end;
+                nextBurst = time+spray.Range(.43f,1.07f);
+            }
+            else p.peel = spray.Range(.48f,.73f*p.end);
         }
 
         // Even a nearly tangential shot can start with the sphere over
@@ -293,8 +324,12 @@ namespace WhatWaterBecomes
                 {
                     float at = p.peel;
                     p.peel = 0;
-                    spray.PeelJet(p.Point(at),p.Velocity(at),p.curve*Horizontal*Horizontal,p.width,
-                                  (p.end-at)/Horizontal,(s-at)/Horizontal);
+                    float elapsed = (s-at)/Horizontal;
+                    if (p.burst)
+                        spray.BurstJet(p.Point(at),p.Velocity(at),p.bias,p.width,elapsed);
+                    else
+                        spray.PeelJet(p.Point(at),p.Velocity(at),p.curve*Horizontal*Horizontal,p.width,
+                                      (p.end-at)/Horizontal,elapsed);
                 }
                 if (s>=p.tear)
                 {
@@ -333,7 +368,8 @@ namespace WhatWaterBecomes
                 if ((point-rows[Count-1].center).sqrMagnitude>2.25f) split = true;
                 var row = new Slice {
                     center=point, flow=flow, radius=Mathf.Lerp(Radius,p.width,Mathf.SmoothStep(0,1,s/.82f)),
-                    distance=s, crest=p.crest, split=split
+                    distance=s, crest=p.crest, split=split,
+                    bias=p.bias*Mathf.SmoothStep(0,1,Mathf.Min(s,p.end-s)/1.45f)
                 };
                 // Leave a progressively smaller core as the outer films spread.
                 row.radius *= 1-.23f*Mathf.SmoothStep(0,1,s/(.74f*range));
@@ -439,6 +475,9 @@ namespace WhatWaterBecomes
                 if (i+1<Count && !rows[i+1].split)
                     row.stretch = Mathf.Lerp(row.stretch,rows[i+1].stretch,.54f/(.54f+rows[i+1].arc-row.arc));
                 row.radius *= Mathf.Lerp(1,row.stretch,Mathf.SmoothStep(0,1,row.distance/.58f));
+                // Shift only the visible spine, leaving the mouth, collision
+                // sweeps and impact points on the original ballistic path.
+                row.spine += (row.side*row.bias.x+row.up*row.bias.y)*(.38f*row.radius);
             }
         }
 

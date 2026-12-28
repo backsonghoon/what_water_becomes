@@ -1383,6 +1383,51 @@ namespace WhatWaterBecomes
             sheets[sheetCount++] = fan;
         }
 
+        // One patch breaks away as a group. The heavier pieces stretch
+        // along the current while the lighter beads fan out ahead of them.
+        internal void BurstJet(Vector3 center, Vector3 velocity, Vector2 bias, float width, float elapsed)
+        {
+            if (draining || dropCount>=MaxDrops) return;
+            var along = velocity.normalized;
+            var side = Vector3.Cross(Vector3.up,along).normalized;
+            float a = Mathf.Atan2(bias.y,bias.x)+Range(-.43f,.43f);
+            var outward = side*Mathf.Cos(a)+Vector3.Cross(along,side)*Mathf.Sin(a);
+            var across = Vector3.Cross(along,outward);
+            var root = center+outward*(.88f*width);
+            var carry = velocity*Range(.18f,.31f)+outward*Range(5.1f,9.2f);
+            int pieces = random.Next(1,4);
+            int count = pieces+Mathf.RoundToInt(Range(13,26)*JetDetail);
+            for (int i=0; i<count && dropCount<MaxDrops; i++)
+            {
+                bool heavy = i<pieces;
+                float spread = i==0 ? 0 : heavy ? .58f : 1;
+                var speed = carry+spread*(across*Range(-6,6)+along*Range(-6,4)+outward*Range(-3,4));
+                // The first bead pulls a short neck from the crest. Match
+                // the drag on both until the neck pinches into smaller drops.
+                float fall = i==0 ? 0 : Range(19,32);
+                float life = FragmentTime(root,speed,fall,Range(.26f,.42f));
+                float age = i==0 ? elapsed : elapsed-Range(0,.046f);
+                if (life<=Mathf.Max(.012f,age)) continue;
+                float size = heavy ? width*Range(.16f,.28f) : Range(.027f,.099f);
+                if (i==0 && life>.2f && strandCount<strands.Length && CanSplitJet)
+                {
+                    var neck = new Strand {
+                        root=root, tailOffset=-outward*(.51f*width),
+                        baseSpeed=along*(.16f*velocity.magnitude), tipSpeed=speed,
+                        bow=across*Range(-.29f,.29f), floor=fieldY, radius=size,
+                        age=age, life=.68f*life, seed=Range(0,2*Mathf.PI),
+                        pieces=random.Next(2,4), cut=Range(.42f,.59f)
+                    };
+                    strands[strandCount++] = neck;
+                    BreakStrand(neck);
+                }
+                drops[dropCount++] = new Drop {
+                    origin=root, velocity=speed, age=age, life=life, fall=fall, released=heavy,
+                    radius=size, stretch=heavy ? Range(1.4f,3.1f) : Range(.57f,1.8f), air=Range(.54f,.94f)
+                };
+            }
+        }
+
         // A stretched piece of the rim and its thinner spray leave together.
         // They inherit the arc's velocity and gravity, then slip apart. Fade
         // into the impact before the leading bead can cross the hit plane.
@@ -1467,11 +1512,12 @@ namespace WhatWaterBecomes
 
         // The jet can span a ramp or several ledges. Walk the actual flight
         // in short chords and stop at the first surface the piece crosses.
-        float FragmentTime(Vector3 origin, Vector3 speed, float fall=0)
+        float FragmentTime(Vector3 origin, Vector3 speed, float fall=0, float lifetime=float.PositiveInfinity)
         {
             float height = Mathf.Max(0,origin.y-fieldY);
             float limit = fall>0 ? (speed.y+Mathf.Sqrt(speed.y*speed.y+4*fall*height))/(2*fall)
                                  : TimeToFloor(height,speed);
+            limit = Mathf.Min(limit,lifetime);
             var p = origin;
             float step = fall>0 ? .029f : .105f;
             for (float t=0; t<limit; t+=step)
@@ -1481,7 +1527,7 @@ namespace WhatWaterBecomes
                 float span = segment.magnitude;
                 if (Physics.Raycast(p,segment,out var hit,span,Physics.DefaultRaycastLayers,
                                     QueryTriggerInteraction.Ignore) && hit.collider is not CharacterController)
-                    return t+step*(hit.distance/span);
+                    return Mathf.Min(limit,t+step*(hit.distance/span));
                 p = next;
             }
             return limit;
