@@ -1053,7 +1053,7 @@ namespace WhatWaterBecomes
                         {
                             var kick = side*spray.Range(.81f,2.2f)+forward*spray.Range(-.39f,.98f);
                             kick.y = spray.Range(.85f,2.13f)+.78f*rush;
-                            spray.WakeBead(source+Vector3.up*.083f,kick,source.y,spray.Range(.019f,.052f));
+                            spray.WakeBead(source+Vector3.up*.083f,kick,source.y,spray.Range(.019f,.052f),source-at);
                         }
                     }
                 }

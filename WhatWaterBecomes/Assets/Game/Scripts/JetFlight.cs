@@ -39,6 +39,17 @@ namespace WhatWaterBecomes
             public Vector2 bias;
             public bool split;
             public Vector4 plane;
+
+            // Near a wall the open mouth can overlap the contact plane.
+            // Release from the same clipped side as the visible stream.
+            public Vector3 ReleaseCenter
+            {
+                get
+                {
+                    Vector3 normal = plane;
+                    return center+normal*Mathf.Max(0,plane.w-Vector3.Dot(center,normal));
+                }
+            }
         }
 
         readonly Parcel[] history = new Parcel[History];
@@ -483,7 +494,8 @@ namespace WhatWaterBecomes
             {
                 int k = Mathf.Min(i+(int)spray.Range(0,5),Count-1);
                 ref var row = ref rows[k];
-                spray.BreakJet(row.center,row.flow,row.side,row.up,row.radius,Floor(row.center));
+                var center = row.ReleaseCenter;
+                spray.BreakJet(center,row.flow,row.side,row.up,row.radius,Floor(center));
             }
             Count = head = count = stream = 0;
             Hit = default;

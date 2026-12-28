@@ -173,9 +173,10 @@ namespace WhatWaterBecomes
                           + radial*spray.Range(2.3f,first ? 7.5f : 5.2f)
                           + tangent*spray.Range(-3.9f,3.9f);
                 if (i<burst) elapsed += .009f;
+                var releaseOffset = at-mouth+heading*1.22f;
                 if (spray.Range(0,1)<.16f)
-                    spray.Fling(at,.29f*speed,speed,floor,spray.Range(.072f,.139f),elapsed);
-                else spray.Drip(at,speed,floor,spray.Range(.022f,.085f),-elapsed);
+                    spray.Fling(at,.29f*speed,speed,floor,spray.Range(.072f,.139f),elapsed,releaseOffset:releaseOffset);
+                else spray.Drip(at,speed,floor,spray.Range(.022f,.085f),-elapsed,releaseOffset:releaseOffset);
             }
         }
 
@@ -193,8 +194,9 @@ namespace WhatWaterBecomes
             var velocity = row.flow*speed+outward*spray.Range(1.6f,end ? 5.7f : 4.4f);
             velocity.y += end ? spray.Range(-2.2f,1.4f) : spray.Range(-.87f,1.9f);
             if (spray.Range(0,1)<(end ? .30f : .145f))
-                spray.Fling(root,velocity*.38f,velocity,floor,spray.Range(.083f,end ? .18f : .127f),elapsed,1.25f);
-            else spray.Drip(root,velocity,floor,spray.Range(.026f,end ? .10f : .085f),-elapsed,1.45f);
+                spray.Fling(root,velocity*.38f,velocity,floor,spray.Range(.083f,end ? .18f : .127f),
+                            elapsed,1.25f,releaseOffset:root-row.ReleaseCenter);
+            else spray.Drip(root,velocity,floor,spray.Range(.026f,end ? .10f : .085f),-elapsed,1.45f,root-row.ReleaseCenter);
         }
 
         public bool TrySpinSplash(Vector3 at, float radius, float age) => surface.TrySpinSplash(at,radius,age);
