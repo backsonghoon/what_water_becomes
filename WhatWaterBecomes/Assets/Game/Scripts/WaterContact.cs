@@ -448,7 +448,7 @@ namespace WhatWaterBecomes
             // A landing already displaces the surface at its point of contact.
             // Never project the airborne part of that step across the ground.
             if (dt>0 && player.MovingOnGround && player.ImpactSpeed==0)
-                spray.Wake.Push(ground,player.Velocity);
+                spray.Wake.Push(ground,player.Velocity,player.DashStep);
         }
     }
 
@@ -740,6 +740,7 @@ namespace WhatWaterBecomes
         readonly Bounds field;
         public readonly WaterTerrain Terrain;
         Vector3 contact, motion;
+        int flecks;
         public bool Active { get; private set; }
 
         public WaterWake(WaterSplash owner, Material water, Bounds field)
@@ -817,8 +818,9 @@ namespace WhatWaterBecomes
             Active = true;
         }
 
-        public void Push(Vector3 ground, Vector3 velocity)
+        public void Push(Vector3 ground, Vector3 velocity, bool dashing)
         {
+            flecks = dashing ? WaterSplash.DashDensity : 1;
             contact = ground;
             motion = velocity;
             Active = true;
@@ -875,14 +877,17 @@ namespace WhatWaterBecomes
                     }
                     if (nextFleck<=0 && spray.Range(0,1)<.78f)
                     {
-                        var kick = side*spray.Range(.81f,2.2f)+forward*spray.Range(-.39f,.98f);
-                        kick.y = spray.Range(.85f,2.13f)+.78f*rush;
                         if (raised)
                         {
                             float y = Terrain.Height(source);
                             if (Mathf.Abs(y-at.y)<.58f) source.y = y;
                         }
-                        spray.WakeBead(source+Vector3.up*.083f,kick,source.y,spray.Range(.019f,.052f));
+                        for (int k=0; k<flecks; k++)
+                        {
+                            var kick = side*spray.Range(.81f,2.2f)+forward*spray.Range(-.39f,.98f);
+                            kick.y = spray.Range(.85f,2.13f)+.78f*rush;
+                            spray.WakeBead(source+Vector3.up*.083f,kick,source.y,spray.Range(.019f,.052f));
+                        }
                     }
                 }
                 if (nextFleck<=0) nextFleck += spray.Range(.061f,.146f)*(1+.89f*rush);

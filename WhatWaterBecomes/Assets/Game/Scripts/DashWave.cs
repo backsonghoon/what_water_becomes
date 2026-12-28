@@ -6,7 +6,7 @@ namespace WhatWaterBecomes
     // Its frame stays at launch even if the next stroke reverses direction.
     internal struct DashWave
     {
-        public const float Life = .37f;
+        public const float Life = .41f;
         public const float EchoDelay = .047f;
         readonly Vector3 center, right, back;
         readonly float floor, seed;
@@ -24,7 +24,7 @@ namespace WhatWaterBecomes
             // Probe the rear half of the static course just once. A dash
             // away from a wall spreads its crest along the wall instead.
             barrier = default;
-            float nearest = 5;
+            float nearest = 6.5f;
             for (int i=-2; i<=2; i++)
             {
                 var ray = back*(2-Mathf.Abs(i))+right*i;
@@ -72,9 +72,9 @@ namespace WhatWaterBecomes
             float surge = Mathf.Sin(3*angle+phase)+.46f*Mathf.Cos(7*angle-phase+3*t);
             float curl = Mathf.Sin(11*angle+phase+surge-3*t)+.58f*Mathf.Sin(19*angle-phase+5*t);
             float tooth = Mathf.Cos(31*angle+curl+phase-7*t);
-            float radius = .51f+spread*(echo ? 1.31f : 2.28f);
+            float radius = .51f+spread*(echo ? 1.45f : 2.52f);
             radius *= 1+.056f*surge+.039f*curl+.021f*tooth;
-            float depth = .26f+(echo ? 1.19f : 2.36f)*t*(2-t);
+            float depth = .26f+(echo ? 1.62f : 3.16f)*t*(2-t);
             depth += spread*(.21f*surge+.13f*curl+.29f*direction.y);
             var radial = right*direction.x+Vector3.up*direction.y;
             var p = center+back*depth+radial*radius;
@@ -92,6 +92,34 @@ namespace WhatWaterBecomes
             float foam = Mathf.Clamp01(density)*(1-Mathf.SmoothStep(0,1,(t-.46f)/.54f));
             float width = (echo ? .102f : .176f)*foam*Mathf.SmoothStep(.45f,1,t/.21f);
             return new Band(p,outward,forward,width,foam);
+        }
+
+        // Draw out a few threads from the inner lip towards the part of the
+        // course already crossed. A short dash leaves a correspondingly short tail.
+        public void Pull(WaterSplash spray, Vector2 direction, float angle, Vector3 chest, float elapsed)
+        {
+            float time = age-elapsed;
+            float run = Vector3.Dot(center-chest,back);
+            if (time<.024f || time>.15f || run<.57f) return;
+            var band = Front(direction,angle,time,false);
+            var root = Confine(band.point+band.width*(2.3f*band.forward-1.6f*band.outward));
+            float pull = Mathf.Min(run*spray.Range(.38f,.84f),spray.Range(1.8f,3.65f));
+            var end = center-back*pull;
+            end += right*(direction.x*spray.Range(.19f,.62f));
+            end.y = floor;
+            float flight = Mathf.Sqrt((root.y-floor)/9)+spray.Range(.07f,.21f);
+            // The lower arc skims the floor. Give it time to stretch instead
+            // of shooting across the path in a single frame.
+            flight = Mathf.Max(flight,(end-root).magnitude/14);
+            var tip = WaterSplash.Launch(end-root,flight);
+            var stem = band.outward*spray.Range(.44f,1.85f)+tip*.12f;
+            spray.Fling(root,stem,tip,floor,spray.Range(.062f,.112f),elapsed,1.28f);
+            for (int i=0; i<3; i++)
+            {
+                var flow = Vector3.Lerp(stem,tip,spray.Range(.39f,.96f));
+                flow += right*spray.Range(-.83f,.83f)+Vector3.up*spray.Range(-.42f,.93f);
+                spray.Drip(root,flow,floor,spray.Range(.024f,.059f),-elapsed,1.7f);
+            }
         }
 
         // Take droplets from the crest at their own release times. The

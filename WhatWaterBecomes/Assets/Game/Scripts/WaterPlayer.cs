@@ -25,10 +25,10 @@ namespace WhatWaterBecomes
         static readonly int CoursePlayer = Shader.PropertyToID("_CoursePlayer");
         CharacterController motor;
         float landingAge;
-        Vector3 dashTravel, blockedNormal, contactPoint, contactNormal;
+        Vector3 dashStart, dashTravel, blockedNormal, contactPoint, contactNormal;
         bool queuedDash, tracingDash;
         float repeat, blockedHeight, jumpBuffer, grace;
-        float closing, wallHeight, supportUp;
+        float closing, wallHeight, wallTravel, supportUp;
         Vector3 supportPoint;
         Collider struck;
         internal Renderer WallSurface { get; private set; }
@@ -38,7 +38,7 @@ namespace WhatWaterBecomes
         internal struct Impact
         {
             public Vector3 center, normal;
-            public float floor, energy, tangent, curvature;
+            public float floor, energy, travel, tangent, curvature;
         }
         internal Impact WallHit { get; private set; }
         internal bool JumpStarted { get; private set; }
@@ -206,6 +206,14 @@ namespace WhatWaterBecomes
             var n = new Vector3(hit.normal.x,0,hit.normal.z).normalized;
             float approach = -Vector3.Dot(n,transform.forward);
             if (approach<=Mathf.Max(.06f,closing)) return;
+            if (closing==0)
+            {
+                // A long frame can slide the capsule along the wall after it
+                // hits. Measure the run to first contact in the horizontal plane.
+                var center = hit.point+hit.normal*(motor.radius+motor.skinWidth);
+                float gap = Vector3.Dot(dashStart-center,n);
+                wallTravel = Mathf.InverseLerp(0,-Vector3.Dot(dashTravel,n),gap);
+            }
             closing = approach;
             contactNormal = n;
             contactPoint = hit.point;
@@ -236,7 +244,7 @@ namespace WhatWaterBecomes
             point.y = Mathf.Clamp(Feet.y+.91f,floor+.15f,Mathf.Max(floor+.15f,wallHeight-.09f));
             var side = Vector3.Cross(Vector3.up,contactNormal);
             WallHit = new Impact {
-                center = point, floor = floor, normal = contactNormal,
+                center = point, floor = floor, normal = contactNormal, travel = wallTravel,
                 tangent = Vector3.Dot(transform.forward,side), curvature = Curvature(point,side),
                 energy = Mathf.Lerp(.23f,1,Mathf.Sqrt(closing*speedFraction))
             };
@@ -259,6 +267,7 @@ namespace WhatWaterBecomes
         void BeginDash(Vector3 direction)
         {
             transform.rotation = Quaternion.LookRotation(direction);
+            dashStart = transform.position;
             dashTravel = direction*(DashTiles*TileSize);
             DashFloor = FloorY;
             DashStarted = true;
