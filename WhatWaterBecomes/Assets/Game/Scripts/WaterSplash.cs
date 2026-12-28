@@ -57,7 +57,7 @@ namespace WhatWaterBecomes
         {
             public Vector3 origin, velocity, neck;
             public float age, life, radius, stretch;
-            public float air;
+            public float air, mistScale;
             public float fall; // half the launch gravity for ballistic spray
             public bool settle, released, swept;
         }
@@ -1571,87 +1571,64 @@ namespace WhatWaterBecomes
             }
         }
 
-        // A fresh strike sends a high fan up in every direction. Subsequent
-        // bursts feed independent, shorter arcs around the foaming foot.
-        internal void GroundJet(RaycastHit hit, Vector3 axis, bool fresh)
-        {
-            if (draining) return;
-            var forward = Vector3.ProjectOnPlane(axis,hit.normal).normalized;
-            var side = Vector3.Cross(hit.normal,forward);
-            var bank = new Bank(hit.point,hit.collider,Wake.Terrain);
-            float offset = Range(0,2*Mathf.PI);
-            Wake.Impulse(hit.point,fresh ? 1 : Range(.36f,.62f),
-                         fresh ? default : forward*Mathf.Cos(offset)+side*Mathf.Sin(offset));
-            int fans = fresh ? 12 : random.Next(2,5);
-            int count = Mathf.CeilToInt((fresh ? 84 : 21)*JetDetail);
-            for (int i=0; i<count && dropCount<MaxDrops; i++)
-            {
-                float a = offset+(i+Range(-.35f,.35f))*2*Mathf.PI/fans;
-                var radial = forward*Mathf.Cos(a)+side*Mathf.Sin(a);
-                float lead = Mathf.Max(0,Mathf.Cos(a));
-                var root = hit.point+radial*Range(.29f,.77f);
-                if (i<fans && sheetCount<54 && dropCount<1660)
-                {
-                    var lip = radial*Range(.64f,1.54f)+Vector3.up*Range(.64f,fresh ? 2.15f : 1.64f);
-                    var drift = radial*Range(.79f,1.86f)+forward*(.33f*lead);
-                    var basePoint = root;
-                    basePoint.y = hit.point.y;
-                    Crest(basePoint,lip,drift,Range(.19f,.51f),Range(.31f,.52f),6,
-                          sweep:Range(-1,1),bank:bank);
-                }
-                float floor = root.y;
-                root += hit.normal*Range(.12f,.50f);
-                var speed = radial*Range(2.1f,7.8f)+hit.normal*Range(1.8f,fresh ? 9.1f : 7.7f)
-                          + forward*Range(.16f,2.4f);
-                if (Range(0,1)<.19f) Fling(root,.32f*speed,speed,floor,Range(.08f,.17f));
-                else Drip(root,speed,floor,Range(.021f,.088f));
-            }
-        }
+        // Sample once at birth. Pressure favours heavier pieces, but each
+        // sheet and bead has its own size, from the old size up to double.
+        internal float ImpactScale(float pressure) =>
+            1+Mathf.SmoothStep(0,1,Range(0,1)+.16f*pressure);
 
-        // The light spray overtakes the rising sheet in narrow streaks.
-        // Slower beads peel away from its flanks and arc back to the floor.
-        internal void WallJet(in JetSurface.Plume p, bool fresh)
+        internal void ImpactJet(in JetSurface.Plume p, bool fresh, int fans)
         {
             if (draining) return;
-            int count = Mathf.RoundToInt((fresh ? 104 : 61)*JetDetail);
+            // Share the old fan budget even when the rim divides more often.
+            int count = Mathf.RoundToInt((fresh ? 312 : 183)*Range(.78f,1.20f)*JetDetail/fans);
+            float spread = Range(.34f,.94f);
+            float streaks = Range(.10f,.39f);
+            float beads = Range(.13f,.28f);
+            var gravity = Vector3.ProjectOnPlane(Vector3.down,p.normal);
+            float bias = 2*(p.scale-1.5f);
             for (int i=0; i<count && dropCount<MaxDrops; i++)
             {
-                float skew = Range(-.72f,.72f);
+                float skew = Range(-spread,spread);
                 var dir = (p.along+p.across*skew).normalized;
-                float width = Range(-.43f,.43f);
+                float width = Range(-.43f,.43f)*p.span;
                 var root = p.origin+p.normal*Range(.15f,.52f)+dir*Range(.34f,.82f)+p.across*width;
                 root.y = Mathf.Max(root.y,p.floor+.07f);
-                bool fast = i%5!=0;
-                float elapsed = p.age-Range(0,.166f);
-                if (fast)
+                float size = ImpactScale(bias);
+                float elapsed = p.age-Range(0,.142f);
+                if (Range(0,1)<beads)
                 {
-                    bool streak = i%4==1;
-                    var v = dir*(p.reach*Range(3.4f,6.8f))+p.normal*(p.kick*Range(2.3f,5.48f));
-                    float life = Range(.14f,.255f);
-                    if (!streak && i%2==0)
+                    // Slower tongues stretch, then round into heavy beads.
+                    var v = dir*Range(2.1f,9.43f)+p.normal*Range(1.2f,6.5f)+gravity*Range(-2.2f,4.8f);
+                    if (Range(0,1)<.34f)
                     {
-                        // Round flecks leave the upper third of the fan as
-                        // the leading fingers start to bend and break up.
-                        float rise = Range(.28f,.74f);
-                        elapsed -= .128f*rise;
-                        root += (p.along*p.reach+p.normal*(p.kick*rise))*rise;
-                        v *= .42f;
-                        life *= 1.25f;
+                        float time = p.life*Range(.23f,.46f);
+                        var tip = p.Lip(Range(-.83f,.83f),time);
+                        Fling(tip,v*.28f,v,p.floor,size*Range(.075f,.134f),p.age-time);
                     }
-                    drops[dropCount++] = new Drop {
-                        origin = root, velocity = v, age = elapsed, life = life,
-                        radius = streak ? Range(.036f,.064f) : Range(.017f,.065f),
-                        stretch = streak ? Range(5,13) : Range(.10f,.92f),
-                        air = Range(1.39f,2.54f)
-                    };
+                    else Drip(root,v,p.floor,size*Range(.026f,.096f),-elapsed);
+                    continue;
                 }
-                else
+
+                bool streak = Range(0,1)<streaks;
+                var speed = dir*(p.reach*Range(3.4f,6.8f))+p.normal*(p.kick*Range(2.3f,5.48f));
+                float life = Range(.14f,.255f);
+                if (!streak && Range(0,1)<.46f)
                 {
-                    var v = dir*Range(2.1f,9.43f)+p.normal*Range(1.2f,6.5f);
-                    v.y += Range(-4.8f,2.2f);
-                    if (i%15==0) Fling(root,v*.28f,v,p.floor,Range(.075f,.134f),elapsed);
-                    else Drip(root,v,p.floor,Range(.026f,.096f),-elapsed);
+                    float time = p.life*Range(.17f,.52f);
+                    elapsed = p.age-time;
+                    root = p.Lip(skew,time);
+                    speed *= .42f;
+                    life *= 1.25f;
                 }
+                if (root.y<=p.floor) continue;
+                if (root.y+Offset(speed,life).y<p.floor) life = TimeToFloor(root.y-p.floor,speed);
+                if (life<=Mathf.Max(.016f,elapsed)) continue;
+                drops[dropCount++] = new Drop {
+                    origin=root, velocity=speed, age=elapsed, life=life,
+                    radius=size*(streak ? Range(.036f,.064f) : Range(.017f,.065f)),
+                    stretch=streak ? Range(5,13) : Range(.10f,.92f),
+                    air=Range(1.39f,2.54f)/size, mistScale=size
+                };
             }
         }
 
@@ -2097,9 +2074,9 @@ namespace WhatWaterBecomes
                         axis = Vector3.Slerp(d.neck/cut,axis,Ease(.42f*cut,cut,d.age));
                     ratio = 1+.64f*(ratio-1);
                 }
-                // Choose once by launch radius. A shrinking bead must not
-                // jump between representations as its neck pinches off.
-                if (!d.settle && d.radius<=.065f)
+                // Keep the aerated glint on enlarged impact flecks. The
+                // heavier beads use the same solid geometry for their whole flight.
+                if (!d.settle && (d.mistScale>0 || d.radius<=.065f))
                 {
                     fineSpray.Add(center,axis,r,ratio,d.air*(1-d.age/d.life));
                     continue;
@@ -2147,6 +2124,7 @@ namespace WhatWaterBecomes
             float life = Mathf.Min(d.life,.16f+.09f*Mathf.Repeat(seed,1));
             if (d.age>=life) return;
             float radius = (.008f+.010f*energy)*Ease(0,.023f,d.age)*(1-Ease(.45f,1,d.age/life));
+            radius *= Mathf.Max(1,d.mistScale);
             if (radius<.001f) return;
 
             // Smaller droplets lose momentum faster. Use the same gravity

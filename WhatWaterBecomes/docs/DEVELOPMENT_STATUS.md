@@ -1,5 +1,15 @@
 # 개발 상태
 
+## 2026-12-28 쭈디의 2번 물줄기가 닿을 때 퍼지는 물보라
+
+- [JetFlight](../Assets/Game/Scripts/JetFlight.cs)는 물이 실제로 도착한 곳의 충돌 정보와 입사 방향, 물살의 굵기 변화를 전달한다. [WaterJet](../Assets/Game/Scripts/WaterJet.cs)은 바닥과 벽의 개별 처리를 없애고 충돌체가 있으면 한 번만 `JetSurface.Strike`를 호출한다. 플레이어의 몸으로 벽에 부딪힐 때의 연출은 별개로 유지했다.
+- [JetSurface](../Assets/Game/Scripts/JetSurface.cs)는 맞은 면에 평행하게 3~5갈래의 물막을 펼친다. 약 0.11~0.19초 간격으로 갈래 수와 각도, 폭, 비틀림, 가장자리가 말리는 정도를 다시 정한다. 들어온 방향으로 물살이 더 멀리 뻗는다. 수면에는 기존 파문이 남고 기울어진 면에서는 중력 방향으로 물이 흐른다.
+- [WaterSplash](../Assets/Game/Scripts/WaterSplash.cs)의 `ImpactJet`은 물막이 말려 올라가는 위치를 공유한다. 물막의 폭과 두께, 물방울의 반지름에 기존 벽 충돌 연출 기준으로 1~2배를 적용한다. 튀어 오른 뒤에는 뽑은 배율을 유지한다. 첫 시연에서 물막 끝이 뾰족하게 오래 남아 굴곡과 말림을 바꿨다. 커진 잔방울이 어두운 구슬처럼 보이던 부분은 크기와 무관하게 미세 물보라의 반사를 적용해 개선했다.
+- Unity 6000.7.0f1의 `InGameScene` 복제본에서 바닥과 벽에 5회씩 쐈다. 첫 물보라의 방향과 폭 조합이 10회 모두 달랐고 잔방울 14,656개의 배율은 1~2였다. 매회 종료 2.15초 뒤에는 물막, 물방울과 파편이 남지 않았다. 수평면, 수직면, 경사면, 천장과 비스듬한 아랫면 등 7가지 방향의 임시 충돌체에서 물막 460갈래를 확인했다. 각 면에서 여덟 방향 모두로 퍼졌고 해당 면을 뚫은 물막 정점은 없었다.
+- 15·30·60·120fps 간격으로 3,270프레임을 검사했다. 2번과 숫자패드 2번 전환 64회에 누락이 없었고 평지 사거리는 4칸(10.4유닛)이었다. 벽 앞 점프, 보행, 대시와 회전 뒤 분사 복귀를 확인했다. 벽까지의 거리와 각도 6가지에서 수평 밀림은 0이었다. 이 Mac에서 물막 8갈래와 파문 1개가 있을 때 `JetSurface.Draw` 120회 중앙값은 2.85ms, 호출 스레드 관리 힙 할당은 0바이트였다. 전체 렌더링 성능과 기기 빌드는 검사하지 않았다.
+- 맵의 다리가 전환 장면을 가려 촬영 위치를 옮겼다. 저장소 밖의 `JJudy-Impact.mp4`는 6.5초부터 바닥과 벽의 변경 전후, 11.5초부터 ¼배속 물보라, 16.5초부터 이동 중 바닥에서 벽으로 이어지는 충돌을 보여 준다. 1600×900 60fps 영상 1,260프레임에 누락과 중복이 없었다.
+- Unity CLI의 `script recompile_status`에서 컴파일 성공, `console status`와 `console get --level warn`에서 오류·경고 0건을 확인했다. 원본 씬을 다시 열고 해시가 같은지 확인한 뒤 임시 씬을 정리했다. CLI의 `integration-advanced.md`, `playmode-verification-loop.md`와 Unity Pipeline 1.0.1의 `connectivity.md`, `commands/`의 `editor-lifecycle-and-observability.md`, `scenes.md`, `assets-and-files.md`, `scripts.md`, `build-and-compilation.md`, `runtime.md`, `capture.md`를 참고했다.
+
 ## 2026-12-28 쭈디의 2번 물줄기 모양과 중간 물보라
 
 - [JetFlight](../Assets/Game/Scripts/JetFlight.cs)는 입에서 나오는 물의 굵기와 쏠리는 방향을 0.035~0.079초마다 새로 정하고 그 사이를 부드럽게 잇는다. 물이 입을 떠날 때의 값을 기억해 굴곡이 물과 함께 흘러간다. [JetSurface](../Assets/Game/Scripts/JetSurface.cs)는 이 값으로 물막이 솟는 쪽과 높이를 바꾼다. 입과 착수점에서 벗어나지 않도록 양 끝에서는 흔들림을 줄였다. [WaterJet](../Assets/Game/Scripts/WaterJet.cs)의 잔물방울도 보이는 물줄기 가장자리에서 떨어져 나온다.

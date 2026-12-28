@@ -13,11 +13,9 @@ namespace WhatWaterBecomes
         JetFlight flight;
         JetSurface surface;
         float aperture, strain, age;
-        float sprayCount, mouthCount, mouthAngle, spill;
-        bool touching;
+        float sprayCount, mouthCount, mouthAngle;
+        Collider target;
         Vector3 nozzle = new Vector3(0,1.08f,RestDepth);
-        Vector3 lastPool;
-        Collider wall;
         public bool Firing { get; private set; }
         public float Open => Mathf.SmoothStep(0,1,(aperture-.14f)/.86f);
         public bool Draining => surface!=null && surface.Draining;
@@ -39,15 +37,14 @@ namespace WhatWaterBecomes
             Firing = true;
             flight.Begin(tile);
             age = 0;
-            sprayCount = mouthCount = spill = 0;
+            sprayCount = mouthCount = 0;
         }
 
         void Release()
         {
             flight.Detach();
             Firing = false;
-            touching = false;
-            wall = null;
+            target = null;
         }
 
         public void Stop()
@@ -140,24 +137,9 @@ namespace WhatWaterBecomes
             for (; sprayCount>=1; sprayCount--)
                 Shed((sprayCount-1)/rate);
 
-            if (flight.Wall.collider) Strike(flight.Wall,flight.WallAxis,dt);
-            else wall = null;
-
-            var ground = flight.Ground;
-            if (ground.collider)
-            {
-                surface.SplashDown(ground,dt,!touching);
-                spill = touching ? spill-dt : 0;
-                // Rapid turns spread the landing zone over several tiles.
-                // Keep the resulting foam on the ground it actually hit.
-                if (spill<=0 || (ground.point-lastPool).sqrMagnitude>2.25f)
-                {
-                    spray.GroundJet(ground,flight.GroundAxis,!touching);
-                    spill = spray.Range(.057f,.092f);
-                    lastPool = ground.point;
-                }
-            }
-            touching = ground.collider;
+            var collider = flight.Hit.collider;
+            if (collider) surface.Strike(dt,target!=collider);
+            target = collider;
         }
 
         void Spit(float floor, bool first, float dt)
@@ -200,7 +182,7 @@ namespace WhatWaterBecomes
         void Shed(float elapsed)
         {
             if (flight.Count<3) return;
-            bool end = !flight.Wall.collider && spray.Range(0,1)<.32f;
+            bool end = !flight.Hit.collider && spray.Range(0,1)<.32f;
             float u = end ? spray.Range(.86f,1) : spray.Range(0,1);
             ref var row = ref flight.rows[2+Mathf.RoundToInt(u*(flight.Count-3))];
             float a = spray.Range(0,2*Mathf.PI);
@@ -213,20 +195,6 @@ namespace WhatWaterBecomes
             if (spray.Range(0,1)<(end ? .30f : .145f))
                 spray.Fling(root,velocity*.38f,velocity,floor,spray.Range(.083f,end ? .18f : .127f),elapsed,1.25f);
             else spray.Drip(root,velocity,floor,spray.Range(.026f,end ? .10f : .085f),-elapsed,1.45f);
-        }
-
-        void Strike(RaycastHit hit, Vector3 axis, float dt)
-        {
-            var across = Vector3.Cross(Vector3.up,hit.normal).normalized;
-            var strike = new WaterPlayer.Impact {
-                center=hit.point, normal=hit.normal,
-                floor=flight.Floor(hit.point+hit.normal*.14f),
-                tangent=Vector3.Dot(axis,across)
-            };
-            // A stream spreads up and across the wall. The radial shock
-            // and the surface light bands belong to body impacts only.
-            surface.Cascade(strike,dt,wall!=hit.collider);
-            wall = hit.collider;
         }
 
         public bool TrySpinSplash(Vector3 at, float radius, float age) => surface.TrySpinSplash(at,radius,age);

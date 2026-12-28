@@ -38,7 +38,7 @@ namespace WhatWaterBecomes
             public float distance, radius, crest, arc, stretch;
             public Vector2 bias;
             public bool split;
-            public Vector4 wall;
+            public Vector4 plane;
         }
 
         readonly Parcel[] history = new Parcel[History];
@@ -47,10 +47,9 @@ namespace WhatWaterBecomes
         public readonly Slice[] rows = new Slice[Capacity];
         public int Count { get; private set; }
         public float TileSize { get; private set; }
-        public RaycastHit Ground { get; private set; }
-        public RaycastHit Wall { get; private set; }
-        public Vector3 GroundAxis { get; private set; }
-        public Vector3 WallAxis { get; private set; }
+        public RaycastHit Hit { get; private set; }
+        public Vector3 Incoming { get; private set; }
+        public float ImpactCrest { get; private set; }
         int head, count, stream;
         float spacing, range, remainder, seed;
         float pulseStart, pulseEnd, nextBurst;
@@ -291,7 +290,7 @@ namespace WhatWaterBecomes
 
         void Sample(Vector3 mouth, Vector3 heading, float advance)
         {
-            Wall = Ground = default;
+            Hit = default;
             var aim = (heading+Vector3.up)*.70710678f;
             // Seat the open seam well inside the bowl, even while both
             // body meshes contract during a change of form. The water
@@ -345,18 +344,11 @@ namespace WhatWaterBecomes
                 {
                     // Impacts belong to the water arriving now,
                     // never to a ray from the current head pose.
-                    if ((!split || s-p.end<advance) && p.hit.collider)
+                    if ((!split || s-p.end<advance) && !Hit.collider && p.hit.collider)
                     {
-                        if (p.hit.normal.y>.64f && !Ground.collider)
-                        {
-                            Ground = p.hit;
-                            GroundAxis = p.heading;
-                        }
-                        else if (Mathf.Abs(p.hit.normal.y)<=.64f && !Wall.collider)
-                        {
-                            Wall = p.hit;
-                            WallAxis = p.heading;
-                        }
+                        Hit = p.hit;
+                        Incoming = p.Velocity(p.end).normalized;
+                        ImpactCrest = p.crest;
                     }
                     if (split) continue;
                     s = p.end;
@@ -376,11 +368,13 @@ namespace WhatWaterBecomes
                 if (p.hit.collider && p.end-s<ContactRadius)
                     row.radius = Mathf.Max(row.radius,ContactRadius-.22f*(p.end-s));
                 row.radius *= Mathf.SmoothStep(.45f,1,(p.tear-s)/.86f);
-                if (p.hit.collider && Mathf.Abs(p.hit.normal.y)<=.64f)
+                // Only clip the approaching tip against the local plane.
+                // A distant high platform must not lift the rest of the arc.
+                if (p.hit.collider && p.end-s<2*Radius)
                 {
                     var n = p.hit.normal;
-                    row.wall = new Vector4(n.x,n.y,n.z,Vector3.Dot(n,p.hit.point)+.018f);
-                    if (Count==2) rows[0].wall = rows[1].wall = row.wall;
+                    row.plane = new Vector4(n.x,n.y,n.z,Vector3.Dot(n,p.hit.point)+.018f);
+                    if (Count==2) rows[0].plane = rows[1].plane = row.plane;
                 }
                 rows[Count++] = row;
                 last = p.stream;
@@ -492,7 +486,7 @@ namespace WhatWaterBecomes
                 spray.BreakJet(row.center,row.flow,row.side,row.up,row.radius,Floor(row.center));
             }
             Count = head = count = stream = 0;
-            Ground = Wall = default;
+            Hit = default;
         }
     }
 }
