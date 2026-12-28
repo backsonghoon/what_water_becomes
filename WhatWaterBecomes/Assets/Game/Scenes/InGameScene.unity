@@ -1396,7 +1396,7 @@ MonoBehaviour:
   ground: {fileID: 248910355}
   speed: 7.2
   turnSpeed: 450
-  jumpHeight: 1.65
+  jumpHeight: 2.475
   gravity: 26
 --- !u!143 &179531235
 CharacterController:

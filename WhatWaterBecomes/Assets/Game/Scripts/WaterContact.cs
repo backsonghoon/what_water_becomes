@@ -25,7 +25,7 @@ namespace WhatWaterBecomes
             public int side;
             public bool foot;
             public bool Arm => side!=0 && !foot;
-            public Quaternion restRotation, targetRotation, spread, swept;
+            public Quaternion restRotation, targetRotation, spread, swept, level;
             public Vector3 restScale, axis;
             public float reach;
 
@@ -36,6 +36,7 @@ namespace WhatWaterBecomes
             {
                 reach = u;
                 axis = bind.MultiplyPoint3x4(new Vector3(side*x,-.094f,.454f));
+                level = Quaternion.Euler(-90,0,0)*bind.inverse.rotation;
                 spread = Quaternion.Euler(-90,-31*u,0)*bind.inverse.rotation;
                 swept = Quaternion.Euler(-90,side*(44+29*u),0)*bind.inverse.rotation;
             }
@@ -50,6 +51,16 @@ namespace WhatWaterBecomes
                 float trail = .15f+reach*(.8f+.14f*reach+.09f*wave);
                 var point = origin+heading*new Vector3(side*flare,height,-trail);
                 targetRotation = Quaternion.Slerp(targetRotation,heading*swept,weight);
+                bone.rotation = targetRotation;
+                bone.position = Vector3.Lerp(bone.position,point-bone.TransformVector(axis),weight);
+            }
+
+            public void Float(in ArmStroke stroke, Quaternion heading, float weight)
+            {
+                var point = stroke.Point(heading,side,reach,out float wave,out float pull);
+                var tilt = Quaternion.AngleAxis(side*(23*wave+10*stroke.lift),Vector3.forward);
+                if (reach==1) bone.localScale = restScale*(1-weight*(.09f+.1f*pull));
+                targetRotation = Quaternion.Slerp(targetRotation,heading*tilt*level,weight);
                 bone.rotation = targetRotation;
                 bone.position = Vector3.Lerp(bone.position,point-bone.TransformVector(axis),weight);
             }
@@ -100,6 +111,8 @@ namespace WhatWaterBecomes
         Quaternion chestRest;
         float brace, wrist, jetPhase, kick;
         float variation;
+        ArmStroke left, right;
+        float armWeight;
         float ripplePhase, laggedStretch, followThrough;
 
         void AddJoint(Transform bone, int side, float gain, float frequency, bool foot=false,
@@ -131,7 +144,7 @@ namespace WhatWaterBecomes
         }
 
         // Only the visible rig braces. Hand the pose back to the spinning
-        // arms and the folded jump/dash silhouettes as they take over.
+        // arms, floating hands and dash as they take over.
         public void Brace(MaterialPropertyBlock skin, float load, float t, float dt)
         {
             if (load==0 && brace==0 && wrist==0) return;
@@ -141,6 +154,77 @@ namespace WhatWaterBecomes
             jetPhase = 13.6f*t+.79f*Mathf.Sin(4.4f*t);
             kick = .73f*Mathf.Sin(jetPhase)+.27f*Mathf.Sin(21.3f*t);
             skin.SetVector("_JetLoad",brace>0 ? new Vector4(brace,jetPhase,kick,0) : Vector4.zero);
+        }
+
+        // Sample the same travelling bend for the skinned joints and for
+        // releases between frames. The wrist trails the shoulder.
+        struct ArmStroke
+        {
+            public Vector3 center;
+            const float WristLag = 1.08f;
+            public float width, phase, lift, floor;
+            Vector3 tip;
+            float nextFlick;
+
+            public Vector3 Point(Quaternion heading, int side, float reach, out float wave, out float pull)
+            {
+                float angle = phase-WristLag*reach;
+                wave = Mathf.Sin(angle);
+                pull = Mathf.Cos(angle);
+                // Shorten the stroke beyond the shoulder without changing
+                // the wrist's phase or the moment its spray separates.
+                float extension = .70f*reach;
+                float span = width+extension*(.74f+.105f*pull+.056f*wave);
+                float height = -.095f+.055f*wave+extension*(lift+.38f*wave);
+                var point = center+heading*new Vector3(side*span,height,-.15f*reach*extension);
+                // Spread along the impact sheet instead of crossing the floor.
+                point.y = Mathf.Max(point.y,floor+.26f);
+                return point;
+            }
+
+            public void Advance(int side, float beat, WaterPlayer player, WaterSplash spray, float dt, bool emit)
+            {
+                float previous = phase;
+                phase = beat+.32f*side;
+                var last = tip;
+                tip = Point(player.transform.rotation,side,1,out _,out _);
+                // Peel away as the raised hand begins to slow, so the
+                // leading bead clears the wrist even on the first stroke.
+                if (player.JumpStarted || phase<previous)
+                    nextFlick = WristLag+spray.Range(.56f,1.17f);
+                if (phase<nextFlick || dt<=0) return;
+                if (emit && previous<nextFlick)
+                {
+                    float u = (nextFlick-previous)/(phase-previous);
+                    spray.Flick(Vector3.Lerp(last,tip,u),player.transform.right*side,player,dt*(1-u));
+                }
+                nextFlick += 2*Mathf.PI+spray.Range(-.19f,.19f);
+            }
+        }
+
+        // Follow the planted skin on release and the moving drop in flight.
+        // A buffered jump can start before the previous stroke has settled.
+        public void FloatArms(WaterPlayer player, WaterSplash spray, MaterialPropertyBlock skin,
+                              Vector3 center, float gather, float available, float dt)
+        {
+            float flight = player.JumpProgress;
+            float recovery = Mathf.Max(0,player.LandingAge)*bounce.Tempo;
+            float open = flight<1 ? Mathf.Max(armWeight,Mathf.SmoothStep(0,1,flight/.14f))
+                                  : 1-Mathf.SmoothStep(0,1,(recovery-.035f)/.19f);
+            armWeight = open*available;
+            skin.SetFloat("_JumpArms",armWeight);
+            if (flight<0 || (armWeight==0 && flight>=1)) return;
+
+            var shape = skin.GetVector("_Shape");
+            center.y += gather*(shape.w+(1-shape.z)*(1.29f*shape.x-.17f));
+            left.center = right.center = center;
+            left.floor = right.floor = flight<1 ? Mathf.Min(player.TakeoffPoint.y,player.SoleY) : player.Feet.y;
+            left.width = right.width = .98f/Mathf.Sqrt(1+shape.x);
+            left.lift = right.lift = -.16f*skin.GetVector("_LiquidMotion").z+.28f*followThrough;
+            float beat = 6*Mathf.PI*flight-2.23f+20*recovery;
+            bool emit = flight<1 && armWeight>.94f && !player.DashStep;
+            left.Advance(-1,beat,player,spray,dt,emit);
+            right.Advance(1,beat,player,spray,dt,emit);
         }
 
         public void FollowPose(WaterPlayer player, float t, float dt, in WaterSpin spin)
@@ -161,7 +245,7 @@ namespace WhatWaterBecomes
             }
             // Read every target before writing its parents. This also works
             // when some tracks are static or an animation is cross-fading.
-            extended = spin.Amount>0 || brace>0 || wrist>0;
+            extended = spin.Amount>0 || brace>0 || wrist>0 || armWeight>0;
             for (int i=0; i<jointCount; i++)
             {
                 ref var j = ref joints[i];
@@ -212,6 +296,7 @@ namespace WhatWaterBecomes
                 if (!extended || !j.Arm) continue;
                 float sweep = Mathf.Lerp(brace,wrist,j.reach);
                 if (sweep>0) j.Sweep(origin,player.transform.rotation,sweep,jetPhase);
+                if (armWeight>0) j.Float(j.side<0 ? left : right,player.transform.rotation,armWeight);
                 if (spin.Amount>0) j.Extend(spin,player.transform.rotation);
             }
             tracking = posed = true;

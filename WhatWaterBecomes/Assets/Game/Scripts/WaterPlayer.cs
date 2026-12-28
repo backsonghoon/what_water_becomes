@@ -10,7 +10,7 @@ namespace WhatWaterBecomes
         [SerializeField, Min(0)] float speed = 7.2f;
         [SerializeField, Min(1), Tooltip("Turn speed in degrees per second before the reversal boost.")]
         float turnSpeed = 450;
-        [SerializeField, Min(0)] float jumpHeight = 1.65f;
+        [SerializeField, Min(0)] float jumpHeight = 2.475f;
         [SerializeField, Min(1)] float gravity = 26;
 
         const float DashDuration = .26f;

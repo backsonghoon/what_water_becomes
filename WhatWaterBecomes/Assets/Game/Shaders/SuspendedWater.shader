@@ -36,6 +36,7 @@ Shader "What Water Becomes/Suspended Water"
                 float _Cascade;
                 float _PlayerJump;
                 float _JumpTuck;
+                float _JumpArms;
                 float _DropTaper;
                 float _DashForm;
                 float _FootHeight;
@@ -203,19 +204,14 @@ Shader "What Water Becomes/Suspended Water"
                 }
                 if (_JumpTuck>0)
                 {
-                    // Pull the toes up first, then draw the outstretched hands
-                    // into the flanks. The crown and expression stay up longer.
-                    float lateral = abs(side);
+                    // Draw up the feet and round the crown. The arms use
+                    // their own skinned pose beyond the shoulder.
                     float feet = smoothstep(.46,1.09,-p.y)*smoothstep(0,.42,_JumpTuck);
-                    float arms = smoothstep(.68,1.23,lateral)*smoothstep(.14,.61,_JumpTuck);
                     float crown = smoothstep(.49,1.16,p.y)*smoothstep(.34,.76,_JumpTuck);
-                    // Sweep the wrists up and in behind the toes. Let the
-                    // outer joints disappear through the flank before the
-                    // shoulders round over, then reverse it on rebound.
                     float toes = smoothstep(.84,1.16,-p.y)*_Current.w*(1-smoothstep(.12,.37,_JumpTuck));
-                    q.y += .22*feet+.13*arms-.17*crown-.19*toes;
-                    q.xz -= right*dot(q.xz,right)*(.39*feet+.35*arms-.22*toes);
-                    float fold = max(max(feet,arms),crown);
+                    q.y += .22*feet-.17*crown-.19*toes;
+                    q.xz -= right*dot(q.xz,right)*(.39*feet-.22*toes);
+                    float fold = max(feet,crown);
                     float invRadius = rsqrt(max(dot(q,q),.0001));
                     float limbScale = lerp(1.,min(1.,.81*invRadius),fold);
                     float roundness = .97*smoothstep(.28,.71,_JumpTuck);
@@ -470,7 +466,11 @@ Shader "What Water Becomes/Suspended Water"
                         o.clip = TransformWorldToHClip(o.pos);
                         return o;
                     }
-                    if (_Contraction>=1)
+                    // Only the core contracts into the free drop. Keep
+                    // both wrists in the same world pose as their spray.
+                    float side = abs(dot(p.xz,float2(_Facing.z,-_Facing.x)));
+                    float arm = _JumpArms*smoothstep(.84,1.14,side);
+                    if (_Contraction>=1 && arm==0)
                     {
                         o.pos = _Character.xyz;
                         o.clip = TransformWorldToHClip(o.pos);
@@ -478,6 +478,7 @@ Shader "What Water Becomes/Suspended Water"
                     }
                     // Transport both surface tangents through the same field
                     // so that specular highlights follow the changing outline.
+                    float3 skinNormal = o.normal;
                     float3 v = abs(o.normal.y)<.9 ? float3(0,1,0) : float3(1,0,0);
                     float3 s = normalize(cross(v,o.normal))*.005;
                     float3 b = cross(o.normal,s);
@@ -505,6 +506,12 @@ Shader "What Water Becomes/Suspended Water"
                     o.pos.y -= .48*_DashForm*_Contraction;
                     // Keep the feet in the pool as the body rises out of it.
                     o.pos.y -= _FootHeight*(1-(1-_Contraction)*(1-.56*_Contraction));
+                    if (arm>0)
+                    {
+                        o.pos = lerp(o.pos,_Character.xyz+spinYaw(p),arm);
+                        o.normal = normalize(lerp(o.normal,spinYaw(skinNormal),arm));
+                        o.local = lerp(o.local,p,arm);
+                    }
                 }
                 else
                 {
@@ -1059,7 +1066,11 @@ Shader "What Water Becomes/Suspended Water"
                 float3 ray = refract(-v,normalize(lerp(smoothN,n,.11)),1./1.333);
                 float thickness = lengthInWater*lerp(1.,.44,_Phase);
                 if (_Character.w>.5) thickness = lengthInWater;
-                if (_Character.w<1.5) thickness *= (1-_Contraction)*lerp(1.,.21,_Cascade);
+                if (_Character.w<1.5)
+                {
+                    float arm = _Character.w>.5 ? .36*_JumpArms : 0;
+                    thickness *= max(1-_Contraction,arm)*lerp(1.,.21,_Cascade);
+                }
                 float3 shift = (ray+v)*thickness*.58;
                 float clarity = _Clarity*(1-.42*tir);
                 // The dash and jump both borrow the free drop mesh.

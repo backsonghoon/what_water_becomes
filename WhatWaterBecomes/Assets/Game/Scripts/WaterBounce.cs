@@ -74,9 +74,9 @@ namespace WhatWaterBecomes
                 float speed = Mathf.Clamp(player.LaunchSpeed/ReferenceSpeed,.45f,1.25f);
                 float loaded = Mathf.Clamp01(-strain/.64f);
                 strain = Mathf.Clamp(strain,-.64f,.21f);
-                rate = Mathf.Clamp(rate*.22f,-3,3)-16.1f*speed*(1-loaded);
+                rate = Mathf.Clamp(rate*.22f,-3,3)-17.4f*speed*(1-loaded);
                 loadTime = (.051f-.026f*loaded)/Tempo;
-                thrust = (18.1f-4.1f*loaded)*speed;
+                thrust = (19.6f-4.6f*loaded)*speed;
                 Impact = contactPressure = 0;
             }
             if (loadTime>0)
@@ -109,6 +109,12 @@ namespace WhatWaterBecomes
             Fall = Lift = 0;
             if (flying)
             {
+                // The loose water catches the core at the apex, spreads
+                // across it, then draws out behind the falling drop.
+                float phase = player.JumpProgress;
+                extension += .105f*LiquidSurface.Pulse(.08f,.18f,.3f,phase)
+                           - .195f*LiquidSurface.Pulse(.34f,.49f,.62f,phase)
+                           + .126f*LiquidSurface.Pulse(.53f,.665f,.81f,phase);
                 Fall = Mathf.Clamp(-player.VerticalSpeed/ReferenceSpeed,0,1.35f);
                 if (Fall>0)
                 {

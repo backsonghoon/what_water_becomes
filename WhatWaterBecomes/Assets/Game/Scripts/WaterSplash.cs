@@ -1005,19 +1005,44 @@ namespace WhatWaterBecomes
 
         // A handful of beads carry the last upward impulse beyond the apex.
         // Start their necks inside the actual bulge, not at a nominal radius.
+        // A piece of the rising mitten pulls into a neck, then breaks
+        // into beads. The tail leaves with the hand, the cap outruns it.
+        public void Flick(Vector3 tip, Vector3 outward, WaterPlayer player, float age)
+        {
+            float floor = player.FloorY;
+            if (draining || tip.y<=floor) return;
+            var across = Vector3.Cross(outward,Vector3.up);
+            var drift = Vector3.ClampMagnitude(player.Velocity,7)*Range(.54f,.93f);
+            float rise = Mathf.Max(0,player.VerticalSpeed);
+            var stem = drift+Vector3.up*(rise+Range(.24f,1.15f));
+            var flick = outward*Range(1.12f,3.42f)+across*Range(-1.85f,1.85f);
+            var speed = drift+flick+Vector3.up*(.94f*rise+Range(4.9f,7.35f));
+            Fling(tip,stem,speed,floor,Range(.115f,.178f),age,Range(.8f,1.25f),fragment:true);
+            int count = random.Next(3,8);
+            for (int i=0; i<count; i++)
+            {
+                var spray = drift+flick*Range(.35f,1.48f)+across*Range(-2.38f,2.38f);
+                spray += Vector3.up*(.84f*rise+Range(2.35f,7.85f));
+                Drip(tip,spray,floor,Range(.026f,.087f),-age,Range(.76f,1.8f));
+            }
+        }
+
         public void Shed(LiquidSurface surface, Transform source, float plant, Vector3 velocity, float floor)
         {
-            int count = random.Next(5,9);
+            int count = random.Next(5,11);
             float offset = Range(0,RingSize);
             Vector3 carried = Vector3.ClampMagnitude(velocity,5);
             for (int i=0; i<count; i++)
             {
                 int side = (int)(offset+(i+Range(-.24f,.24f))*RingSize/count+RingSize)%RingSize;
-                var p = surface.DropPoint(Range(.42f,.72f),side);
+                var p = surface.DropPoint(Range(.42f,.82f),side);
                 var radial = source.TransformDirection(new Vector3(p.x,0,p.z).normalized);
                 var root = source.TransformPoint(p)-Vector3.up*plant;
-                var v = carried*Range(.58f,1)+radial*Range(1.05f,2.3f)+Vector3.up*Range(1.1f,3.36f);
-                Fling(root,carried+Vector3.down*Range(0,.9f),v,floor,Range(.062f,.134f));
+                var tangent = Vector3.Cross(radial,Vector3.up);
+                var v = carried*Range(.42f,1)+radial*Range(.87f,3.14f)
+                      + tangent*Range(-1.36f,1.36f)+Vector3.up*Range(1.2f,4.95f);
+                Fling(root,carried+Vector3.down*Range(0,.9f),v,floor,Range(.053f,.139f),
+                      draw:Range(.68f,1.37f),fragment:random.Next(4)==0);
             }
         }
 
@@ -1040,7 +1065,7 @@ namespace WhatWaterBecomes
                 {
                     spires--;
                     // Leave the front open while the toes pull free. The
-                    // higher cords frame the folding arms on either side.
+                    // higher cords frame the lifting arms on either side.
                     float lift = 1-.74f*Ease(.19f,.9f,Vector3.Dot(radial,facing));
                     float h = Range(1.52f,2.57f)*lift;
                     var reach = radial*Range(.38f,.68f)+Vector3.up*h;

@@ -44,7 +44,7 @@ namespace WhatWaterBecomes
         Vector2 orbit, goalOrbit, pitchLimits, lastPointer;
         float targetHeight, initialSize, terrainHeight;
         float simulationTime, zoom, goalZoom;
-        float lastFlight = -1, takeoff, launchTuck, launchGap, dashForm, dropOffset;
+        float lastFlight = -1, takeoff, launchTuck, launchGap, shedAt, dashForm, dropOffset;
         WaterSpin spin;
         enum Button { None, Dash, Jump, Spin, Jet }
         Button hover;
@@ -156,7 +156,7 @@ namespace WhatWaterBecomes
             if (Form==Character && spin.Amount>0)
             {
                 // Start a manual morph from the visible spinning rig, even
-                // if the underlying jump currently has no visible limbs.
+                // while the underlying jump still has a free drop for a torso.
                 weights[Character] = Mathf.Lerp(weights[Character],1,spin.Rig);
                 weights[Ball] = 1-weights[Character];
                 spin.Release();
@@ -394,8 +394,7 @@ namespace WhatWaterBecomes
             {
                 takeoff = lastFlight<0 ? CharacterScale(weights[Character]) : weights[Character];
                 // A buffered jump can reverse the unfolding rig partway.
-                // Keep those limbs submerged instead of showing a standing
-                // pose for one frame between two drops.
+                // Keep the feet submerged between two drops.
                 launchTuck = lastFlight==1 ? properties.GetFloat("_JumpTuck") : 0;
                 // An idle ball hovers above the floor. Close that gap over
                 // the preload while keeping a repeat jump planted.
@@ -403,9 +402,10 @@ namespace WhatWaterBecomes
                     ? Mathf.Max(0,transform.localPosition.y+surface.Mesh.bounds.min.y-.012f)
                       * Mathf.SmoothStep(0,1,2*weights[Ball]-1) : 0;
                 surface.BeginJump(spray.Range(0,64));
+                shedAt = spray.Range(.42f,.515f);
             }
             bool airborne = jumping && landed<0;
-            bool shed = dt>0 && airborne && lastFlight>=0 && lastFlight<.447f && flight>=.447f && !player.DashStep;
+            bool shed = dt>0 && airborne && lastFlight>=0 && lastFlight<shedAt && flight>=shedAt && !player.DashStep;
             lastFlight = jumping ? flight : -1;
             var flow = surface.Flow;
             // A dash or spin pulls the player back through the crest quickly.
@@ -437,7 +437,7 @@ namespace WhatWaterBecomes
             if (jumping)
             {
                 // Return through the same rounded pose. The skin fills the
-                // compressed core before the hands and toes unfold.
+                // compressed core before the toes unfold.
                 tuck = airborne ? Mathf.Lerp(launchTuck,1,Mathf.InverseLerp(.089f,.444f,flight))
                                 : 1-Mathf.InverseLerp(.028f,.222f,recovery);
                 float form = airborne ? takeoff*(1-Mathf.SmoothStep(0,1,(tuck-.67f)/.33f))
@@ -546,6 +546,9 @@ namespace WhatWaterBecomes
             // Only the free drop is shifted to plant its underside. Follow
             // the chest back up as the standing body emerges from it.
             dropOffset = plant*(1-skin);
+            if (player && contact!=null)
+                contact.FloatArms(player,spray,properties,transform.position-Vector3.up*dropOffset,
+                                  skin,jumping ? (1-jet)*(1-whirl) : 0,dt);
             if (player && dt>0 && Form==Character && player.DashExit-dt<WaterPlayer.DashSettleTime)
             {
                 var center = Chest(transform.position);

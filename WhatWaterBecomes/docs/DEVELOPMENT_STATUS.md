@@ -1,5 +1,20 @@
 # 개발 상태
 
+## 2026-12-28 점프 중 쭈디의 팔 길이 조정
+
+- [WaterContact](../Assets/Game/Scripts/WaterContact.cs)의 `ArmStroke.Point`에서 어깨 바깥으로 뻗는 길이를 70%로 줄였다. 손목의 위상과 물방울 분리 시점은 그대로 두고, 관절과 물방울이 같은 손끝 위치를 쓰도록 유지했다. 착지하면 기존 복귀 시간에 맞춰 기본 자세로 돌아온다.
+- Unity 6000.7.0f1 임시 씬에서 15·30·60·120fps별로 제자리와 방향 전환 점프를 검사했다. 점프 진행률 14% 이후부터 착지 전까지 양팔 680개 표본에서 어깨와 손끝의 수평 거리가 수정 전 계산값의 70%였다. 60fps에서 평균 0.750에서 0.525유닛으로 줄었고 점프 높이는 2.47488유닛이었다. 정면 윤곽에서 팔이 끊긴 프레임은 없었다. 8회 모두 양손에서 각 3번씩 물방울이 위로 떨어져 나왔고 착지 후 점프 자세의 가중치가 0으로 돌아왔다.
+- 컴파일 완료, 셰이더 메시지와 새 콘솔 오류·경고 0건을 확인했다. 작업 전에는 프로파일러 버퍼 경고 1건이 있었다. 임시 검증 자료를 정리하고 InGameScene 편집 모드를 복원했다. 별도 기기 빌드는 실행하지 않았다. Unity CLI와 Pipeline은 아래 점프 작업과 같은 문서를 참고했다.
+
+## 2026-12-28 쭈디의 점프 높이와 팔에서 흩어지는 물방울
+
+- [WaterPlayer](../Assets/Game/Scripts/WaterPlayer.cs) 기본값과 [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 JJudy 점프 높이를 1.65에서 2.475유닛으로 올렸다. 중력 26과 이동 속도, 충돌체, 카메라 설정은 유지했다. [WaterBounce](../Assets/Game/Scripts/WaterBounce.cs)에서 이륙 시 압축과 반동을 키웠다. 정점에서 몸이 옆으로 퍼지고 하강하면서 다시 세로로 길어진다.
+- [WaterContact](../Assets/Game/Scripts/WaterContact.cs)가 양팔의 기존 관절을 따라 손끝까지 시차를 두고 위아래로 흔든다. [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)와 [물 셰이더](../Assets/Game/Shaders/SuspendedWater.shader)는 몸통이 물방울이 된 동안에도 팔을 남긴다. 대시와 회전에는 해당 동작을 우선한다. [WaterSplash](../Assets/Game/Scripts/WaterSplash.cs)는 손이 위로 튀다 느려질 때 가는 물줄기를 끊어 파편으로 흩뿌린다. 손마다 분리 시점을 달리하고 물방울의 수와 크기, 속도, 방향을 바꾼다. 정점 부근에서 몸통의 방울이 떨어지는 시점도 점프마다 달라진다.
+- Unity 6000.7.0f1에서 InGameScene 복제본에 가상 키보드 입력을 넣었다. 첫 검증에서 손끝의 로컬 좌표를 월드 좌표로 사용한 문제와 착지 때 손이 바닥 아래로 내려가는 문제를 고쳤다. 15·30·60·120fps 간격으로 제자리와 방향 전환 점프 8회를 검사했다. 60fps에서 캐릭터의 최대 상승량은 1.64949에서 2.47488유닛, 120fps에서는 1.64995에서 2.47489유닛이었다. 점프 진행률 14% 이후 착지 전까지 정면 PlayerMask의 양팔과 몸 사이에 빈 열이 없었고, 손끝과 물방울 방출에 쓴 관절 좌표의 차이는 0.000003유닛 이하였다. 양손에서 각각 3회씩 나온 큰 방울 총 48개의 발사값으로 궤적을 계산했다. 분리 후 0.08초가 지난 첫 프레임에 모두 해당 손끝보다 0.30유닛 이상 높았다.
+- 60fps에서 착지 직전 예약한 재점프, 공중 회전·대시·분사·변신, 도약과 동시 대시, 회전과 분사 조합을 확인했다. 공중에서 0번을 약 0.38초 간격으로 두 번 누르면 기존 물방울 한도 2,400개에 8프레임 동안 도달했다. 이때 새 방울이 일부 생략될 수 있다. 공용 한도는 유지했다. 입력 종료 3초 후 일반 방울·파편·물줄기는 모두 0개였다.
+- 프로젝트에 고정된 CLI 1.0.1에서는 재컴파일의 `--wait`와 필드 조회의 `--type`을 지원하지 않아 각각 `script recompile_status`와 `component get_fields --component`로 확인했다. 도메인 재로드 도중 콘솔 조회가 중단돼 준비 완료 후 다시 확인했다. 컴파일 완료, 물 셰이더 메시지 0건, 새 콘솔 오류·경고 0건이었다. 작업 전 Pipeline 기록에는 오류 2건과 경고 4건이 있었다. 원본 씬을 편집 모드로 복원하고 임시 검증 자료를 정리했다. 기기 빌드는 실행하지 않았다.
+- Unity CLI의 `integration-advanced.md`, `diagnostics-maintenance.md`, `playmode-verification-loop.md`와 Unity Pipeline 1.0.1의 `connectivity.md`, `commands/`의 `editor-lifecycle-and-observability.md`, `runtime.md`, `scenes.md`, `gameobjects-and-components.md`, `assets-and-files.md`, `scripts.md`, `build-and-compilation.md`, `wait.md`를 참고했다.
+
 ## 2026-12-28 벽에서 떨어져 방울로 갈라지는 쭈디의 충돌 파동
 
 - [CourseContact](../Assets/Game/Shaders/CourseContact.hlsl)에서 벽에 동그랗게 그리던 밝은 띠 두 겹과 테두리 반짝임을 지웠다. 젖은 자국만 아래로 흘러 옅어진다. [WaterSplash](../Assets/Game/Scripts/WaterSplash.cs)의 입체 물결이 충돌 파동의 윤곽과 반사를 모두 만든다.
