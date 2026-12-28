@@ -565,6 +565,34 @@ namespace WhatWaterBecomes
             readonly byte layer;
             bool Raised => layer!=0;
             NativeArray<float> now, past, foam;
+            NativeArray<Row> rows;
+
+            // A long stroke can leave widely separated patches in one grid.
+            // Track inclusive starts and exclusive ends in world coordinates.
+            struct Span
+            {
+                public int first, end;
+                public bool Empty => first>=end;
+
+                public void Include(int x)
+                {
+                    if (Empty) { first = x; end = x+1; }
+                    else { first = Mathf.Min(first,x); end = Mathf.Max(end,x+1); }
+                }
+
+                public void Merge(Span other)
+                {
+                    if (other.Empty) return;
+                    if (Empty) this = other;
+                    else { first = Mathf.Min(first,other.first); end = Mathf.Max(end,other.end); }
+                }
+            }
+
+            struct Row
+            {
+                public Span active, visible;
+            }
+
             int left, right, bottom, top, minX, maxX, minZ, maxZ;
             public bool Active => left<=right;
 
@@ -575,6 +603,7 @@ namespace WhatWaterBecomes
                 layer = (byte)(raised ? 1 : 0);
                 pitch = 256;
                 mask = pitch-1;
+                rows = new NativeArray<Row>(pitch,Allocator.Persistent);
                 indices = new NativeArray<int>(2*(pitch+2),Allocator.Persistent);
                 now = new NativeArray<float>(pitch*pitch,Allocator.Persistent);
                 past = new NativeArray<float>(now.Length,Allocator.Persistent);
@@ -588,6 +617,7 @@ namespace WhatWaterBecomes
 
             public void Dispose()
             {
+                rows.Dispose();
                 indices.Dispose();
                 now.Dispose();
                 past.Dispose();
@@ -620,7 +650,14 @@ namespace WhatWaterBecomes
             // A pressure ridge with a compensating trough has zero net
             // volume on open water. Setting dh/dt = -c dh/ds launches it
             // away from the hull instead of mirroring it under the body.
-            public void Displace(Vector3 p, Vector3 side, float amplitude, float width)
+            public void Displace(Vector3 p, Vector3 side, float amplitude, float width) =>
+                AddRidge(ref this,p,side,amplitude,width);
+
+            [BurstCompile]
+            static void AddRidge(ref Grid grid, in Vector3 p, in Vector3 side, float amplitude, float width) =>
+                grid.Ridge(p,side,amplitude,width);
+
+            void Ridge(Vector3 p, Vector3 side, float amplitude, float width)
             {
                 int cx = Mathf.RoundToInt(p.x/Cell), cz = Mathf.RoundToInt(p.z/Cell);
                 int x0 = Mathf.Max(minX,cx-7), x1 = Mathf.Min(maxX,cx+7);
@@ -644,7 +681,13 @@ namespace WhatWaterBecomes
 
             // A heavy returning drop leaves a small hollow with a raised rim.
             // Its outward ripple is part of the same surface, even after a turn.
-            public void Dent(Vector3 p, float radius, float speed)
+            public void Dent(Vector3 p, float radius, float speed) => AddDent(ref this,p,radius,speed);
+
+            [BurstCompile]
+            static void AddDent(ref Grid grid, in Vector3 p, float radius, float speed) =>
+                grid.Depress(p,radius,speed);
+
+            void Depress(Vector3 p, float radius, float speed)
             {
                 int cx = Mathf.RoundToInt(p.x/Cell), cz = Mathf.RoundToInt(p.z/Cell);
                 float inv = 1/(.092f+.38f*radius);
@@ -670,6 +713,12 @@ namespace WhatWaterBecomes
                 past[i] += (h-speed*Step)/Loss;
                 foam[i] = Mathf.Min(1,foam[i]+air*3.28f);
                 Include(x,z);
+                // A contact can arrive between substeps. Let the draw pass
+                // test the changed cell even if the next step has not run yet.
+                var row = rows[z&mask];
+                row.active.Include(x);
+                row.visible.Include(x);
+                rows[z&mask] = row;
             }
 
             // Direct calls are synchronous. All substeps see the previous
@@ -688,10 +737,22 @@ namespace WhatWaterBecomes
                 int z0 = Mathf.Max(minZ,bottom-dz), z1 = Mathf.Min(maxZ,top+dz);
                 left = int.MaxValue;
                 right = int.MinValue;
+                // A nine-point stencil can reach only the neighbouring rows
+                // and one cell past their ends. Keep the old south span while
+                // replacing this row, just as the height buffers swap below.
+                Span previous = rows[(z0-1)&mask].active;
                 for (int z=z0; z<=z1; z++)
                 {
                     int row = (z&mask)*pitch, north = ((z+1)&mask)*pitch, south = ((z-1)&mask)*pitch;
-                    for (int x=x0; x<=x1; x++)
+                    var range = previous;
+                    previous = rows[z&mask].active;
+                    range.Merge(previous);
+                    range.Merge(rows[(z+1)&mask].active);
+                    if (range.Empty) continue;
+                    Row nextRow = default;
+                    int first = Mathf.Max(x0,range.first-1);
+                    int last = Mathf.Min(x1,range.end);
+                    for (int x=first; x<=last; x++)
                     {
                         int col = x&mask, i = row+col;
                         float h = now[i];
@@ -709,13 +770,18 @@ namespace WhatWaterBecomes
                         if (Mathf.Abs(next)+Mathf.Abs(h)<.00013f && bubbles<.001f)
                         {
                             past[i] = foam[i] = 0;
-                            if (h!=0) Include(x,z);
+                            if (h!=0) nextRow.active.Include(x);
                             continue;
                         }
                         past[i] = next;
                         foam[i] = bubbles;
-                        Include(x,z);
+                        nextRow.active.Include(x);
+                        if (Visible(next,bubbles)) nextRow.visible.Include(x);
                     }
+                    rows[z&mask] = nextRow;
+                    if (nextRow.active.Empty) continue;
+                    Include(nextRow.active.first,z);
+                    Include(nextRow.active.end-1,z);
                 }
                 var swap = now;
                 now = past;
@@ -745,7 +811,8 @@ namespace WhatWaterBecomes
                 return n;
             }
 
-            bool Visible(int i) => Mathf.Abs(now[i])+.04f*foam[i]>.00115f;
+            static bool Visible(float h, float bubbles) => Mathf.Abs(h)+.04f*bubbles>.00115f;
+            bool Visible(int i) => Visible(now[i],foam[i]);
 
             [BurstCompile]
             public static void Append(ref Grid grid, ref Buffer wake) => grid.Triangulate(ref wake);
@@ -761,8 +828,10 @@ namespace WhatWaterBecomes
                 {
                     for (int k=0; k<right-left+3; k++) indices[high+k] = 0;
                     int row = (z&mask)*pitch, north = ((z+1)&mask)*pitch;
+                    var span = rows[z&mask].visible;
+                    span.Merge(rows[(z+1)&mask].visible);
                     bool prev = false;
-                    for (int x=left-1; x<=right; x++)
+                    for (int x=span.first-1; !span.Empty && x<span.end; x++)
                     {
                         int col = (x+1)&mask;
                         bool wet = Visible(row+col) || Visible(north+col);
@@ -773,8 +842,7 @@ namespace WhatWaterBecomes
                             int b = Vertex(ref wake,x+1,z,low+j+1);
                             int c = Vertex(ref wake,x,z+1,high+j);
                             int d = Vertex(ref wake,x+1,z+1,high+j+1);
-                            wake.faces.Add(a); wake.faces.Add(c); wake.faces.Add(b);
-                            wake.faces.Add(b); wake.faces.Add(c); wake.faces.Add(d);
+                            wake.faces.Add(new Quad(a,b,c,d));
                         }
                         prev = wet;
                     }
@@ -785,18 +853,32 @@ namespace WhatWaterBecomes
         }
 
         readonly List<Surface> surfaces = new List<Surface>(4);
+        // Append one complete quad per visible cell. Reinterpret the six
+        // contiguous 32-bit indices when uploading, without a second copy.
+        readonly struct Quad
+        {
+            readonly int a, c, b, b2, c2, d;
+            public Quad(int a, int b, int c, int d)
+            {
+                this.a = a;
+                this.b = b2 = b;
+                this.c = c2 = c;
+                this.d = d;
+            }
+        }
+
         struct Buffer
         {
             public NativeList<Vector3> vertices, normals;
             public NativeList<Vector2> uv;
-            public NativeList<int> faces;
+            public NativeList<Quad> faces;
 
             public void Create()
             {
                 vertices = new NativeList<Vector3>(16384,Allocator.Persistent);
                 normals = new NativeList<Vector3>(16384,Allocator.Persistent);
                 uv = new NativeList<Vector2>(16384,Allocator.Persistent);
-                faces = new NativeList<int>(6*16384,Allocator.Persistent);
+                faces = new NativeList<Quad>(16384,Allocator.Persistent);
             }
 
             public void Clear()
@@ -1018,7 +1100,7 @@ namespace WhatWaterBecomes
             mesh.SetVertices(buffer.vertices.AsArray());
             mesh.SetNormals(buffer.normals.AsArray());
             mesh.SetUVs(0,buffer.uv.AsArray());
-            mesh.SetIndices(buffer.faces.AsArray(),MeshTopology.Triangles,0);
+            mesh.SetIndices(buffer.faces.AsArray().Reinterpret<int>(6*sizeof(int)),MeshTopology.Triangles,0);
             properties.SetFloat("_Clock",time);
             display.SetPropertyBlock(properties);
         }

@@ -1,3 +1,4 @@
+using Unity.Collections;
 using UnityEngine;
 using UnityEngine.Rendering;
 
@@ -7,19 +8,16 @@ namespace WhatWaterBecomes
     // for the current camera. Entrained air scatters light in the fast mist.
     internal sealed class FineSpray
     {
-        struct Corner
+        internal struct Corner
         {
             public Vector3 center, axis;
             public Vector2 radii;
             public float air;
         }
 
-        readonly Corner[] corners;
+        public NativeArray<Corner> corners;
         readonly Mesh mesh;
         readonly MeshRenderer display;
-        Bounds bounds;
-        float extent;
-        int count;
 
         public FineSpray(WaterSplash owner, Material water, int capacity)
         {
@@ -33,7 +31,7 @@ namespace WhatWaterBecomes
             properties.SetFloat("_Spray",3);
             display.SetPropertyBlock(properties);
 
-            corners = new Corner[capacity*4];
+            corners = new NativeArray<Corner>(capacity*4,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
             mesh = new Mesh { name = "Fine spray", hideFlags = HideFlags.DontSave };
             mesh.MarkDynamic();
             mesh.SetVertexBufferParams(corners.Length,
@@ -57,39 +55,45 @@ namespace WhatWaterBecomes
             root.AddComponent<MeshFilter>().sharedMesh = mesh;
         }
 
-        public void Add(Vector3 center, Vector3 axis, float radius, float ratio, float air=0)
+        // The splash builder fills the projected quads alongside the solid beads.
+        internal struct Buffer
         {
-            float width = radius/Mathf.Sqrt(ratio), length = radius*ratio;
-            if (count==0) bounds = new Bounds(center,Vector3.zero);
-            else bounds.Encapsulate(center);
-            extent = Mathf.Max(extent,Mathf.Max(width,length));
-            var corner = new Corner { center=center, axis=axis, radii=new Vector2(-width,-length), air=air };
-            corners[count++] = corner;
-            corner.radii.y = length;
-            corners[count++] = corner;
-            corner.radii.x = width;
-            corners[count++] = corner;
-            corner.radii.y = -length;
-            corners[count++] = corner;
+            public NativeArray<Corner> corners;
+            public Bounds bounds;
+            public float extent;
+            public int count;
+
+            public void Add(Vector3 center, Vector3 axis, float radius, float ratio, float air=0)
+            {
+                float width = radius/Mathf.Sqrt(ratio), length = radius*ratio;
+                if (count==0) bounds = new Bounds(center,Vector3.zero);
+                else bounds.Encapsulate(center);
+                extent = Mathf.Max(extent,Mathf.Max(width,length));
+                var corner = new Corner { center=center, axis=axis, radii=new Vector2(-width,-length), air=air };
+                corners[count++] = corner;
+                corner.radii.y = length;
+                corners[count++] = corner;
+                corner.radii.x = width;
+                corners[count++] = corner;
+                corner.radii.y = -length;
+                corners[count++] = corner;
+            }
         }
 
-        public void Draw()
+        public void Draw(int count, Bounds bounds)
         {
             if (count==0 && !display.enabled) return;
             display.enabled = count>0;
-            // Each ellipsoid fits inside its longest radius, in every view.
-            bounds.Expand(2*extent);
             if (count>0) mesh.SetVertexBufferData(corners,0,0,count);
             mesh.SetSubMesh(0,new SubMeshDescriptor(0,count/4*6) {
                 vertexCount=count, bounds=bounds
             },MeshUpdateFlags.DontRecalculateBounds);
             mesh.bounds = bounds;
-            count = 0;
-            extent = 0;
         }
 
         public void Dispose()
         {
+            if (corners.IsCreated) corners.Dispose();
             if (mesh) Object.Destroy(mesh);
         }
     }

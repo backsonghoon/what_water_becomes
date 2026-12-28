@@ -43,11 +43,11 @@ namespace WhatWaterBecomes
 
         public void Dispose() => crest.Dispose();
 
-        public void Begin(Vector3[] points, float time)
+        public void Begin(NativeArray<Vector3> points, float time)
         {
             // Capture even a half-built crest. No reset to a rest mesh when
             // the player selects another form during a wave.
-            if (!crest.points.IsCreated) crest.Allocate(points.Length,currents.Length);
+            if (!crest.source.IsCreated) crest.Allocate(points.Length,currents.Length);
             crest.source.CopyFrom(points);
             lastTravel = Travel;
             carried = Surge;
@@ -110,10 +110,11 @@ namespace WhatWaterBecomes
                                second*Mathf.Cos(b),second*Mathf.Sin(b));
         }
 
-        public void Deform(Vector3[] points, Vector2[] circle, Vector4[] angular, Vector2[] sphere, bool revealFace)
+        public void Deform(NativeArray<Vector3> points, Vector2[] circle, Vector4[] angular, Vector2[] sphere, bool revealFace)
         {
             SampleCurrents();
-            crest.points.CopyFrom(points);
+            // Run completes here. The surface owns the input and output buffer.
+            crest.points = points;
             crest.currents.CopyFrom(currents);
             crest.reach = Reach;
             crest.p = Front;
@@ -128,7 +129,6 @@ namespace WhatWaterBecomes
             crest.resume = carried>0;
             if (!crest.circle.IsCreated) crest.SetProfile(circle,angular,sphere);
             crest.Run();
-            crest.points.CopyTo(points);
             crest.rim.CopyTo(Rim);
         }
 
@@ -147,7 +147,6 @@ namespace WhatWaterBecomes
             public void Allocate(int count, int sides)
             {
                 source = new NativeArray<Vector3>(count,Allocator.Persistent);
-                points = new NativeArray<Vector3>(count,Allocator.Persistent);
                 surf = new NativeArray<Vector2>(count,Allocator.Persistent);
                 oldSurf = new NativeArray<Vector2>(count,Allocator.Persistent);
                 rim = new NativeArray<float>(2*sides,Allocator.Persistent);
@@ -174,9 +173,9 @@ namespace WhatWaterBecomes
 
             public void Dispose()
             {
-                if (!points.IsCreated) return;
+                if (!source.IsCreated) return;
                 source.Dispose();
-                points.Dispose();
+                points = default;
                 surf.Dispose();
                 oldSurf.Dispose();
                 rim.Dispose();
