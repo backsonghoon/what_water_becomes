@@ -1,5 +1,19 @@
 # 개발 상태
 
+## 2026-12-29 산비탈의 2번 물줄기 충돌
+
+- [JetFlight](../Assets/Game/Scripts/JetFlight.cs)에서 입 앞 4칸의 지형이 검사 시작점보다 높으면 아래로 쏜 광선이 산을 지나 숨은 바닥(−9m)만 읽었다. 이때만 [WaterTerrain.Height](../Assets/Game/Scripts/WaterTerrain.cs)로 위에서 다시 찾는다. 발사 높이 보정은 원래의 검사 높이까지만 허용한다. 가까운 면을 먼저 만나는 구체 스윕과 평지 사거리 10.4m를 유지했다. 처음에는 전 구간을 위에서 검사했으나 출발점 왼쪽 박스 윗면이 궤적을 바꿔, 정상적인 낮은 지면을 찾았을 때는 다시 검사하지 않도록 수정했다.
+- [JetSurface](../Assets/Game/Scripts/JetSurface.cs)에서 마른 바닥에 맞을 때 작은 파편만 만들고 반환하던 경로를 없앴다. 물이 도달한 지점에서 경사에 맞춰 물막과 물방울이 튀고, 물막의 폭과 방향에 맞게 내리막 쪽 높이 제한도 낮춘다. 파동은 실제 수면에만 전달한다. 도착한 물줄기 끝은 충돌면까지의 거리만큼 굵기를 확보해 늘어나거나 표면이 일렁일 때 뜨는 틈을 줄였다.
+- 울퉁불퉁한 지면에서는 충돌면 하나로만 물줄기의 끝과 물막을 자르면 옆으로 높아지는 지형에 일부가 묻혔다. `GroundPatch`는 같은 충돌체의 여덟 방향을 1m, 2m 거리에서 읽고 그 사이의 경사를 보간한다. 충돌점이 5cm 미만으로 움직이고 면의 방향이 거의 그대로면 측정값을 재사용한다. 새 물막마다 해당 시점의 지형을 보존한다.
+- Unity 6000.7.0f1의 `InGameScene`을 복제해 Play Mode에서 검사했다. 코스 좌표 (37, −135)에서 남서쪽으로 분사하면 물줄기의 발사점부터 충돌 순간의 물줄기 중심까지 평균 수평 거리가 2.31m에서 9.01m로 늘어났다. 21,008개 궤적 중 목적지가 3m 넘게 높아지는 4,973건에서 −9m를 참조한 횟수는 4,730회에서 0회로 줄었다. 점프 높이와 가장자리를 포함한 추가 검사에서 목표 지점의 지면을 확인한 130,858건도 모두 지형이나 구조물에 맞았다. 목표 지면을 확인할 수 없는 38건은 제외했다.
+- 가상 키보드의 `2`와 `NumPad 2`로 비탈 9곳, 벽과 물을 검사했다. 마른 경사면에서 물막이 나온 프레임은 수정 전 0/450, 수정 후 410/410이었다. 착탄 시간이 달라져 충돌 프레임 수가 달라진다. 마른 착탄점에 생긴 파동은 0회다. 왼쪽 벽 정면에는 기존과 같은 7.16m에서 맞았고, 벽을 타고 하천으로 내려간 물과 직접 수면에 맞은 물은 각각 물 위에서만 파동을 냈다.
+- 비탈 9곳에서 물줄기 끝의 표본과 실제 지면 사이의 최대 간격은 끝 굵기 보정 전 8.6cm에서 최종 2.3cm로 줄었다. 약 56°인 비탈에 연속 분사한 932개 충돌 프레임에서 지면과 대조한 물줄기 정점 223,785개, 별도 검사에서 충돌점 90cm 이내 물막 표본 39,052개는 지면 아래로 내려가지 않았다. 이 수치는 검사한 위치의 결과다. 인접 충돌체와 모든 물방울의 접촉까지 전수 검사하지는 않았다.
+- 15·30·60·120fps 간격으로 이동과 점프, 대시, 회전을 섞어 1,470프레임을 재생했다. 1,037개 충돌 프레임 모두 물막이 나왔고 마른 산길의 수면 파동, 종료 후 남은 물방울, 비정상 좌표가 없었다. [VerifyValley](../Tools/Level/VerifyValley.cs)에서 수면 12,969셀의 연결, 흐르는 16구간, 박스 622개를 확인했다.
+- 이 Mac에서 정지 충돌 44프레임 중 43회는 지형을 재사용했다. 새 물막 생성을 제외하고 `JetSurface.Strike`를 각 1,500회 호출한 평균은 재사용 시 0.43µs, 매번 재측정 시 6.02µs였다. 물막 7갈래, 정점 10,429개에서 `Draw` 50회 중앙값은 0.63ms였다. 세 검사 모두 호출 스레드의 관리 힙 할당은 0바이트였다. 전체 게임 프레임 시간은 측정하지 않았다.
+- Unity에서 컴파일과 플레이를 마친 시점의 콘솔 오류·경고는 0건이었다. 시작할 때는 콘솔 오류 0건, 프로파일러 경고 1건이었다. 외부 검사 코드의 변수명 중복과 선언 누락은 검사 코드에서 수정해 재실행했다. 원본 씬을 다시 열고 임시 씬을 삭제했다. 원본 씬, 지형 모델, 바닥 재질과 빌드 중 자동 저장된 설정 6개의 해시가 작업 전과 같다.
+- `JJudy-Jet.app`은 원본 씬만 포함하는 macOS 범용 빌드다. 빌드 오류 0건, `com.unity.ai.inference` 셰이더 경고 145건과 Intel Mac 지원 종료 예정 경고 1건이 있었다. 빌드 후 에디터 콘솔은 오류 0건, 묶어서 표시한 경고 31건이었다. 앱 서명 및 수정된 어셈블리 포함을 확인했다. 조작 검사는 Unity Play Mode에서 했고 별도 앱에서 반복하지 않았다.
+- Unity 6000.7의 [Physics.Raycast](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/physics/raycast), [Collider.Raycast](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/collider/raycast), [Physics.SphereCast](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/physics/spherecast), [Physics.SphereCastNonAlloc](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/physics/spherecastnonalloc), [Mesh Collider](https://docs.unity.com/en-us/engine/6000.7/manual/physics-section/physics-overview/collision-section/collider-shapes/mesh-colliders/class-mesh-collider)를 참고했다. 검증 과정에서는 `raycast-checklist.md`, `collision-checklist.md`, `playmode-verification-loop.md`와 Unity Pipeline 1.0.1의 `scripts.md`, `scenes.md`, `runtime.md`, `build-and-compilation.md`를 확인했다.
+
 ## 2026-12-29 프로토타입 격자 지형과 연속된 여울
 
 ### 플레이와 현재 씬

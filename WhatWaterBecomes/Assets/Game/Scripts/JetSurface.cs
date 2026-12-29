@@ -20,7 +20,7 @@ namespace WhatWaterBecomes
                            +JetFlight.Capacity*Folds*FoldSides
                            +(Across+1)*(Down+1)+Across*(Rings+1)
                            +Plumes*2*(Width+1)*(Height+1);
-        const float Gravity = 18;
+        const float Gravity = 18, MinGroundNormalY = .45f;
         readonly WaterSplash spray;
         readonly JetFlight jet;
         readonly MeshRenderer display;
@@ -29,11 +29,68 @@ namespace WhatWaterBecomes
         JetMesh geometry;
 
         RaycastHit contact;
+        GroundPatch ground;
         Vector3 forward, side;
         float floor, contactTime, released, nextBurst;
 
+        // A single tangent plane misses the uphill lip of a hollow. Sample
+        // eight directions at one and two metres on the same collider.
+        // The tip and all its fans share the slopes, even after a turn.
+        internal readonly struct GroundPatch
+        {
+            readonly Vector3 origin, normal, side, forward;
+            readonly Vector4 axes, diagonals, outerAxes, outerDiagonals;
+
+            public GroundPatch(RaycastHit hit, Vector3 side, Vector3 forward)
+            {
+                origin = hit.point;
+                normal = hit.normal;
+                this.side = side;
+                this.forward = forward;
+                var a = (side+forward).normalized;
+                var b = (side-forward).normalized;
+                axes = Sample(hit,side,forward,1);
+                diagonals = Sample(hit,a,b,1);
+                outerAxes = Sample(hit,side,forward,2);
+                outerDiagonals = Sample(hit,a,b,2);
+            }
+
+            public bool Fits(in RaycastHit hit) =>
+                (origin-hit.point).sqrMagnitude<.0025f && Vector3.Dot(normal,hit.normal)>.9995f;
+
+            static Vector4 Sample(in RaycastHit hit, Vector3 a, Vector3 b, float reach) =>
+                new Vector4(Probe(hit,a,reach),Probe(hit,-a,reach),Probe(hit,b,reach),Probe(hit,-b,reach));
+
+            static float Probe(in RaycastHit hit, Vector3 direction, float reach)
+            {
+                float height = .45f*reach;
+                var ray = new Ray(hit.point+reach*direction+height*hit.normal,-hit.normal);
+                return hit.collider.Raycast(ray,out var rim,height-.005f) && Vector3.Dot(hit.normal,rim.normal)>.55f
+                    ? (height-rim.distance)/reach : 0;
+            }
+
+            static float Rise(Vector4 h, float x, float y) =>
+                Mathf.Max(h.x*x,-h.y*x)+Mathf.Max(h.z*y,-h.w*y);
+
+            public float Lift(Vector3 offset)
+            {
+                if (normal.y==0) return 0;
+                float x = Vector3.Dot(offset,side), y = Vector3.Dot(offset,forward);
+                float r2 = x*x+y*y;
+                if (r2>=9) return 0;
+                // Use the higher of the two projections, rotated 45 degrees
+                // apart. Keep the strike point fixed and fade past the rim.
+                float near = Mathf.Max(Rise(axes,x,y),.70710678f*Rise(diagonals,x+y,x-y));
+                if (r2<=1) return near*Mathf.Min(1,16*r2);
+                float r = Mathf.Sqrt(r2);
+                float far = Mathf.Max(Rise(outerAxes,x,y),.70710678f*Rise(outerDiagonals,x+y,x-y));
+                return Mathf.Lerp(near,far,r-1)*Mathf.Min(1,3-r);
+            }
+        }
+
         internal struct Plume
         {
+            public GroundPatch ground;
             public Vector3 origin, normal, along, across;
             public float span, reach, kick, age, life, seed, floor, bend;
             public float scale, fingers, curl;
@@ -120,21 +177,20 @@ namespace WhatWaterBecomes
             released = 0;
             var surface = hit.point;
             var tangent = Vector3.ProjectOnPlane(jet.Incoming,normal);
+            bool dry = false;
             if (fresh) nextBurst = 0;
-            if (normal.y>=.45f)
+            if (normal.y>=MinGroundNormalY)
             {
-                if (!spray.Wake.Terrain.Surface(surface,out float level))
+                // Only the ripple needs a pool. On solid ground the spray
+                // opens at the actual impact, tangent to the hillside.
+                if (spray.Wake.Terrain.Surface(surface,out float level))
                 {
-                    if (nextBurst<=0)
-                    {
-                        spray.Wake.Scatter(surface,jet.Incoming*7,.76f,(int)spray.Range(7,15));
-                        nextBurst = spray.Range(.067f,.14f);
-                    }
-                    return;
+                    surface.y = level;
+                    normal = Vector3.up;
+                    Ripple(surface,tangent,fresh);
                 }
-                floor = surface.y = level;
-                normal = Vector3.up;
-                Ripple(surface,tangent,fresh);
+                else dry = true;
+                floor = surface.y;
             }
             else
             {
@@ -152,6 +208,8 @@ namespace WhatWaterBecomes
             // surface and its projected velocity crosses through zero.
             side = Vector3.Cross(normal,Mathf.Abs(normal.y)<.9f ? Vector3.up : Vector3.forward).normalized;
             forward = Vector3.Cross(side,normal);
+            if (!dry) ground = default;
+            else if (fresh || !ground.Fits(hit)) ground = new GroundPatch(hit,side,forward);
             if (nextBurst>0 || plumeCount>Plumes-3) return;
             // Stagger unequally spaced fans around the full rim. The
             // incoming current carries the far side further than the back.
@@ -168,7 +226,7 @@ namespace WhatWaterBecomes
                 float scale = spray.ImpactScale(jet.ImpactCrest);
                 float fold = spray.Range(0,1);
                 var p = new Plume {
-                    origin=surface, normal=normal, floor=floor,
+                    origin=surface, normal=normal, floor=floor, ground=ground,
                     along=dir, across=side*c-forward*s,
                     scale=scale, span=scale*Mathf.Lerp(spray.Range(.52f,.85f),spray.Range(.97f,1.35f),fold),
                     reach=power*spray.Range(3.18f,4.24f)*(1+.31f*lead),
@@ -178,6 +236,11 @@ namespace WhatWaterBecomes
                     age=dt*.5f-(i==0 ? 0 : spray.Range(0,.058f)),
                     life=spray.Range(.27f,.39f), seed=spray.Range(0,2*Mathf.PI)
                 };
+                // Bound falling drops by the lowest corner of this fan.
+                // Clamping to the impact height would flatten its downhill
+                // side in midair. Crown clips the sheet to the hit plane.
+                if (normal.y>=MinGroundNormalY)
+                    p.floor += Mathf.Min(0,p.along.y*p.reach)-Mathf.Abs(p.across.y)*p.span;
                 plumes[plumeCount++] = p;
                 spray.ImpactJet(p,fresh,count);
             }
@@ -277,6 +340,7 @@ namespace WhatWaterBecomes
             NativeArray<Film> films;
             NativeArray<JetFlight.Slice> rows;
             NativeArray<Plume> plumes;
+            GroundPatch ground;
             int rowCount, plumeCount;
             Vector3 forward, side, incoming, point, normal;
             float floor, contactTime, released, tileSize;
@@ -320,6 +384,7 @@ namespace WhatWaterBecomes
                 tileSize = source.jet.TileSize;
                 point = source.contact.point;
                 normal = source.contact.normal;
+                ground = source.jet.Hit.collider ? source.ground : default;
                 floor = source.floor;
                 contactTime = source.contactTime;
                 released = source.released;
@@ -331,7 +396,7 @@ namespace WhatWaterBecomes
             {
                 mesh.count = mesh.indices = 0;
                 if (mesh.rowCount>0) mesh.Tube(clock);
-                if (mesh.contactTime>0 && mesh.normal.y<.45f)
+                if (mesh.contactTime>0 && mesh.normal.y<MinGroundNormalY)
                 {
                     mesh.Foam(clock);
                     mesh.Runoff(clock);
@@ -356,10 +421,12 @@ namespace WhatWaterBecomes
                 faces[indices++] = (ushort)d;
             }
 
-            static Vector3 Clip(Vector3 point, Vector4 plane)
+            Vector3 Clip(Vector3 position, Vector4 plane)
             {
                 Vector3 n = plane;
-                return point+n*Mathf.Max(0,plane.w-Vector3.Dot(point,n));
+                if (n.y>=MinGroundNormalY && Vector3.Dot(n,normal)>.9995f)
+                    plane.w += ground.Lift(position-point);
+                return position+n*Mathf.Max(0,plane.w-Vector3.Dot(position,n));
             }
 
             void Ring(in JetFlight.Slice row, float angle, float clock, float froth, bool join)
@@ -384,7 +451,8 @@ namespace WhatWaterBecomes
                                + .69f*Mathf.Sin(5*theta+ripple)+.44f*Mathf.Cos(9*theta-.81f*ripple);
                     var v = circle[j]*scale;
                     var normal = row.side*v.x+row.up*v.y;
-                    Vertex(Clip(center+normal*(row.radius*(1+billow*wave)),row.plane),
+                    float radius = Mathf.Max(row.contactRadius,row.radius*(1+billow*wave));
+                    Vertex(Clip(center+normal*radius,row.plane),
                            new Vector2(travel,v.x),
                            new Vector2(v.y,Mathf.Clamp01(foam+.13f*wave+.18f*(1-scale))));
                     if (!join) continue;
@@ -560,7 +628,8 @@ namespace WhatWaterBecomes
                         var center = sheet.Point(p,x,h,rib);
                         // Gravity may return a curled sheet to the surface.
                         // Flatten the contact side instead of drawing through it.
-                        float room = Vector3.Dot(center-p.origin,p.normal)-.012f;
+                        var offset = center-p.origin;
+                        float room = Vector3.Dot(offset,p.normal)-.012f-p.ground.Lift(offset);
                         center += p.normal*Mathf.Max(0,-room);
                         float thickness = Mathf.Sin(Mathf.PI*u)*middle*power*(.41f+.13f*rib)*p.scale;
                         int front = count;

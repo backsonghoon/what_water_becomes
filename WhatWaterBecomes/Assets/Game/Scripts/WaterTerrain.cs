@@ -182,8 +182,8 @@ namespace WhatWaterBecomes
 
         public bool Wet(Vector3 p) => Surface(p,out _);
 
-        // Only the camera and intermittent dry contact queries need the
-        // highest solid surface. Do not store a second map of the mountains.
+        // Probe from above the valley for the camera, jet range and dry
+        // contacts. Do not store a second map of the mountains.
         public float Height(Vector3 p,float fallback=WaterPlayer.FoundationHeight)
         {
             p.y = 96;

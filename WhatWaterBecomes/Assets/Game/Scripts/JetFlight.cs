@@ -12,6 +12,7 @@ namespace WhatWaterBecomes
         const float Speed = 54;
         public const float Horizontal = Speed*.70710678f;
         const float ContactRadius = .66f;
+        const float FloorSkin = .05f;
         // At the course tile size, emissions are about 3 ms apart.
         // The extra history covers the last falling section beyond a ledge.
         const int Steps = 90, History = 128;
@@ -35,7 +36,7 @@ namespace WhatWaterBecomes
         public struct Slice
         {
             public Vector3 center, spine, flow, side, up;
-            public float distance, radius, crest, arc, stretch;
+            public float distance, radius, contactRadius, crest, arc, stretch;
             public Vector2 bias;
             public bool split;
             public Vector4 plane;
@@ -99,7 +100,7 @@ namespace WhatWaterBecomes
 
         public float Floor(Vector3 p)
         {
-            if (Physics.Raycast(p+Vector3.up*.05f,Vector3.down,out var hit,Mathf.Infinity,
+            if (Physics.Raycast(p+Vector3.up*FloorSkin,Vector3.down,out var hit,Mathf.Infinity,
                                 Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
                 && hit.collider is not CharacterController) return hit.point.y;
             return WaterPlayer.FoundationHeight;
@@ -134,7 +135,14 @@ namespace WhatWaterBecomes
             head = (head+1)%History;
             count = Mathf.Min(History,count+1);
             ref var p = ref history[head];
-            float floor = Floor(origin+heading*range+Vector3.up*1.2f);
+            // Keep the ground below tall props as the range reference.
+            // On an uphill shot the probe can start under the terrain and
+            // see only the hidden foundation. Retry from above the valley,
+            // capping the rise so Trace still hits the face of a cliff.
+            var target = origin+heading*range+Vector3.up*1.2f;
+            float floor = Floor(target);
+            if (floor<=WaterPlayer.FoundationHeight+.001f)
+                floor = Mathf.Min(target.y+FloorSkin,spray.Wake.Terrain.Height(target));
             p = new Parcel {
                 origin=origin, heading=heading, stream=stream, swept=spinning,
                 curve=(range+origin.y-floor-ContactRadius)/(range*range)
@@ -385,6 +393,10 @@ namespace WhatWaterBecomes
                 {
                     var n = p.hit.normal;
                     row.plane = new Vector4(n.x,n.y,n.z,Vector3.Dot(n,p.hit.point)+.018f);
+                    // The rendered arc can sit just above its swept chord.
+                    // Once it arrives, keep enough water to reach the face
+                    // even as the stream stretches and its surface ripples.
+                    if (ended) row.contactRadius = Vector3.Dot(n,point-p.hit.point);
                     if (Count==2) rows[0].plane = rows[1].plane = row.plane;
                 }
                 rows[Count++] = row;
@@ -480,6 +492,7 @@ namespace WhatWaterBecomes
                 if (i+1<Count && !rows[i+1].split)
                     row.stretch = Mathf.Lerp(row.stretch,rows[i+1].stretch,.54f/(.54f+rows[i+1].arc-row.arc));
                 row.radius *= Mathf.Lerp(1,row.stretch,Mathf.SmoothStep(0,1,row.distance/.58f));
+                row.radius = Mathf.Max(row.radius,row.contactRadius);
                 // Shift only the visible spine, leaving the mouth, collision
                 // sweeps and impact points on the original ballistic path.
                 row.spine += (row.side*row.bias.x+row.up*row.bias.y)*(.38f*row.radius);
