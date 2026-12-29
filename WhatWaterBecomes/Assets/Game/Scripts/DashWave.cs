@@ -9,7 +9,7 @@ namespace WhatWaterBecomes
         public static void Launch(WaterSplash spray, Vector3 start, Vector3 forward)
         {
             var water = spray.Wake;
-            if (!water.Terrain.Surface(start,out float y))
+            if (!water.WaterLevel(start,out float y))
             {
                 water.Scatter(start,forward*7,.8f,14);
                 return;

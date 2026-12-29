@@ -18,10 +18,14 @@ namespace WhatWaterBecomes
         WaterTerrain bed;
         RiverFlow flow;
         WaterWake wake;
+        Runoff runoff;
+
+        // Water delivered to the channel since the start of this scene (m³).
+        public double AddedVolume => flow?.AddedVolume ?? 0;
         RiverFoam foam;
         AudioSource stream;
         float streamVolume, interval;
-        Transform focus;
+        WaterPlayer focus;
 
         void Awake() => Initialize();
 
@@ -33,9 +37,11 @@ namespace WhatWaterBecomes
             var data = new System.Collections.Generic.List<Vector4>(mesh.vertexCount);
             mesh.GetUVs(0,data);
             var uv = data.ToArray();
-            bed = new WaterTerrain(this,mesh,v,uv);
-            flow = new RiverFlow(this,bed,v,uv);
-            wake = new WaterWake(bed,flow,GetComponent<MeshRenderer>());
+            var ground = new RunoffGrid(this);
+            bed = new WaterTerrain(this,mesh,v,uv,ref ground);
+            flow = new RiverFlow(this,bed,v,uv,ref ground);
+            runoff = new Runoff(this,ground);
+            wake = new WaterWake(bed,flow,GetComponent<MeshRenderer>(),runoff);
             if (foamMaterial) foam = new RiverFoam(this,bed,flow,v);
             if (creek)
             {
@@ -48,7 +54,7 @@ namespace WhatWaterBecomes
             }
         }
 
-        internal WaterWake Attach(WaterSplash source, Transform observer)
+        internal WaterWake Attach(WaterSplash source, WaterPlayer observer)
         {
             Initialize();
             focus = observer;
@@ -60,7 +66,9 @@ namespace WhatWaterBecomes
         {
             float dt = Mathf.Min(.1f,Time.deltaTime);
             if (dt<=0) return;
-            var center = focus ? focus.position : transform.position;
+            var center = focus ? focus.transform.position : transform.position;
+            wake.Contact(focus,dt);
+            runoff.Advance(dt,center,wake);
             flow.Advance(dt);
             foam?.Advance(dt,center);
             if (stream) Listen(center,dt);
@@ -83,7 +91,7 @@ namespace WhatWaterBecomes
                     var sample = bed.Read(p);
                     if (sample.mm==0) continue;
                     var velocity = flow.current[sample.node];
-                    p.y = sample.stage;
+                    p.y = bed.Level(sample);
                     float speed = Mathf.Sqrt(velocity.x*velocity.x+velocity.y*velocity.y);
                     float source = (.071f+.07f*speed)/(1+.042f*(p-center).sqrMagnitude);
                     loudness = Mathf.Max(loudness,source);
@@ -98,6 +106,7 @@ namespace WhatWaterBecomes
             if (stream) Destroy(stream);
             foam?.Dispose();
             wake?.Dispose();
+            runoff?.Dispose();
             flow?.Dispose();
             bed.Dispose();
         }

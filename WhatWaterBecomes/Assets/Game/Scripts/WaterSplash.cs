@@ -78,6 +78,7 @@ namespace WhatWaterBecomes
             public Vector3 origin, velocity, neck;
             public float age, life, radius, stretch;
             public float air, mistScale;
+            public double volume; // only a detached jet core or displaced runoff
             public float fall; // half the launch gravity for ballistic spray
             public bool settle, released, swept, skip;
             public Flight flight;
@@ -193,7 +194,7 @@ namespace WhatWaterBecomes
             system.sweeps.Create(system);
             system.geometry.Create(system);
             var river = player && player.Basin ? player.Basin.GetComponent<ValleyRiver>() : null;
-            system.Wake = river ? river.Attach(system,player.transform) : new WaterWake(system);
+            system.Wake = river ? river.Attach(system,player) : new WaterWake(system);
             system.Landing = new LiquidSurface.Landing(system,system.sprayMaterial);
             system.JetStream = new WaterJet(system,source);
             return system;
@@ -368,8 +369,8 @@ namespace WhatWaterBecomes
             // Stop at the free surface rather than letting every water bead
             // hit the riverbed first. Recheck the projected cell at impact.
             var column = Wake.Terrain.Read(end);
-            float level = column.stage;
-            if (column.mm>0 && level<=floor+.26f && origin.y>level+.002f)
+            float level = Wake.Terrain.Level(column);
+            if (column.mm>0 && column.stage<=floor+.26f && origin.y>level+.002f)
                 return Mathf.Abs(level-floor)<.016f ? life : TimeToFloor(origin.y-level,velocity);
             if (FirstSurface(end+Vector3.up*.13f,Vector3.down,110,out var hit) &&
                 hit.normal.y>.7f && hit.point.y<floor-.05f)
@@ -618,7 +619,8 @@ namespace WhatWaterBecomes
             {
                 this.center = center;
                 this.terrain = terrain;
-                depth = terrain.Read(center).Column;
+                var cell = terrain.Read(center);
+                depth = cell.Column+terrain.Added(cell);
             }
 
             public const int Samples = 36;
@@ -633,8 +635,8 @@ namespace WhatWaterBecomes
                     if (float.IsPositiveInfinity(end))
                     {
                         var s = terrain.Read(center+direction*r);
-                        if (s.mm==0 || Mathf.Abs((float)s.stage-y)>.23f) end = Mathf.Max(0,r-.17f);
-                        else y = s.stage;
+                        if (s.mm==0 || Mathf.Abs(terrain.Level(s)-y)>.23f) end = Mathf.Max(0,r-.17f);
+                        else y = terrain.Level(s);
                         if (i<=15) grade = Mathf.Clamp((y-center.y)/r,-.35f,.35f);
                     }
                     if (profile!=null) profile[index+i] = y-center.y;
@@ -710,14 +712,20 @@ namespace WhatWaterBecomes
             }
         }
 
-        internal void WakeBead(Vector3 point, Vector3 kick, float floor, float radius, Vector3 releaseOffset)
+        internal void WakeBead(Vector3 point, Vector3 kick, float floor, float radius,
+                               Vector3 releaseOffset, double volume=0)
         {
-            if (dropCount>=MaxDrops || draining) return;
+            if (dropCount>=MaxDrops || draining)
+            {
+                if (volume>0) Wake.Pour(point-releaseOffset,Vector3.up,Vector3.zero,volume,radius);
+                return;
+            }
             // Only larger flecks have the energy to leave a visible ripple.
             bool settle = radius>.044f;
             drops[dropCount++] = new Drop {
                 flight=new Flight(releaseOffset),
                 origin=point, velocity=kick, radius=radius, stretch=Range(.21f,.81f), settle=settle,
+                volume=volume,
                 life=settle ? ReturnTime(point,kick,floor) : TimeToFloor(point.y-floor,kick)
             };
         }
@@ -1464,9 +1472,13 @@ namespace WhatWaterBecomes
         // momentum carried out of the turn, then release each drop once in
         // world space. The spacing of the launches is independent of FPS.
         internal void TearJet(Vector3 origin, Vector3 velocity, float fall, float remaining,
-                              float elapsed, float radius, bool swept)
+                              float elapsed, float radius, bool swept, double volume)
         {
-            if (draining || elapsed>=remaining) return;
+            if (draining || elapsed>=remaining || dropCount>=MaxDrops)
+            {
+                if (volume>0) Wake.Pour(origin,Vector3.zero,velocity,volume,radius);
+                return;
+            }
             var along = velocity.normalized;
             var side = Vector3.Cross(Vector3.up,along).normalized;
             var up = Vector3.Cross(along,side);
@@ -1501,12 +1513,20 @@ namespace WhatWaterBecomes
                 float life = settle ? FragmentTime(start,speed,fall) : remaining*Range(.54f,1);
                 if (swept && settle)
                 {
-                    if (life<=elapsed) return;
+                    if (life<=elapsed)
+                    {
+                        if (volume>0) Wake.Pour(start+Offset(speed,life,fall),Vector3.zero,speed,volume,size);
+                        return;
+                    }
                     remaining = life;
                 }
-                if (elapsed>=life) continue;
+                if (elapsed>=life)
+                {
+                    if (j==0 && volume>0) Wake.Pour(start+Offset(speed,life,fall),Vector3.zero,speed,volume,size);
+                    continue;
+                }
                 drops[dropCount++] = new Drop {
-                    flight=new Flight(start-origin),
+                    flight=new Flight(start-origin), volume=j==0 ? volume : 0,
                     origin=start, velocity=speed, radius=size, stretch=Range(.39f,1.23f),
                     life=life, age=elapsed, settle=settle, released=settle, fall=fall, swept=swept
                 };
@@ -1539,9 +1559,13 @@ namespace WhatWaterBecomes
         // Break the full cross section up at once. The large masses carry
         // the volume of the stream while the thinner necks snap in flight.
         internal void BreakJet(Vector3 center, Vector3 tangent, Vector3 side, Vector3 up,
-                               float radius, float floor)
+                               float radius, float floor, double volume)
         {
-            if (draining || dropCount>=MaxDrops) return;
+            if (draining || dropCount>=MaxDrops)
+            {
+                if (volume>0) Wake.Pour(center,Vector3.zero,Vector3.zero,volume,radius);
+                return;
+            }
             float angle = Range(0,2*Mathf.PI);
             int count = random.Next(5,9);
             for (int j=0; j<count && dropCount<MaxDrops; j++)
@@ -1555,10 +1579,11 @@ namespace WhatWaterBecomes
                 float life = FragmentTime(at,speed);
                 if (life<=0) continue;
                 drops[dropCount++] = new Drop {
-                    flight=new Flight(at-center),
+                    flight=new Flight(at-center), volume=volume,
                     origin=at, velocity=speed, radius=size, stretch=Range(.42f,1.55f),
                     life=life, settle=true, released=true
                 };
+                volume = 0;
                 if (j==0 && CanSplitJet)
                 {
                     float tear = Range(.05f,.16f);
@@ -1576,6 +1601,7 @@ namespace WhatWaterBecomes
                 if (Range(0,1)<JetDetail)
                     Drip(at,speed*Range(.83f,1.71f),floor,Range(.028f,.076f),releaseOffset:at-center);
             }
+            if (volume>0) Wake.Pour(center,Vector3.zero,Vector3.zero,volume,radius);
         }
 
         // Sample once at birth. Pressure favours heavier pieces, but each

@@ -332,7 +332,13 @@ namespace WhatWaterBecomes
                 var d = drops[i];
                 if (d.life<=0) continue;
                 if (d.age<d.life) drops[n++] = d;
-                else if (d.settle) TouchDown(d);
+                else
+                {
+                    if (d.volume>0)
+                        Wake.Pour(d.origin+Offset(d.velocity,d.life,d.fall),Vector3.zero,
+                                  Velocity(d.velocity,d.life,d.fall),d.volume,d.radius);
+                    if (d.settle) TouchDown(d);
+                }
             }
             dropCount = n;
             n = 0;
@@ -424,6 +430,11 @@ namespace WhatWaterBecomes
                 return;
             }
             if (Ahead(segment,hit,d.origin+Offset(d.velocity,d.age,d.fall),d.age,ref d.flight)) return;
+            if (d.volume>0)
+            {
+                Wake.Pour(hit.point,hit.normal,Velocity(d.velocity,time,d.fall),d.volume,d.radius);
+                d.volume = 0;
+            }
             if (wall)
                 RunDown(hit,Velocity(d.velocity,time,d.fall),d.radius,d.age-time);
             else if (d.settle && hit.normal.y>=.7f && segment.duration>0)

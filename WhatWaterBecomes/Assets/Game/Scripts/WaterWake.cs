@@ -169,7 +169,7 @@ namespace WhatWaterBecomes
             void Inject(int x,int z,float level,float height,float speed,float air)
             {
                 var cell = terrain.Read(x,z);
-                if (cell.mm==0 || Mathf.Abs(level-cell.stage)>.25f) return;
+                if (cell.mm==0 || Mathf.Abs(level-terrain.Level(cell))>.25f) return;
                 int i = At(x,z);
                 float weight = math.saturate(cell.Column*9);
                 float3 old = now[i];
@@ -310,6 +310,7 @@ namespace WhatWaterBecomes
         readonly List<Surface> surfaces = new List<Surface>(4);
         public readonly WaterTerrain Terrain;
         readonly RiverFlow river;
+        readonly Runoff runoff;
         readonly ShallowBasin basin;
         WaterSplash spray;
         float remainder, distance, nextFleck, nextDry;
@@ -317,14 +318,16 @@ namespace WhatWaterBecomes
 
         public WaterWake(WaterSplash source) => spray = source;
 
-        public WaterWake(WaterTerrain terrain, RiverFlow flow, MeshRenderer renderer)
+        public WaterWake(WaterTerrain terrain, RiverFlow flow, MeshRenderer renderer, Runoff runoff)
         {
             Terrain = terrain;
             river = flow;
+            this.runoff = runoff;
             basin = new ShallowBasin(renderer,flow.texture);
         }
 
         public void Connect(WaterSplash source) => spray = source;
+        public void Contact(WaterPlayer actor,float dt) => runoff?.Contact(actor,spray,dt);
         public void Disconnect(WaterSplash source)
         {
             if (spray==source) spray = null;
@@ -354,17 +357,28 @@ namespace WhatWaterBecomes
             return free;
         }
 
-        public bool InPool(Vector3 point) => Terrain.Wet(point);
+        public void Pour(Vector3 p,Vector3 normal,Vector3 velocity,double volume,float radius) =>
+            runoff?.Pour(p,normal,velocity,volume,radius);
+
+        public bool WaterLevel(Vector3 point,out float level) =>
+            Terrain.Surface(point,out level) || (runoff!=null && runoff.Surface(point,out level));
+
+        public bool InPool(Vector3 point) => WaterLevel(point,out _);
 
         public bool Submerged(Vector3 sole,bool planted)
         {
             sole.y += planted ? -.022f:.022f;
-            return Terrain.Wet(sole);
+            return InPool(sole);
         }
 
         public void StepIn(Vector3 sole,Vector3 stride,int side)
         {
-            if (!Terrain.Surface(sole,out float level)) return;
+            if (!Terrain.Surface(sole,out float level))
+            {
+                if (runoff!=null && runoff.Surface(sole,out _))
+                    runoff.Press(spray,sole,stride,.52f,.48f,true);
+                return;
+            }
             var forward = stride.normalized;
             var lateral = Vector3.Cross(Vector3.up,forward)*side;
             float force = stride.magnitude;
@@ -389,7 +403,12 @@ namespace WhatWaterBecomes
         // one source of foam. Neither input nor the rig can paint a decal.
         public void Impulse(Vector3 point,float force,Vector3 normal=default)
         {
-            if (!Terrain.Surface(point,out float level)) return;
+            if (!Terrain.Surface(point,out float level))
+            {
+                if (runoff!=null && runoff.Surface(point,out _))
+                    runoff.Press(spray,point,normal,Mathf.Clamp(force,.2f,1.35f),1.04f,true);
+                return;
+            }
             point.y = level;
             var surface = Waterline(point);
             float phase = point.x*3.14f+point.z*5.71f;
@@ -419,7 +438,12 @@ namespace WhatWaterBecomes
 
         public void Return(Vector3 point,float radius,float speed)
         {
-            if (!Terrain.Surface(point,out float level)) return;
+            if (!Terrain.Surface(point,out float level))
+            {
+                if (runoff!=null && radius>.08f && runoff.Surface(point,out _))
+                    runoff.Press(null,point,Vector3.zero,Mathf.Min(.32f,radius*speed*.2f),.38f,false);
+                return;
+            }
             point.y = level;
             Waterline(point).grid.Dent(point,radius,speed);
         }
@@ -466,6 +490,10 @@ namespace WhatWaterBecomes
                     at.y = (float)s.stage-s.Column;
                 if (!Terrain.Surface(at,out float level))
                 {
+                    // Apply pressure over the swept path even on a dash
+                    // that starts and ends outside a narrow rivulet.
+                    runoff?.Press(spray,at,velocity,interval*(1.55f+1.9f*rush),.78f,false);
+                    if (runoff!=null && runoff.Surface(at,out _)) continue;
                     nextDry -= interval;
                     if (nextDry<=0)
                     {

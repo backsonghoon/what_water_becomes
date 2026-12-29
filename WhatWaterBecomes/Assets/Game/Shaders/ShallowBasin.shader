@@ -6,6 +6,7 @@ Shader "What Water Becomes/Shallow Basin"
         [HideInInspector] _BasinState("Water state",2D) = "gray" {}
         [HideInInspector] _BasinWindow("Grid origin and scale",Vector) = (0,0,0,0)
         [HideInInspector] _RiverState("Velocity, level, foam",2D) = "black" {}
+        [HideInInspector] _Runoff("Hillside sheet",Float) = 0
         [HideInInspector] _HasFlow("Simulation active",Float) = 0
     }
     SubShader
@@ -36,6 +37,7 @@ Shader "What Water Becomes/Shallow Basin"
             CBUFFER_START(UnityPerMaterial)
                 float4 _BasinWindow;
                 float _HasFlow;
+                float _Runoff;
             CBUFFER_END
 
             struct Point
@@ -87,6 +89,12 @@ Shader "What Water Becomes/Shallow Basin"
                 // are both height fields. Add their gradients in world space.
                 float3 baseNormal = TransformObjectToWorldNormal(normal);
                 o.grade = baseNormal.xz/max(.25,baseNormal.y);
+                if (_Runoff>.5)
+                {
+                    o.stream = bed;
+                    o.clip = TransformWorldToHClip(o.world);
+                    return o;
+                }
                 float4 state;
                 if (_HasFlow>.5) state = LOAD_TEXTURE2D(_RiverState,int2(id&255u,id>>8u));
                 else state = float4(TransformObjectToWorldDir(float3(bed.x,0,bed.y),false).xz,0,bed.w);
@@ -166,10 +174,11 @@ Shader "What Water Becomes/Shallow Basin"
             half4 SurfaceFragment(Point i) : SV_Target
             {
                 float depth = i.stream.z;
-                clip(depth-.006);
+                float film = _Runoff;
+                clip(depth-lerp(.006,.0015,film));
                 float2 p = i.world.xz;
                 float2 flow = i.stream.xy;
-                float speed = length(flow);
+                float speed = min(length(flow),6);
                 float3 v = GetWorldSpaceNormalizeViewDir(i.world);
                 float2 uv = GetNormalizedScreenSpaceUV(i.clip);
                 float bank = smoothstep(.016,.072,depth);
@@ -213,6 +222,10 @@ Shader "What Water Becomes/Shallow Basin"
                 half3 bed = half3(.048,.329,.344)*(.65+.37*lit+.47*caustic);
                 #endif
 
+                // A thin moving film picks up the sky tint of JJudy's spray.
+                // Preserve the terrain grain and the ripples of the current.
+                bed = lerp(bed,bed*half3(.36,.81,.95)+half3(.035,.246,.36),
+                           film*(.56+.27*saturate(speed)));
                 half3 sky = airLight(r);
                 float clouds = .53+.23*sin(6.1*r.x+3.6*r.z+.065*t)
                                     +.24*sin(9.8*r.z-2.6*r.x-.091*t);
@@ -239,11 +252,14 @@ Shader "What Water Becomes/Shallow Basin"
                 foam += lace*(.26*shore+.29*saturate(speed-.29))+.04*shore;
                 color = lerp(color,WaterGlint*(.86+.21*a.b),saturate(foam));
                 color += WaterRim*shore*(.067+.09*b.a);
+                color += film*WaterRim*(.075+.09*saturate(speed*.43))*
+                         smoothstep(.22,.93,a.b+.53*b.a);
                 float alpha = .82+.25*froth+.19*steep+.2*fresnel-.22*shore;
                 #if defined(SHADER_API_MOBILE)
                 alpha -= .21;
                 #endif
-                return half4(valleyHaze(color,i.world),saturate(alpha)*smoothstep(.006,.032,depth));
+                return half4(valleyHaze(color,i.world),saturate(alpha+.18*film)*smoothstep(
+                    lerp(.006,.0015,film),lerp(.032,.014,film),depth));
             }
             ENDHLSL
         }

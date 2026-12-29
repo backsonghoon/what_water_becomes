@@ -189,6 +189,14 @@ namespace WhatWaterBecomes
                     normal = Vector3.up;
                     Ripple(surface,tangent,fresh);
                 }
+                else if (normal.y>.7f && spray.Wake.WaterLevel(surface,out var pool)
+                         && pool>surface.y+.065f)
+                {
+                    // The runoff solver already takes the jet's momentum.
+                    // Seat the crown at the rising surface of a deep pool.
+                    surface.y = pool;
+                    normal = Vector3.up;
+                }
                 else dry = true;
                 floor = surface.y;
             }
@@ -198,7 +206,7 @@ namespace WhatWaterBecomes
                 // stream when it reaches the foot of the rock.
                 var foot = surface+normal*.37f;
                 floor = foot.y = jet.Floor(foot);
-                if (spray.Wake.Terrain.Surface(foot,out float line))
+                if (spray.Wake.WaterLevel(foot,out float line))
                 {
                     floor = foot.y = line;
                     if (contactTime*9>=surface.y-floor) Ripple(foot,normal,false);

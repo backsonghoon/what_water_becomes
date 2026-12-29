@@ -26,10 +26,11 @@ namespace WhatWaterBecomes
         }
 
         NativeArray<int> tiles;
+        public NativeArray<float> rise;
         NativeList<Sample> cells;
         readonly int x0, z0, width, height;
 
-        public WaterTerrain(ValleyRiver river, Mesh mesh, Vector3[] vertices, Vector4[] data)
+        public WaterTerrain(ValleyRiver river, Mesh mesh, Vector3[] vertices, Vector4[] data, ref RunoffGrid ground)
         {
             if (mesh.vertexCount>ushort.MaxValue) throw new System.ArgumentException("Split the river graph above 65535 vertices.");
             var area = river.GetComponent<MeshRenderer>().bounds;
@@ -37,6 +38,7 @@ namespace WhatWaterBecomes
             z0 = Mathf.FloorToInt(area.min.z/Cell)-2;
             width = (Mathf.CeilToInt(area.max.x/Cell)-x0+3+Mask)>>Shift;
             height = (Mathf.CeilToInt(area.max.z/Cell)-z0+3+Mask)>>Shift;
+            rise = new NativeArray<float>(mesh.vertexCount,Allocator.Persistent);
             tiles = new NativeArray<int>(width*height,Allocator.Persistent);
             cells = new NativeList<Sample>(mesh.vertexCount*80,Allocator.Persistent);
             using var points = new NativeArray<Vector3>(vertices,Allocator.TempJob);
@@ -45,14 +47,16 @@ namespace WhatWaterBecomes
             Raster(ref this,points,faces,uv,river.transform.localToWorldMatrix,true);
             foreach (var deck in river.terrain)
             {
-                if (!deck || !deck.bounds.Intersects(area) || !deck.sharedMesh) continue;
+                if (!deck || !deck.sharedMesh) continue;
                 using var snapshot = Mesh.AcquireReadOnlyMeshData(deck.sharedMesh);
                 var solid = snapshot[0];
                 using var v = new NativeArray<Vector3>(solid.vertexCount,Allocator.TempJob,NativeArrayOptions.UninitializedMemory);
                 using var t = new NativeArray<int>(solid.GetSubMesh(0).indexCount,Allocator.TempJob,NativeArrayOptions.UninitializedMemory);
                 solid.GetVertices(v);
                 solid.GetIndices(t,0);
-                Raster(ref this,v,t,uv,deck.transform.localToWorldMatrix,false);
+                var frame = deck.transform.localToWorldMatrix;
+                RunoffGrid.Raster(ref ground,v,t,frame);
+                if (deck.bounds.Intersects(area)) Raster(ref this,v,t,uv,frame,false);
             }
             cells.TrimExcess();
             Edges(ref this);
@@ -173,11 +177,16 @@ namespace WhatWaterBecomes
             return depth;
         }
 
+        // Keep the immutable bed and wet mask separate from the delivered
+        // volume. All copies of the terrain see the same live stage.
+        public float Added(Sample s) => s.mm==0 ? 0 : rise[s.node];
+        public float Level(Sample s) => (float)s.stage+Added(s);
+
         public bool Surface(Vector3 p, out float level)
         {
             var s = Read(p);
-            level = s.stage;
-            return s.mm>0 && p.y<level+.016f && p.y>=level-s.Column-.115f;
+            level = Level(s);
+            return s.mm>0 && p.y<level+.016f && p.y>=(float)s.stage-s.Column-.115f;
         }
 
         public bool Wet(Vector3 p) => Surface(p,out _);
@@ -198,7 +207,7 @@ namespace WhatWaterBecomes
             for (float r=Cell;r<=reach+inset;r+=Cell)
             {
                 var n = Read(point+side*r);
-                if (n.mm==0 || Mathf.Abs((float)n.stage-s.stage)>.24f)
+                if (n.mm==0 || Mathf.Abs(Level(n)-Level(s))>.24f)
                     return Mathf.Clamp(r-Cell-inset,0,reach);
             }
             return reach;
@@ -207,6 +216,7 @@ namespace WhatWaterBecomes
         public void Dispose()
         {
             if (tiles.IsCreated) tiles.Dispose();
+            if (rise.IsCreated) rise.Dispose();
             if (cells.IsCreated) cells.Dispose();
         }
     }
