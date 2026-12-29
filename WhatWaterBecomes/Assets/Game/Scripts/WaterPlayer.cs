@@ -7,6 +7,18 @@ namespace WhatWaterBecomes
     {
         [SerializeField] Animator animator;
         [SerializeField] MeshRenderer ground;
+        public const float BasinDepth = .17f;
+        public const float FoundationHeight = -9;
+        [SerializeField] MeshRenderer basin;
+        internal MeshRenderer Basin => basin;
+        [SerializeField] AudioSource splashes;
+        [SerializeField] internal AudioClip wade, rush, land;
+
+        internal void SplashSound(AudioClip clip, float volume)
+        {
+            if (clip && splashes && splashes.isActiveAndEnabled) splashes.PlayOneShot(clip,volume);
+        }
+
         [SerializeField, Min(0)] float speed = 7.2f;
         [SerializeField, Min(1), Tooltip("Turn speed in degrees per second before the reversal boost.")]
         float turnSpeed = 450;
@@ -62,7 +74,8 @@ namespace WhatWaterBecomes
         public float LandingAge => JumpProgress==1 ? landingAge : -1;
         public Vector3 GroundPoint { get; private set; }
         internal Vector3 TakeoffPoint { get; private set; }
-        internal Collider TakeoffSupport { get; private set; }
+        internal Vector3 DashPoint { get; private set; }
+        internal bool DashPlanted { get; private set; }
         // The grounded capsule rests one skin width above its support.
         // Keep the contact plane stable across tiny changes in capsule height.
         internal Vector3 Feet
@@ -100,6 +113,23 @@ namespace WhatWaterBecomes
         Vector3 LowerCap => transform.TransformPoint(motor.center)
                           - Vector3.up*(motor.height*.5f-motor.radius);
 
+        // Orient the visible body around the lower sphere. The capsule,
+        // steering, dash distance and jump axis stay upright.
+        internal Vector3 PoseUp { get; private set; } = Vector3.up;
+        internal Vector3 PoseOrigin => PoseUp==Vector3.up ? transform.position : LowerCap-PoseUp*motor.radius;
+
+        Vector3 WalkableUp()
+        {
+            if (!Grounded || !Support || Support.transform==ground.transform) return Vector3.up;
+            // A controller hit on a stair nose can have a diagonal normal.
+            // Sample the actual tread directly below the centre instead.
+            float minimum = Mathf.Cos(motor.slopeLimit*Mathf.Deg2Rad);
+            float reach = (motor.radius+motor.skinWidth)/Mathf.Max(.1f,minimum)+motor.stepOffset;
+            if (Support.Raycast(new Ray(LowerCap,Vector3.down),out var hit,reach) && hit.normal.y>=minimum)
+                return hit.normal;
+            return Vector3.up;
+        }
+
         // The gas cushion vents sideways at a lip. A glancing contact
         // should not load the entire underside as we clear a platform.
         float Coverage(Vector3 point)
@@ -127,7 +157,7 @@ namespace WhatWaterBecomes
 
         internal Vector3 RunVelocity => Vector3.ClampMagnitude(Velocity/Mathf.Max(.01f,speed),1);
         internal Bounds FieldBounds => ground.bounds;
-        // The floor shader repeats its texture every two grid squares.
+        // Keep the original stride and dash metrics on the hidden foundation.
         internal float TileSize
         {
             get
@@ -176,6 +206,7 @@ namespace WhatWaterBecomes
             if (animator) animator.cullingMode = cullingMode;
             animationState = 0;
             WalkLift = 0;
+            PoseUp = Vector3.up;
             JumpProgress = -1;
             dashProgress = DashExit = 1;
             queuedDash = tracingDash = DashStep = DashStarted = JumpStarted = false;
@@ -187,7 +218,6 @@ namespace WhatWaterBecomes
             ImpactSpeed = ImpactAge = 0;
             Support = null;
             supportUp = 0;
-            TakeoffSupport = null;
             landingAge = 0;
             Shader.SetGlobalVector(CoursePlayer,Vector4.zero);
         }
@@ -270,6 +300,8 @@ namespace WhatWaterBecomes
             dashStart = transform.position;
             dashTravel = direction*(DashTiles*TileSize);
             DashFloor = FloorY;
+            DashPoint = WaterPoint;
+            DashPlanted = Grounded;
             DashStarted = true;
             queuedDash = false;
             dashProgress = 0;
@@ -393,7 +425,6 @@ namespace WhatWaterBecomes
                     JumpStarted = true;
                     JumpProgress = 0;
                     TakeoffPoint = WaterPoint;
-                    TakeoffSupport = Support;
                     jumpBuffer = grace = 0;
                 }
                 // A fresh press can chain out of a dash. Holding repeats after
@@ -485,12 +516,20 @@ namespace WhatWaterBecomes
             }
             // The stride poses put the toes slightly lower than the idle pose.
             WalkLift = Mathf.MoveTowards(WalkLift,state==Walk ? .07f : 0,dt*.6f);
+            // Smooth in world space so turning in place cannot swing the
+            // downhill side of the pose around with the player's heading.
+            Vector3 up = playable ? WalkableUp() : Vector3.up;
+            if (PoseUp!=up)
+            {
+                PoseUp = Vector3.Slerp(PoseUp,up,1-Mathf.Exp(-dt*19));
+                if ((PoseUp-up).sqrMagnitude<1e-6f) PoseUp = up;
+            }
         }
 
         internal void DrawGround(float dt, bool playable)
         {
             if (dt<=0) return;
-            Vector3 p = Feet;
+            Vector3 p = WaterPoint;
             // The hovering forms cast a softer contact shadow.
             Shader.SetGlobalVector(CoursePlayer,new Vector4(p.x,p.y,p.z,playable ? 1 : 2));
         }

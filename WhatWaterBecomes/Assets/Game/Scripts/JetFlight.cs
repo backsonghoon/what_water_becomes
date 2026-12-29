@@ -102,7 +102,7 @@ namespace WhatWaterBecomes
             if (Physics.Raycast(p+Vector3.up*.05f,Vector3.down,out var hit,Mathf.Infinity,
                                 Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
                 && hit.collider is not CharacterController) return hit.point.y;
-            return spray.Wake.Terrain.floor;
+            return WaterPlayer.FoundationHeight;
         }
 
         // Interpolate between short, irregular changes of pressure at the

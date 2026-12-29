@@ -42,7 +42,7 @@ namespace WhatWaterBecomes
         Vector3 cameraTarget, initialOffset, pitchAxis;
         Quaternion initialRotation;
         Vector2 orbit, goalOrbit, pitchLimits, lastPointer;
-        float targetHeight, initialSize, terrainHeight;
+        float targetHeight, initialSize, terrainHeight, eyeLift;
         float simulationTime, zoom, goalZoom;
         float lastFlight = -1, takeoff, launchTuck, launchGap, shedAt, dashForm, dropOffset;
         WaterSpin spin;
@@ -95,7 +95,7 @@ namespace WhatWaterBecomes
             // A brief disable can leave live spray draining in the scene.
             // Reuse it without replaying release events from the current pose.
             if (spray) spray.Resume();
-            else spray = WaterSplash.Create(water,player ? player.FieldBounds : default);
+            else spray = WaterSplash.Create(water,player ? player.FieldBounds : default,player);
             if (player) contact = new WaterContact(characterBody,bounce);
             // A thin meniscus stretched between the two moving poles of the bow.
             var child = new GameObject("Water filament");
@@ -190,6 +190,7 @@ namespace WhatWaterBecomes
             ResetView();
             orbit = goalOrbit;
             zoom = goalZoom;
+            eyeLift = 0;
         }
 
         public void Orbit(float horizontalDegrees, float verticalDegrees)
@@ -230,7 +231,8 @@ namespace WhatWaterBecomes
                 dashPressed = jumpPressed = spinPressed = jetPressed = false;
                 if (player.DashStarted)
                 {
-                    spray.BeginDash(surface,Chest(start),player.transform.forward,player.DashFloor,dt);
+                    spray.BeginDash(surface,Chest(start),player.transform.forward,player.DashFloor);
+                    if (player.DashPlanted) DashWave.Launch(spray,player.DashPoint,player.transform.forward);
                     if (surface.Flow.Active)
                     {
                         quickReturn = true;
@@ -248,7 +250,7 @@ namespace WhatWaterBecomes
         {
             if (contact==null) return;
             if (player && player.isActiveAndEnabled)
-                contact.FollowPose(player,simulationTime,FrameDelta,spin);
+                contact.FollowPose(player,simulationTime,FrameDelta,spin,spray.Wake);
             if (characterBody && characterBody.enabled && characterBody.gameObject.activeInHierarchy && !characterBody.forceRenderingOff)
                 ApplySkin();
         }
@@ -455,6 +457,14 @@ namespace WhatWaterBecomes
                     transform.rotation = dropRotation;
                 }
                 if (!airborne) footHeight = transform.position.y-player.Feet.y;
+            }
+            // Transport the complete pose, including the head and both
+            // feet, after the animation has set its unbanked frame.
+            if (player && player.PoseUp!=Vector3.up)
+            {
+                var slope = Quaternion.FromToRotation(Vector3.up,player.PoseUp);
+                var offset = transform.position-player.transform.position;
+                transform.SetPositionAndRotation(player.PoseOrigin+slope*offset,slope*transform.rotation);
             }
             float gather = jumping ? weights[Character] : CharacterScale(weights[Character]);
             if (!player || !player.isActiveAndEnabled)
@@ -678,23 +688,58 @@ namespace WhatWaterBecomes
             properties.SetVector("_Character",Vector4.zero);
         }
 
+        // Keep just the camera out of the solid course. An obstruction
+        // between the eye and the player belongs to the outline pass.
+        float CameraLift(Vector3 eye, float dt)
+        {
+            if (!player || !player.Basin || !spray) return 0;
+            var terrain = spray.Wake.Terrain;
+            float Nearby(float radius)
+            {
+                float top = terrain.Height(eye);
+                for (int z=-1; z<=1; z++)
+                    for (int x=-1; x<=1; x++)
+                        if (x!=0 || z!=0)
+                            top = Mathf.Max(top,terrain.Height(eye+new Vector3(x*radius,0,z*radius)));
+                return top;
+            }
+            // Ease up before a sharp roof edge arrives. Enforce clearance
+            // at the near plane even during a fast orbit or a dash.
+            float margin = view.nearClipPlane+.16f-eye.y;
+            float minimum = Nearby(.5f)+margin;
+            float goal = Mathf.Max(0,Mathf.Max(minimum+.5f,Nearby(2.1f)+margin-.8f));
+            return Mathf.Max(minimum,Mathf.Lerp(eyeLift,goal,1-Mathf.Exp(-dt*14)));
+        }
+
         void FrameView(float dt, float elevation)
         {
             float gain = 1-Mathf.Exp(-dt*15);
             orbit.x = Mathf.DeltaAngle(0,orbit.x+Mathf.DeltaAngle(orbit.x,goalOrbit.x)*gain);
             orbit.y = Mathf.Lerp(orbit.y,goalOrbit.y,gain);
             zoom = Mathf.Lerp(zoom,goalZoom,1-Mathf.Exp(-dt*10));
-            Quaternion turn = Quaternion.AngleAxis(orbit.x,Vector3.up)*Quaternion.AngleAxis(orbit.y,pitchAxis);
             // Track the feet on the ground. A jump should rise in the frame.
             Vector3 target = transform.position;
             if (player && player.isActiveAndEnabled)
+            {
+                // Follow the motor, keeping the view independent of body lean.
+                target = player.transform.position;
                 terrainHeight = player.Grounded ? player.Feet.y : Mathf.Min(terrainHeight,player.SoleY);
+            }
             target.y = targetHeight + terrainHeight + elevation;
             cameraTarget = Vector3.Lerp(cameraTarget,target,gain);
             // Rotate the offset with the camera to preserve off-centre framing.
+            Quaternion turn = Quaternion.AngleAxis(orbit.x,Vector3.up)*Quaternion.AngleAxis(orbit.y,pitchAxis);
             Vector3 offset = turn*initialOffset;
             if (view.orthographic) view.orthographicSize = initialSize*zoom;
             else offset *= zoom;
+            eyeLift = CameraLift(cameraTarget+offset,dt);
+            if (eyeLift>.001f)
+            {
+                // Lift vertically without changing the chosen orbit or zoom.
+                var raised = offset+Vector3.up*eyeLift;
+                turn = Quaternion.FromToRotation(offset,raised)*turn;
+                offset = raised;
+            }
             view.transform.SetPositionAndRotation(cameraTarget + offset,turn*initialRotation);
         }
     }

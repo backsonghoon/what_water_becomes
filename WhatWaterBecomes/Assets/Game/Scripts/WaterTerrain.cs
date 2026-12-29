@@ -1,166 +1,212 @@
-using System.Collections.Generic;
 using Unity.Burst;
 using Unity.Collections;
+using Unity.Mathematics;
 using UnityEngine;
 
 namespace WhatWaterBecomes
 {
-    // One upper walk and the basin below it. Project the static collision
-    // triangles once so a wave can cross mesh seams without crossing a
-    // cliff. The underside of a vault opens a second path at basin level.
+    // The water surface owns its wet mask. Project only the river triangles,
+    // then subtract blocks that pierce the column. A dry ridge never acquires
+    // a simulated surface, even when it lies below a different reach.
     [BurstCompile]
     internal struct WaterTerrain
     {
-        public const float Cell = .10f;
-        public const float Riser = .29f;
-        public const float LevelTolerance = .03f;
-        public const byte Solid = byte.MaxValue;
-        struct Sample
-        {
-            public float rise;
-            public byte basin, walk;
-        }
-        NativeArray<Sample> cells;
-        readonly int x0, z0, width, height;
-        public readonly float floor;
+        public const float Cell = .1f;
+        public const float Depth = WaterPlayer.BasinDepth;
+        const int Shift = 5, Size = 1<<Shift, Mask = Size-1;
+        public const float MinDepth = .016f;
 
-        public WaterTerrain(Bounds field)
+        public struct Sample
         {
-            floor = field.max.y;
-            var center = field.center;
-            center.y = floor+field.extents.y;
-            var objects = Physics.OverlapBox(center,field.extents+Vector3.up*field.size.magnitude,
-                Quaternion.identity,Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore);
-            var area = new Bounds(center,Vector3.zero);
-            var decks = new List<MeshCollider>();
-            foreach (var c in objects)
-            {
-                if (c is not MeshCollider deck || deck.attachedRigidbody ||
-                    !deck.sharedMesh || !deck.sharedMesh.isReadable) continue;
-                decks.Add(deck);
-                area.Encapsulate(deck.bounds);
-            }
+            public half stage;
+            public ushort node;
+            public byte mm;
+            public byte shore;
+            public float Column => mm*.001f;
+        }
+
+        NativeArray<int> tiles;
+        NativeList<Sample> cells;
+        readonly int x0, z0, width, height;
+
+        public WaterTerrain(ValleyRiver river, Mesh mesh, Vector3[] vertices, Vector4[] data)
+        {
+            if (mesh.vertexCount>ushort.MaxValue) throw new System.ArgumentException("Split the river graph above 65535 vertices.");
+            var area = river.GetComponent<MeshRenderer>().bounds;
             x0 = Mathf.FloorToInt(area.min.x/Cell)-2;
             z0 = Mathf.FloorToInt(area.min.z/Cell)-2;
-            width = Mathf.CeilToInt(area.max.x/Cell)-x0+3;
-            height = Mathf.CeilToInt(area.max.z/Cell)-z0+3;
-            cells = new NativeArray<Sample>(width*height,Allocator.Persistent);
-            var vertices = new List<Vector3>();
-            var indices = new List<int>();
-            foreach (var deck in decks)
+            width = (Mathf.CeilToInt(area.max.x/Cell)-x0+3+Mask)>>Shift;
+            height = (Mathf.CeilToInt(area.max.z/Cell)-z0+3+Mask)>>Shift;
+            tiles = new NativeArray<int>(width*height,Allocator.Persistent);
+            cells = new NativeList<Sample>(mesh.vertexCount*80,Allocator.Persistent);
+            using var points = new NativeArray<Vector3>(vertices,Allocator.TempJob);
+            using var uv = new NativeArray<Vector4>(data,Allocator.TempJob);
+            using var faces = new NativeArray<int>(mesh.triangles,Allocator.TempJob);
+            Raster(ref this,points,faces,uv,river.transform.localToWorldMatrix,true);
+            foreach (var deck in river.terrain)
             {
-                var mesh = deck.sharedMesh;
-                mesh.GetVertices(vertices);
-                var matrix = deck.transform.localToWorldMatrix;
-                for (int j=0;j<vertices.Count;j++)
-                {
-                    var v = matrix.MultiplyPoint3x4(vertices[j]);
-                    vertices[j] = new Vector3(v.x/Cell-x0,v.y-floor,v.z/Cell-z0);
-                }
-                for (int sub=0;sub<mesh.subMeshCount;sub++)
-                {
-                    mesh.GetTriangles(indices,sub);
-                    for (int j=0;j<indices.Count;j+=3)
-                        Project(vertices[indices[j]],vertices[indices[j+1]],vertices[indices[j+2]]);
-                }
+                if (!deck || !deck.bounds.Intersects(area) || !deck.sharedMesh) continue;
+                using var snapshot = Mesh.AcquireReadOnlyMeshData(deck.sharedMesh);
+                var solid = snapshot[0];
+                using var v = new NativeArray<Vector3>(solid.vertexCount,Allocator.TempJob,NativeArrayOptions.UninitializedMemory);
+                using var t = new NativeArray<int>(solid.GetSubMesh(0).indexCount,Allocator.TempJob,NativeArrayOptions.UninitializedMemory);
+                solid.GetVertices(v);
+                solid.GetIndices(t,0);
+                Raster(ref this,v,t,uv,deck.transform.localToWorldMatrix,false);
             }
+            cells.TrimExcess();
             Edges(ref this);
         }
 
-        void Project(Vector3 a, Vector3 b, Vector3 c)
+        [BurstCompile]
+        static void Raster(ref WaterTerrain map, in NativeArray<Vector3> verts, in NativeArray<int> faces,
+                           in NativeArray<Vector4> uv, in Matrix4x4 frame, bool water)
         {
-            var u = b-a;
-            var v = c-a;
-            float area = u.z*v.x-u.x*v.z;
-            if (Mathf.Abs(area)<.0001f) return;
-            var lo = Vector3.Min(a,Vector3.Min(b,c));
-            var hi = Vector3.Max(a,Vector3.Max(b,c));
-            int x1 = Mathf.FloorToInt(hi.x+.001f), z1 = Mathf.FloorToInt(hi.z+.001f);
-            int first = Mathf.CeilToInt(lo.x-.001f);
-            for (int z=Mathf.CeilToInt(lo.z-.001f);z<=z1;z++)
-                for (int x=first;x<=x1;x++)
+            var v = verts;
+            for (int i=0;i<v.Length;i++)
+            {
+                var p = frame.MultiplyPoint3x4(v[i]);
+                v[i] = new Vector3(p.x/Cell-map.x0,p.y,p.z/Cell-map.z0);
+            }
+            for (int i=0;i<faces.Length;i+=3)
+            {
+                int ia = faces[i], ib = faces[i+1], ic = faces[i+2];
+                var a = v[ia]; var b = v[ib]; var c = v[ic];
+                var u = b-a;
+                var w = c-a;
+                float area = u.z*w.x-u.x*w.z;
+                if (area<.0001f) continue;
+                var lo = Vector3.Min(a,Vector3.Min(b,c));
+                var hi = Vector3.Max(a,Vector3.Max(b,c));
+                int left = Mathf.Max(0,Mathf.CeilToInt(lo.x-.001f)), start = Mathf.Max(0,Mathf.CeilToInt(lo.z-.001f));
+                int right = Mathf.Min(map.width*Size-1,Mathf.FloorToInt(hi.x+.001f));
+                int end = Mathf.Min(map.height*Size-1,Mathf.FloorToInt(hi.z+.001f));
+                for (int z=start;z<=end;z++)
+                for (int x=left;x<=right;x++)
                 {
-                    float p = ((z-a.z)*v.x-(x-a.x)*v.z)/area;
+                    int key = (z>>Shift)*map.width+(x>>Shift);
+                    int slot = map.tiles[key]-1;
+                    if (!water && slot<0) continue;
+                    float p = ((z-a.z)*w.x-(x-a.x)*w.z)/area;
                     float q = ((x-a.x)*u.z-(z-a.z)*u.x)/area;
-                    if (p<-.0001f || q<-.0001f || p+q>1.0001f) continue;
-                    int i = z*width+x;
-                    var cell = cells[i];
-                    float y = a.y+p*u.y+q*v.y;
-                    if (area>0) cell.rise = Mathf.Max(cell.rise,y);
-                    else if (y>.1f) cell.basin = 1;
-                    cells[i] = cell;
+                    float r = 1-p-q;
+                    if (p<-.0001f || q<-.0001f || r<-.0001f) continue;
+                    float y = a.y+p*u.y+q*w.y;
+                    int offset = (z&Mask)*Size+(x&Mask);
+                    if (water)
+                    {
+                        float d = uv[ia].z*r+uv[ib].z*p+uv[ic].z*q;
+                        if (d<MinDepth) continue;
+                        if (slot<0)
+                        {
+                            slot = map.cells.Length;
+                            map.tiles[key] = slot+1;
+                            map.cells.Resize(slot+Size*Size,NativeArrayOptions.ClearMemory);
+                        }
+                        map.cells[slot+offset] = new Sample { stage=(half)y,
+                            node=(ushort)(p>r && p>q?ib:q>r?ic:ia), mm=Millimetres(d) };
+                    }
+                    else
+                    {
+                        var s = map.cells[slot+offset];
+                        if (s.mm==0) continue;
+                        float depth = (float)s.stage-y;
+                        if (depth<s.Column) s.mm = Millimetres(depth);
+                        map.cells[slot+offset] = s;
+                    }
                 }
+            }
         }
+
+        static byte Millimetres(float d) => d<MinDepth ? (byte)0 : (byte)Mathf.Min(255,Mathf.RoundToInt(d*1000));
 
         [BurstCompile]
         static void Edges(ref WaterTerrain map)
         {
-            int w = map.width;
-            var grid = map.cells;
-            for (int i=0;i<grid.Length;i++)
+            for (int k=0;k<map.tiles.Length;k++)
             {
-                var s = grid[i];
-                bool raised = s.rise>LevelTolerance;
-                s.basin = raised && s.basin==0 ? Solid : (byte)0;
-                s.walk = raised ? (byte)0 : Solid;
-                grid[i] = s;
-            }
-            for (int i=w+1;i<grid.Length-w-1;i++)
-            {
-                var s = grid[i];
-                // Reflect the lower wave from piers. Leave a dry sample
-                // on either side of a drop higher than an ordinary riser.
-                for (int z=-1;z<=1;z++)
-                    for (int x=-1;x<=1;x++)
+                int first = map.tiles[k]-1;
+                if (first<0) continue;
+                int x0 = k%map.width*Size, z0 = k/map.width*Size;
+                for (int i=0;i<Size*Size;i++)
+                {
+                    var s = map.cells[first+i];
+                    if (s.mm==0) continue;
+                    int x = x0+(i&Mask), z = z0+(i>>Shift);
+                    for (int dz=-1;dz<=1;dz++)
+                    for (int dx=-1;dx<=1;dx++)
                     {
-                        var n = grid[i+z*w+x];
-                        if (s.basin!=Solid && n.basin==Solid)
-                            s.basin += (byte)(x*z==0 ? 4 : 1);
-                        if (Mathf.Abs(n.rise-s.rise)>Riser) s.walk = Solid;
+                        var n = map.Local(x+dx,z+dz);
+                        if (n.mm==0 || Mathf.Abs(n.mm-s.mm)>9) s.shore = 1;
                     }
-                grid[i] = s;
+                    map.cells[first+i] = s;
+                }
             }
         }
 
-        Sample Read(int x, int z)
+        Sample Local(int x,int z)
         {
-            x -= x0;
-            z -= z0;
-            return (uint)x<width && (uint)z<height ? cells[z*width+x] : new Sample { walk=Solid };
+            int tx = x>>Shift, tz = z>>Shift;
+            if ((uint)tx>=width || (uint)tz>=height) return default;
+            int slot = tiles[tz*width+tx]-1;
+            return slot<0 ? default : cells[slot+(z&Mask)*Size+(x&Mask)];
         }
 
-        public int Weight(int x, int z, bool raised)
-        {
-            var sample = Read(x,z);
-            return raised ? sample.walk : sample.basin;
-        }
+        public Sample Read(int x,int z) => Local(x-x0,z-z0);
+        public Sample Read(Vector3 p) => Read(Mathf.RoundToInt(p.x/Cell),Mathf.RoundToInt(p.z/Cell));
 
-        public float Height(int x, int z) => floor+Read(x,z).rise;
-        public float Height(Vector3 p) => Height(Mathf.RoundToInt(p.x/Cell),Mathf.RoundToInt(p.z/Cell));
-
-        // Follow the waterline along a ramp or a flight of stairs. At
-        // basin level pass under a vault, but stop at its supporting piers.
-        public float Spread(Vector3 point, Vector3 side, float reach, bool raised=true, float inset=0)
+        // The coarse grid is rotated relative to the fine mask. At the
+        // shoreline nearest-cell rounding may pick a dry point. Accept
+        // only neighbouring samples owned by the same coarse node.
+        public float ColumnAtNode(Vector3 point,int node)
         {
-            float previous = point.y;
-            for (float r=Cell; r<reach+Cell; r+=Cell)
+            int x=Mathf.RoundToInt(point.x/Cell),z=Mathf.RoundToInt(point.z/Cell);
+            var s=Read(x,z);
+            if (s.node==node && s.mm>0) return s.Column;
+            float depth=0;
+            for (int j=-1;j<=1;j++)
+            for (int i=-1;i<=1;i++)
             {
-                var p = point+side*r;
-                var sample = Read(Mathf.RoundToInt(p.x/Cell),Mathf.RoundToInt(p.z/Cell));
-                float y = floor+sample.rise;
-                bool blocked = raised ? Mathf.Abs(y-previous)>Riser : sample.basin==Solid;
-                // A crest has width. Adjacent rays can straddle a concave
-                // corner even if both run entirely along the upper deck.
-                if (raised && inset>0 && sample.rise>LevelTolerance && sample.walk==Solid)
-                    blocked = true;
-                if (blocked) return Mathf.Max(0,Mathf.Clamp(r-.5f*Cell,.13f,reach)-inset);
-                previous = y;
+                var n=Read(x+i,z+j);
+                if (n.node==node) depth=Mathf.Max(depth,n.Column);
+            }
+            return depth;
+        }
+
+        public bool Surface(Vector3 p, out float level)
+        {
+            var s = Read(p);
+            level = s.stage;
+            return s.mm>0 && p.y<level+.016f && p.y>=level-s.Column-.115f;
+        }
+
+        public bool Wet(Vector3 p) => Surface(p,out _);
+
+        // Only the camera and intermittent dry contact queries need the
+        // highest solid surface. Do not store a second map of the mountains.
+        public float Height(Vector3 p,float fallback=WaterPlayer.FoundationHeight)
+        {
+            p.y = 96;
+            return Physics.Raycast(p,Vector3.down,out var hit,110,Physics.DefaultRaycastLayers,
+                QueryTriggerInteraction.Ignore) && hit.collider is not CharacterController ? hit.point.y : fallback;
+        }
+
+        public float Spread(Vector3 point, Vector3 side, float reach, float inset=0)
+        {
+            var s = Read(point);
+            if (s.mm==0) return 0;
+            for (float r=Cell;r<=reach+inset;r+=Cell)
+            {
+                var n = Read(point+side*r);
+                if (n.mm==0 || Mathf.Abs((float)n.stage-s.stage)>.24f)
+                    return Mathf.Clamp(r-Cell-inset,0,reach);
             }
             return reach;
         }
 
         public void Dispose()
         {
+            if (tiles.IsCreated) tiles.Dispose();
             if (cells.IsCreated) cells.Dispose();
         }
     }

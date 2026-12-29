@@ -593,7 +593,14 @@ Shader "What Water Becomes/Suspended Water"
                 float2 delta = .5*slope*float2(UNITY_MATRIX_P._m00,UNITY_MATRIX_P._m11*_ProjectionParams.x);
                 float2 border = min(uv,1-uv);
                 delta *= smoothstep(0,.055,min(border.x,border.y));
-                return SampleSceneColor(uv+delta);
+                #if defined(SHADER_API_MOBILE)
+                return float3(.087,.296,.39);
+                #else
+                float3 background = SampleSceneColor(uv+delta);
+                // Temper the orange cast of sunlit gravel in small droplets.
+                float warm = saturate(.23+1.86*(background.r-background.b));
+                return lerp(background,background*float3(.43,.86,1.13)+float3(.001,.031,.078),warm);
+                #endif
             }
 
             // Trace the first water-air interface along the refracted ray.

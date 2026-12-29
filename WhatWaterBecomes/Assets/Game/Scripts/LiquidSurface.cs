@@ -285,7 +285,6 @@ namespace WhatWaterBecomes
             readonly float[] bank = new float[Sides];
             const int Samples = WaterSplash.Bank.Samples;
             readonly float[] profile = new float[Samples*Sides];
-            float depth;
             Vector3 drift;
             float age, time, scale, tempo;
             public bool Active => display.enabled;
@@ -321,7 +320,6 @@ namespace WhatWaterBecomes
                               float phase, float elapsed, float clock)
             {
                 display.transform.position = support.center;
-                depth = support.depth;
                 drift = carried*.038f;
                 scale = bounce.SprayScale;
                 tempo = bounce.Tempo;
@@ -357,28 +355,28 @@ namespace WhatWaterBecomes
                 return p;
             }
 
-            // Turn excess reach over the edge instead of suspending a flat
-            // disc in mid-air. The supporting distance never follows JJudy.
-            Vector3 Spill(int j, Vector3 p, float seconds)
+            // The returning skirt is clipped to the measured waterline.
+            // Detached beads can continue onto the adjacent gravel.
+            Vector3 Spill(int j, Vector3 p)
             {
-                if (depth<=0) return p;
                 float r = Mathf.Sqrt(p.x*p.x+p.z*p.z);
+                if (r>bank[j])
+                {
+                    float k = bank[j]/r;
+                    p.x *= k;
+                    p.z *= k;
+                    p.y *= k;
+                    r = bank[j];
+                }
                 float sample = Mathf.Min(Samples-1,r/WaterTerrain.Cell);
                 int i = Mathf.Min(Samples-2,(int)sample);
                 int k0 = j*Samples+i;
                 p.y += Mathf.Lerp(profile[k0],profile[k0+1],sample-i);
-                float over = r-bank[j];
-                if (over<=0) return p;
-                float k = (bank[j]+over/(1+1.5f*over))/r;
-                p.x *= k;
-                p.z *= k;
-                float loose = Ease(0,.58f,over);
-                p.y = Mathf.Max(.014f-depth,p.y*(1-.64f*loose)-loose*(.16f*over+9*seconds*seconds));
                 return p;
             }
 
             public bool Peak(int j) => edge[j].y>edge[(j+Sides-1)%Sides].y && edge[j].y>=edge[(j+1)%Sides].y;
-            public Vector3 Release(int j, float seconds) => display.transform.position+Spill(j,Lip(j,seconds*tempo),seconds);
+            public Vector3 Release(int j, float seconds) => display.transform.position+Spill(j,Lip(j,seconds*tempo));
 
             public void Advance(float dt)
             {
@@ -406,7 +404,7 @@ namespace WhatWaterBecomes
                     {
                         var p = rim[j]*r;
                         p.y = y+(rim[j].y-.014f-.115f*thickness)*ridge;
-                        points[k] = Spill(j,p,age);
+                        points[k] = Spill(j,p);
                     }
                 }
                 mesh.vertices = points;

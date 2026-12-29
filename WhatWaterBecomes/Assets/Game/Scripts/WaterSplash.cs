@@ -44,7 +44,7 @@ namespace WhatWaterBecomes
             public Vector3 across;
             public float age, seed, crossPhase, twist, echoDelay;
             public int lobes;
-            public bool reachedFloor;
+            public bool overWater, reachedFloor;
 
             // A rim can spread through an adjoining wall before it sheds
             // spray. On posts start outside the tangent to the curved lip.
@@ -106,18 +106,11 @@ namespace WhatWaterBecomes
         }
         readonly Fragment[] fragments = new Fragment[SprayFragments*DashDensity];
         int fragmentCount;
-        struct Ringlet
-        {
-            public Vector3 point, normal;
-            public Plane barrier;
-            public float age, size, seed;
-        }
         // Wall fans can still be separating when the next stroke starts.
         // Keep those trajectories alive even if the mesh runs out of detail.
         readonly Strand[] strands = new Strand[208];
-        readonly Ringlet[] rings = new Ringlet[16];
-        const int NeckRows = 13, RingSides = 24;
-        int strandCount, ringCount;
+        const int NeckRows = 13;
+        int strandCount;
         public WaterWake Wake { get; private set; }
         public LiquidSurface.Landing Landing { get; private set; }
         public WaterJet JetStream { get; private set; }
@@ -139,8 +132,6 @@ namespace WhatWaterBecomes
         readonly DashRelease[] releases = new DashRelease[DashDensity*(19+37)];
         int pending;
         float lastDash, dashVolume = -1;
-        readonly DashWave[] dashWaves = new DashWave[3];
-        int dashWaveCount;
         Vector3 dashCenter, dashBack;
         float dashFloor, nextSpray, sprayAngle;
         int sprayIndex;
@@ -173,10 +164,10 @@ namespace WhatWaterBecomes
         int sprayRun;
         float burstCarry, burstSlip, burstScale;
 
-        public static WaterSplash Create(MeshRenderer emitter, Bounds field)
+        public static WaterSplash Create(MeshRenderer emitter, Bounds field, WaterPlayer player=null)
         {
-            // Identity scene root. Neither the renderer nor any live particle
-            // retains a reference to the emitter or its transform hierarchy.
+            // Keep the spray at the scene root so it can drain independently
+            // of the character. The river advances on its own clock.
             var root = new GameObject("Breaking water") { layer = emitter.gameObject.layer };
             if (root.scene!=emitter.gameObject.scene)
                 SceneManager.MoveGameObjectToScene(root,emitter.gameObject.scene);
@@ -201,7 +192,8 @@ namespace WhatWaterBecomes
             system.fineSpray = new FineSpray(system,system.sprayMaterial,3*MaxDrops+system.fragments.Length+2*MaxRuns);
             system.sweeps.Create(system);
             system.geometry.Create(system);
-            system.Wake = new WaterWake(system,system.sprayMaterial,field);
+            var river = player && player.Basin ? player.Basin.GetComponent<ValleyRiver>() : null;
+            system.Wake = river ? river.Attach(system,player.transform) : new WaterWake(system);
             system.Landing = new LiquidSurface.Landing(system,system.sprayMaterial);
             system.JetStream = new WaterJet(system,source);
             return system;
@@ -213,7 +205,7 @@ namespace WhatWaterBecomes
             sweeps.Dispose();
             geometry.Dispose();
             fineSpray?.Dispose();
-            Wake?.Dispose();
+            Wake?.Disconnect(this);
             Landing?.Dispose();
             JetStream?.Dispose();
             if (sprayMaterial) Destroy(sprayMaterial);
@@ -341,7 +333,7 @@ namespace WhatWaterBecomes
         {
             // During a chain of dashes with the jet running, leave room
             // for primary drops from the body, the next wave and impacts.
-            if (dropCount>=MaxDrops || (dashWaveCount>0 && dropCount>=MaxDrops*2/3)) return;
+            if (dropCount>=MaxDrops) return;
             float split = parent.life*Range(.16f,.37f);
             var offset = Offset(parent.velocity,split);
             drops[dropCount++] = new Drop {
@@ -369,13 +361,18 @@ namespace WhatWaterBecomes
         // Heavy drops often clear the platform they left. Predict that
         // crossing before fade-out and let them fall to the lower floor.
         // TouchDown still verifies the actual endpoint before rippling.
-        static float ReturnTime(Vector3 origin, Vector3 velocity, float floor)
+        float ReturnTime(Vector3 origin, Vector3 velocity, float floor)
         {
             float life = TimeToFloor(origin.y-floor,velocity);
             var end = origin+Offset(velocity,life);
-            if (Physics.Raycast(end+Vector3.up*.13f,Vector3.down,out var hit,Mathf.Infinity,
-                                Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) &&
-                hit.normal.y>.7f && hit.collider is not CharacterController && hit.point.y<floor-.05f)
+            // Stop at the free surface rather than letting every water bead
+            // hit the riverbed first. Recheck the projected cell at impact.
+            var column = Wake.Terrain.Read(end);
+            float level = column.stage;
+            if (column.mm>0 && level<=floor+.26f && origin.y>level+.002f)
+                return Mathf.Abs(level-floor)<.016f ? life : TimeToFloor(origin.y-level,velocity);
+            if (FirstSurface(end+Vector3.up*.13f,Vector3.down,110,out var hit) &&
+                hit.normal.y>.7f && hit.point.y<floor-.05f)
                 life = TimeToFloor(origin.y-hit.point.y,velocity);
             return life;
         }
@@ -524,11 +521,24 @@ namespace WhatWaterBecomes
             {
                 if (draining || d.radius<.09f || Range(0,1)>d.radius) return;
             }
-            else if (ringCount==rings.Length && d.radius<.075f) return;
+            else if (d.radius<.062f && !d.skip) return;
             if (!hit.collider)
             {
                 Vector3 at = d.origin+Offset(d.velocity,d.life,d.fall);
-                if (!FirstSurface(at+Vector3.up*.13f,Vector3.down,.26f,out hit) || hit.normal.y<.7f) return;
+                if (Wake.Terrain.Surface(at,out float level))
+                {
+                    at.y = level;
+                    hit.point = at;
+                    hit.normal = Vector3.up;
+                }
+                else if (!FirstSurface(at+Vector3.up*.13f,Vector3.down,.26f,out hit) || hit.normal.y<.7f) return;
+            }
+            bool wet = Wake.InPool(hit.point);
+            if (!wet)
+            {
+                if (!draining && d.radius>.22f && CanSplitJet)
+                    Wake.Scatter(hit.point,d.velocity,.45f,random.Next(3,8));
+                return;
             }
             if (d.swept)
             {
@@ -560,21 +570,6 @@ namespace WhatWaterBecomes
                     }
                 }
             }
-            if (ringCount==rings.Length) return;
-            var ring = new Ringlet {
-                point=hit.point+Vector3.up*.012f, normal=hit.normal, age=d.age-d.life,
-                size=Mathf.Clamp(d.radius*Range(2.3f,3.8f),.11f,.48f), seed=Range(0,6.28f)
-            };
-            // Keep a floor ripple at the foot of the wall on this side.
-            for (int j=0; j<FilmSides; j+=FilmSides/8)
-            {
-                var v = edgeRing[j];
-                var along = Vector3.ProjectOnPlane(new Vector3(v.x,0,v.y),ring.normal).normalized;
-                if (!FirstSurface(ring.point,along,ring.size*1.21f,out var edge) || Mathf.Abs(edge.normal.y)>=.7f) continue;
-                ring.barrier = new Plane(edge.normal,edge.point+.004f*edge.normal);
-                break;
-            }
-            rings[ringCount++] = ring;
         }
 
         // A few low skips at the centre of a strong ripple. These use the
@@ -612,42 +607,35 @@ namespace WhatWaterBecomes
             Satellite(drop,new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle))*Range(.48f,.86f));
         }
 
-        // Trace out from the landing on the collision profile. A tread or
-        // a seam between two meshes should not release water into free fall.
+        // Trace the wet contour, even across seams between terrain patches.
         internal readonly struct Bank
         {
             readonly WaterTerrain terrain;
             public readonly Vector3 center;
             public readonly float depth;
 
-            public Bank(Vector3 center, Collider support, WaterTerrain terrain)
+            public Bank(Vector3 center,WaterTerrain terrain)
             {
                 this.center = center;
                 this.terrain = terrain;
-                depth = support && center.y>terrain.floor+WaterTerrain.LevelTolerance ? center.y-terrain.floor : 0;
+                depth = terrain.Read(center).Column;
             }
 
             public const int Samples = 36;
-            public float Reach(Vector3 direction, out float grade, float[] profile=null, int index=0)
+            public float Reach(Vector3 direction,out float grade,float[] profile=null,int index=0)
             {
                 grade = 0;
-                if (depth==0) return float.PositiveInfinity;
                 float y = center.y;
                 float end = float.PositiveInfinity;
-                bool stopped = false;
                 for (int i=1;i<Samples;i++)
                 {
                     float r = i*WaterTerrain.Cell;
-                    if (!stopped)
+                    if (float.IsPositiveInfinity(end))
                     {
-                        float sample = terrain.Height(center+direction*r);
-                        if (Mathf.Abs(sample-y)>WaterTerrain.Riser)
-                        {
-                            if (sample<y) end = r-.5f*WaterTerrain.Cell;
-                            stopped = true;
-                        }
-                        else y = sample;
-                        if (i<=15) grade = Mathf.Clamp((y-center.y)/r,-.6f,.6f);
+                        var s = terrain.Read(center+direction*r);
+                        if (s.mm==0 || Mathf.Abs((float)s.stage-y)>.23f) end = Mathf.Max(0,r-.17f);
+                        else y = s.stage;
+                        if (i<=15) grade = Mathf.Clamp((y-center.y)/r,-.35f,.35f);
                     }
                     if (profile!=null) profile[index+i] = y-center.y;
                 }
@@ -816,7 +804,7 @@ namespace WhatWaterBecomes
 
         // Set the water budget and the breakup pattern once per stroke.
         // A new stroke replaces only the pending releases, never live spray.
-        public void BeginDash(LiquidSurface surface, Vector3 center, Vector3 forward, float floor, float dt)
+        public void BeginDash(LiquidSurface surface, Vector3 center, Vector3 forward, float floor)
         {
             // Skip the neighbourhood of the previous volume on held Shift.
             dashVolume = dashVolume<0 ? Range(0,1) : Mathf.Repeat(dashVolume+Range(.23f,.77f),1);
@@ -861,14 +849,6 @@ namespace WhatWaterBecomes
             nextSpray = 0;
             sprayIndex = 0;
             sprayAngle = Range(0,2*Mathf.PI);
-            if (dashWaveCount==dashWaves.Length)
-            {
-                dashWaveCount--;
-                System.Array.Copy(dashWaves,1,dashWaves,0,dashWaveCount);
-            }
-            var wave = new DashWave(center,forward,floor,sprayAngle,dt);
-            dashWaves[dashWaveCount++] = wave;
-            wave.Break(this,edgeRing);
         }
 
         // The moving shoulders keep shedding water after the big jets
@@ -895,9 +875,6 @@ namespace WhatWaterBecomes
                 var origin = source+radial*Range(.61f,.85f)+dashBack*Range(.19f,.56f);
                 var kick = radial*(Range(4.6f,10.3f)*(.53f+.47f*fade+.22f*burst))
                          + dashBack*Range(5,13)*(1-1.22f*brake)+Vector3.up*Range(.45f,3.4f);
-                // Sample the latest launch pulse until the body stops.
-                if (exit<0 && sprayIndex%6==2 && dashWaveCount>0)
-                    dashWaves[dashWaveCount-1].Pull(this,dir,sprayAngle,source,age);
                 bool launch = sprayIndex<9*DashDensity;
                 if (sprayIndex++%(launch ? 2 : 4)==0 && fade>.43f)
                 {
@@ -1010,10 +987,17 @@ namespace WhatWaterBecomes
             }
         }
 
-        public void Takeoff(Vector3 ground, Collider support, Vector3 velocity, Vector3 facing, float age)
+        public void Takeoff(Vector3 ground, Vector3 velocity, Vector3 facing, float age)
         {
             if (draining) return;
-            var bank = new Bank(ground,support,Wake.Terrain);
+            // A foot pushes off the bed, but the spray starts at the surface.
+            if (!Wake.Terrain.Surface(ground,out float level))
+            {
+                Wake.Scatter(ground,velocity,.78f,random.Next(12,21));
+                return;
+            }
+            ground.y = level;
+            var bank = new Bank(ground,Wake.Terrain);
             float offset = Range(0,2*Mathf.PI);
             // A few curling, split lips rise from the footprint. Keep most
             // of the displaced water low and send it out along the floor.
@@ -1025,6 +1009,7 @@ namespace WhatWaterBecomes
             {
                 float angle = offset+(i+Range(-.33f,.33f))*2*Mathf.PI/count;
                 var radial = new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle));
+                if (bank.Reach(radial,out _)<.59f) continue;
                 if (random.Next(count-i)<spires)
                 {
                     spires--;
@@ -1052,12 +1037,18 @@ namespace WhatWaterBecomes
             }
         }
 
-        public void Impact(Vector3 floorPoint, Collider support, Vector3 carried, Vector3 facing, WaterBounce bounce,
+        public void Impact(Vector3 floorPoint, Vector3 carried, Vector3 facing, WaterBounce bounce,
                            float elapsed, float clock)
         {
             if (draining) return;
             float scale = bounce.SprayScale;
-            var bank = new Bank(floorPoint,support,Wake.Terrain);
+            if (!Wake.Terrain.Surface(floorPoint,out float level))
+            {
+                Wake.Scatter(floorPoint,carried,scale,random.Next(18,31));
+                return;
+            }
+            floorPoint.y = level;
+            var bank = new Bank(floorPoint,Wake.Terrain);
             Landing.Begin(bank,carried,facing,bounce,Range(0,2*Mathf.PI),elapsed,clock);
             // Release beads from the rising tips, slightly before maximum
             // spread. Their launch sites and velocities are now world values.
@@ -1088,6 +1079,7 @@ namespace WhatWaterBecomes
             {
                 float yaw = offset + (i+Range(-.32f,.32f))*2*Mathf.PI/fans;
                 var radial = new Vector3(Mathf.Cos(yaw),0,Mathf.Sin(yaw));
+                if (bank.Reach(radial,out _)<.57f) continue;
                 var tangent = new Vector3(-radial.z,0,radial.x);
                 float gust = .5f+.5f*Mathf.Cos(yaw*lobes+crest);
                 float lead = Vector3.Dot(direction,radial)*bias;
@@ -1202,21 +1194,20 @@ namespace WhatWaterBecomes
         Vector3 WallLip(in WallFilm film, float age, int j, float depth) =>
             new WallBand(film,age,1,depth).Point(film,edgeRing[j],Fold(film,age,j));
 
-        // Unroll the bottom of the impact onto the floor around a quarter
-        // turn. The film, its pressure fronts and their launch points share
-        // this coordinate system, including the bend around a round post.
+        // End the film at the foot of a dry wall. At a wet wall it curves
+        // into the stream, which then carries the pressure away.
         static Vector3 OnWall(in WallFilm film, float x, float y, float z)
         {
             var hit = film.hit;
             const float turn = TurnRadius;
             float corner = hit.floor+.027f+turn-hit.center.y;
-            if (y<corner)
+            if (!film.overWater) y = Mathf.Max(y,corner-turn);
+            else if (y<corner)
             {
                 float arc = Mathf.Min((corner-y)/turn,.5f*Mathf.PI);
-                float spill = Mathf.Max(0,corner-y-turn*arc);
                 float radius = turn-Mathf.Min(z,turn-.015f);
                 y = corner-radius*Mathf.Sin(arc);
-                z = turn-radius*Mathf.Cos(arc)+spill;
+                z = turn-radius*Mathf.Cos(arc);
             }
             if (hit.curvature>.01f)
             {
@@ -1653,8 +1644,13 @@ namespace WhatWaterBecomes
         {
             if (draining) return;
             Wet(wall,hit);
+            var foot = hit.center+hit.normal*.78f;
+            foot.y = hit.floor;
+            bool wet = Wake.Terrain.Surface(foot,out float waterline);
+            if (wet) hit.floor = waterline;
             var film = new WallFilm {
                 hit = hit, across = Vector3.Cross(Vector3.up,hit.normal),
+                overWater = wet, reachedFloor = !wet,
                 seed = Range(0,2*Mathf.PI), crossPhase = Range(0,2*Mathf.PI),
                 twist = (random.Next(2)==0 ? -1 : 1)*Range(3.2f,7.1f),
                 lobes = random.Next(3,6), echoDelay = Range(.064f,.116f)
@@ -1838,7 +1834,7 @@ namespace WhatWaterBecomes
                     at += across*drift.x+up*drift.y+Offset(normal*speed-up*(11.8f*peel),age-peel);
                     at.y = Mathf.Max(at.y,film.hit.floor+.024f);
                 }
-                float neck = 1-Ease(tear*.5f,tear,age);
+                float neck = (1-Ease(tear*.5f,tear,age))*Ease(.034f,.24f,at.y-film.hit.floor);
                 width = thickness*growth*neck;
                 foam = growth*neck*(1-.46f*Ease(0,tear,age));
                 return at;
@@ -1963,22 +1959,6 @@ namespace WhatWaterBecomes
             strandCount = n;
             for (int i=0; i<fragmentCount; i++) fragments[i].age += dt;
             n = 0;
-            for (int i=0; i<ringCount; i++)
-            {
-                var r = rings[i];
-                r.age += dt;
-                if (r.age<.31f) rings[n++] = r;
-            }
-            ringCount = n;
-            n = 0;
-            for (int i=0; i<dashWaveCount; i++)
-            {
-                var wave = dashWaves[i];
-                wave.age += dt;
-                if (wave.age<DashWave.Life) dashWaves[n++] = wave;
-            }
-            dashWaveCount = n;
-            n = 0;
             for (int i=0; i<filmCount; i++)
             {
                 var f = films[i];
@@ -1993,6 +1973,11 @@ namespace WhatWaterBecomes
                     {
                         var at = OnWall(f,front.x,floor,0);
                         at.y = f.hit.floor;
+                        if (!Wake.InPool(at))
+                        {
+                            at = f.hit.center+f.hit.normal*.78f;
+                            at.y = f.hit.floor;
+                        }
                         Wake.Impulse(at,.92f+.56f*f.hit.travel,WallNormal(f.hit,at));
                         f.reachedFloor = true;
                     }
@@ -2016,11 +2001,8 @@ namespace WhatWaterBecomes
         {
             // Sweep new releases too, before the first draw or a floor event.
             ResolveContacts();
-            // The wake can still release droplets. Snapshot the spray only after
-            // this step, then build it while the other two meshes are drawn.
-            Wake.Advance(WaterMorph.FrameDelta);
             bool active = runCount>0 || previousPhase<1 || dropCount>0 || sheetCount>0 || filmCount>0 ||
-                          dashWaveCount>0 || strandCount>0 || ringCount>0 || fragmentCount>0;
+                          strandCount>0 || fragmentCount>0;
             JobHandle pending = default;
             if (active)
             {
@@ -2035,7 +2017,6 @@ namespace WhatWaterBecomes
             try
             {
                 JetStream.Draw(clock);
-                Wake.Draw(clock);
             }
             finally
             {
@@ -2050,7 +2031,7 @@ namespace WhatWaterBecomes
             {
                 if (display.enabled) display.enabled = false;
                 if (mesh.vertexCount!=0) mesh.Clear();
-                if (!active && draining && !drying && !Wake.Active && !Landing.Active && !JetStream.Draining)
+                if (!active && draining && !drying && !Landing.Active && !JetStream.Draining)
                     Destroy(gameObject);
                 return;
             }
@@ -2257,15 +2238,13 @@ namespace WhatWaterBecomes
             public NativeArray<Vector2> uv;
             public NativeArray<ushort> faces;
             int pointCount, indexCount, uvCount;
-            NativeArray<Vector2> edgeRing, folds, circle, thread, bulbRing, smallRing, largeRing, rippleCircle;
+            NativeArray<Vector2> edgeRing, folds, circle, thread, bulbRing, smallRing, largeRing;
             NativeArray<Sheet> sheets;
             NativeArray<WallFilm> films;
-            NativeArray<DashWave> dashWaves;
             NativeArray<Strand> strands;
-            NativeArray<Ringlet> rings;
             NativeArray<Drop> drops;
             NativeArray<Fragment> fragments;
-            int sheetCount, filmCount, dashWaveCount, strandCount, ringCount, dropCount, fragmentCount;
+            int sheetCount, filmCount, strandCount, dropCount, fragmentCount;
 
             static NativeArray<T> Allocate<T>(int count) where T : struct =>
                 new NativeArray<T>(count,Allocator.Persistent,NativeArrayOptions.UninitializedMemory);
@@ -2287,13 +2266,10 @@ namespace WhatWaterBecomes
                 bulbRing = RingTable(BulbSides);
                 smallRing = RingTable(SmallSides);
                 largeRing = RingTable(LargeSides);
-                rippleCircle = RingTable(RingSides);
                 sheets = Allocate<Sheet>(source.sheets.Length+Jets);
                 films = Allocate<WallFilm>(source.films.Length);
-                dashWaves = Allocate<DashWave>(source.dashWaves.Length);
                 strands = Allocate<Strand>(source.strands.Length);
                 runs = Allocate<Run>(MaxRuns);
-                rings = Allocate<Ringlet>(source.rings.Length);
                 drops = Allocate<Drop>(source.drops.Length);
                 fragments = Allocate<Fragment>(source.fragments.Length);
             }
@@ -2312,13 +2288,10 @@ namespace WhatWaterBecomes
                 bulbRing.Dispose();
                 smallRing.Dispose();
                 largeRing.Dispose();
-                rippleCircle.Dispose();
                 sheets.Dispose();
                 films.Dispose();
-                dashWaves.Dispose();
                 strands.Dispose();
                 runs.Dispose();
-                rings.Dispose();
                 drops.Dispose();
                 fragments.Dispose();
             }
@@ -2359,10 +2332,6 @@ namespace WhatWaterBecomes
                 NativeArray<Run>.Copy(source.runs,runs,runCount);
                 filmCount = source.filmCount;
                 NativeArray<WallFilm>.Copy(source.films,films,filmCount);
-                dashWaveCount = source.dashWaveCount;
-                NativeArray<DashWave>.Copy(source.dashWaves,dashWaves,dashWaveCount);
-                ringCount = source.ringCount;
-                NativeArray<Ringlet>.Copy(source.rings,rings,ringCount);
                 dropCount = source.dropCount;
                 NativeArray<Drop>.Copy(source.drops,drops,dropCount);
                 fragmentCount = source.fragmentCount;
@@ -2391,11 +2360,6 @@ namespace WhatWaterBecomes
                 // Keep the 16-bit mesh safe even on a morph interrupted by a
                 // landing. Reserve all live beads before optional surface detail.
                 int room = MaxVertices-dropCount*SmallVerts;
-                for (int i=dashWaveCount-1; i>=0; i--)
-                {
-                    if (pointCount+FilmSides*Sides<=room) DrawDashWave(dashWaves[i],false);
-                    if (pointCount+FilmSides*Sides<=room) DrawDashWave(dashWaves[i],true);
-                }
                 // Only under pressure, reclaim bead reservations until the
                 // crests fit. Delayed drops are invisible and fine spray uses
                 // a separate mesh. Neither needs indices in this frame.
@@ -2409,8 +2373,6 @@ namespace WhatWaterBecomes
                 }
                 for (int i=0; i<strandCount && pointCount+2+NeckRows*Sides<=room; i++)
                     DrawStrand(strands[i]);
-                for (int i=0; i<ringCount && pointCount+3*RingSides+SmallVerts<=room; i++)
-                    DrawRing(rings[i]);
                 for (int i=0; i<runCount; i++) DrawRun(runs[i],room,ref fineSpray);
                 int spare = room-pointCount;
                 for (int i=0; i<dropCount; i++)
@@ -2543,38 +2505,6 @@ namespace WhatWaterBecomes
                 for (int j=start; j<pointCount; j++) uv[uvCount++] = Vector2.right;
             }
 
-            void DrawRing(Ringlet ring)
-            {
-                float t = ring.age/.31f;
-                float radius = ring.size*(.15f+t*(1.62f-.77f*t));
-                float thickness = Mathf.Min(.032f*(1-t),.64f*radius);
-                int first = pointCount;
-                for (int j=0; j<RingSides; j++)
-                {
-                    var v = rippleCircle[j];
-                    var along = Vector3.ProjectOnPlane(new Vector3(v.x,0,v.y),ring.normal).normalized;
-                    float crest = Mathf.Sin(6*Mathf.PI*j/RingSides+ring.seed+4*t);
-                    float r = radius*(1+.086f*crest);
-                    points[pointCount++] = ring.point+along*(r-thickness);
-                    points[pointCount++] = ring.point+along*r+Vector3.up*(thickness*(1+.6f*crest));
-                    points[pointCount++] = ring.point+along*(r+thickness);
-                    int a = first+3*j, b = first+3*((j+1)%RingSides);
-                    for (int k=0; k<2; k++,a++,b++)
-                    {
-                        Triangle(a,b,a+1);
-                        Triangle(a+1,b,b+1);
-                    }
-                }
-                for (int j=first; j<pointCount; j++)
-                    uv[uvCount++] = new Vector2(3,(j-first)%3==1 ? 1-t : 0);
-                if (t>.001f && t<.59f)
-                {
-                    float hop = Mathf.Sin(t*Mathf.PI/.59f);
-                    Bead(ring.point+Vector3.up*(.63f*ring.size*hop),Vector3.up,.17f*ring.size*hop,1.7f,false);
-                }
-                Confine(first,ring.barrier);
-            }
-
             // Walk out to the rim and back along the wall to close the sheet.
             // The label carries radial distance for rim foam in the water shader.
             void DrawWall(WallFilm film, bool receding)
@@ -2597,28 +2527,6 @@ namespace WhatWaterBecomes
                     }
                 }
                 Connect(first,rows,FilmSides/stride);
-            }
-
-            void DrawDashWave(in DashWave wave, bool echo)
-            {
-                if (echo && wave.age<DashWave.EchoDelay) return;
-                int first = pointCount;
-                for (int j=0; j<FilmSides; j++)
-                {
-                    var band = wave.Front(edgeRing[j],j*(2*Mathf.PI/FilmSides),wave.age,echo);
-                    for (int k=0; k<Sides; k++)
-                    {
-                        var section = circle[k];
-                        // Roll a round leading lip over a thin skirt trailing
-                        // towards the launch point so it reads even edge-on.
-                        float skirt = Mathf.Max(0,-section.x);
-                        float r = section.x-3.35f*skirt*skirt;
-                        float z = .87f*section.y-.47f*section.x+4.85f*skirt*skirt;
-                        points[pointCount++] = wave.Confine(band.point+band.width*(band.outward*r+band.forward*z));
-                        uv[uvCount++] = new Vector2(4+.41f*section.x,band.foam*(.79f+.21f*section.y));
-                    }
-                }
-                JoinFront(first);
             }
 
             void DrawShock(WallFilm film, bool echo)

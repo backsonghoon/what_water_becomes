@@ -1,8 +1,4 @@
-using System.Collections.Generic;
-using Unity.Burst;
-using Unity.Collections;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace WhatWaterBecomes
 {
@@ -23,7 +19,7 @@ namespace WhatWaterBecomes
             public Vector3 rest, target, previous, lag, speed;
             public float gain, frequency, damping;
             public int side;
-            public bool foot;
+            public bool foot, immersed;
             public bool Arm => side!=0 && !foot;
             public Quaternion restRotation, targetRotation, spread, swept, level;
             public Vector3 restScale, axis;
@@ -75,7 +71,7 @@ namespace WhatWaterBecomes
                 bone.position = Vector3.Lerp(bone.position,point,spin.Amount);
             }
 
-            public void Follow(Vector3 bias, Vector3 origin, float dt, bool reset)
+            public void Follow(Vector3 bias, Vector3 origin, Vector3 up, float dt, bool reset)
             {
                 Vector3 sample = target-origin;
                 if (reset)
@@ -95,7 +91,7 @@ namespace WhatWaterBecomes
                 }
                 float limit = foot ? .17f : side==0 ? .38f : .32f;
                 var shift = Vector3.ClampMagnitude(lag,limit)*gain;
-                if (foot) shift.y = Mathf.Max(shift.y,.146f-sample.y);
+                if (foot) shift += up*Mathf.Max(0,SoleOffset-Vector3.Dot(sample+shift,up));
                 bone.position = target+shift;
             }
         }
@@ -227,7 +223,9 @@ namespace WhatWaterBecomes
             right.Advance(1,beat,player,spray,dt,emit);
         }
 
-        public void FollowPose(WaterPlayer player, float t, float dt, in WaterSpin spin)
+        const float SoleOffset = .146f;
+
+        public void FollowPose(WaterPlayer player, float t, float dt, in WaterSpin spin, WaterWake wake)
         {
             if (!skinMesh || !skinMesh.enabled || !skinMesh.gameObject.activeInHierarchy)
             {
@@ -256,7 +254,8 @@ namespace WhatWaterBecomes
                 j.restScale = j.bone.localScale;
                 j.targetRotation = j.bone.rotation;
             }
-            var origin = player.transform.position;
+            var origin = player.PoseOrigin;
+            var up = player.PoseUp;
             var facing = player.transform.forward;
             float run = current.magnitude;
             float strideSwing = Mathf.Sin(stride)*run;
@@ -279,7 +278,7 @@ namespace WhatWaterBecomes
                     float roll = Mathf.Sin(tide*1.23f+j.side*1.27f);
                     if (j.foot)
                     {
-                        float raised = Mathf.SmoothStep(0,1,(j.target.y-origin.y-.17f)/.23f);
+                        float raised = Mathf.SmoothStep(0,1,(Vector3.Dot(j.target-origin,up)-.17f)/.23f);
                         bias = (.28f*offset-.15f*current)*(raised+.14f)
                              + rightAxis*j.side*(.10f*heave+.055f*swing+.085f*roll*raised)
                              + Vector3.up*(.063f*raised*roll+.11f*Mathf.Max(0,vertical)-.086f*followThrough*raised);
@@ -292,7 +291,22 @@ namespace WhatWaterBecomes
                                           +.32f*followThrough);
                     }
                 }
-                j.Follow(bias,origin,dt,!tracking);
+                j.Follow(bias,origin,up,dt,!tracking);
+                if (j.foot)
+                {
+                    // The ankle joint is above the sole. Hysteresis avoids a
+                    // second strike as the animated leg rocks on a planted foot.
+                    var foot = j.bone.position-up*SoleOffset;
+                    bool wet = wake.Submerged(foot,j.immersed);
+                    if (wet && !j.immersed && tracking && player.MovingOnGround && dt>0 &&
+                        !player.DashStep && !player.LandedHard)
+                    {
+                        var strideVelocity = player.RunVelocity;
+                        wake.StepIn(foot,strideVelocity,j.side);
+                        player.SplashSound(player.wade,strideVelocity.magnitude*(j.side<0 ? .29f : .23f));
+                    }
+                    j.immersed = wet;
+                }
                 if (!extended || !j.Arm) continue;
                 float sweep = Mathf.Lerp(brace,wrist,j.reach);
                 if (sweep>0) j.Sweep(origin,player.transform.rotation,sweep,jetPhase);
@@ -458,6 +472,12 @@ namespace WhatWaterBecomes
             }
             Vector3 ground = player.WaterPoint;
             bool kickOff = player.DashStarted;
+            if (dt>0 && playable && spray.Wake.InPool(ground))
+            {
+                if (player.LandedHard) player.SplashSound(player.land,Mathf.Clamp(player.ImpactSpeed*.058f,.23f,.82f));
+                else if (kickOff && player.Grounded) player.SplashSound(player.rush,.46f);
+                else if (player.WallHit.energy>0) player.SplashSound(player.land,.48f*player.WallHit.energy);
+            }
             dash = Mathf.MoveTowards(dash,player.DashStep ? 1 : 0,dt*(player.DashStep ? 18 : 8));
             wallAge += dt;
             if (player.WallHit.energy>0)
@@ -475,7 +495,7 @@ namespace WhatWaterBecomes
             {
                 variation = spray.Range(-1,1);
                 var carried = Vector3.ClampMagnitude(player.Velocity,7);
-                spray.Impact(ground,player.Support,carried,player.transform.forward,bounce,player.ImpactAge,t);
+                spray.Impact(ground,carried,player.transform.forward,bounce,player.ImpactAge,t);
                 spray.Wake.Impulse(ground,bounce.Impact);
                 impulse += (carried*.38f+player.transform.right*variation)*bounce.Impact;
             }
@@ -527,582 +547,14 @@ namespace WhatWaterBecomes
             player.DrawGround(dt,playable);
             if (dt>0 && launched)
             {
-                spray.Takeoff(player.TakeoffPoint,player.TakeoffSupport,velocity,player.transform.forward,dt);
+                if (spray.Wake.InPool(player.TakeoffPoint)) player.SplashSound(player.rush,.33f);
+                spray.Takeoff(player.TakeoffPoint,velocity,player.transform.forward,dt);
                 spray.Wake.Impulse(player.TakeoffPoint,.62f);
             }
             // A landing already displaces the surface at its point of contact.
             // Never project the airborne part of that step across the ground.
-            if (dt>0 && player.MovingOnGround && player.ImpactSpeed==0)
-                spray.Wake.Push(ground,player.Velocity,player.DashStep);
-        }
-    }
-
-    // Only visit the rectangle still in motion on each level.
-    internal sealed class WaterWake
-    {
-        const float Cell = WaterTerrain.Cell, Step = 1f/90;
-        const float Gravity = 9.81f, Depth = .27f;
-        const float Courant2 = Gravity*Depth*Step*Step/(Cell*Cell);
-        static readonly float Speed = Mathf.Sqrt(Gravity*Depth);
-        static readonly float Loss = Mathf.Exp(-1.39f*Step);
-        static readonly float FoamLoss = Mathf.Exp(-2.28f*Step);
-
-        sealed class Surface
-        {
-            public Grid grid;
-            public Surface(WaterTerrain terrain, bool raised, Bounds field) =>
-                grid = new Grid(terrain,raised,field);
-        }
-
-        [BurstCompile]
-        struct Grid
-        {
-            // Addresses wrap, world positions do not. Leave a dry guard
-            // band so a far edge can never feed the opposite side.
-            readonly int pitch, mask;
-            NativeArray<int> indices;
-            readonly WaterTerrain terrain;
-            readonly byte layer;
-            bool Raised => layer!=0;
-            NativeArray<float> now, past, foam;
-            NativeArray<Row> rows;
-
-            // A long stroke can leave widely separated patches in one grid.
-            // Track inclusive starts and exclusive ends in world coordinates.
-            struct Span
-            {
-                public int first, end;
-                public bool Empty => first>=end;
-
-                public void Include(int x)
-                {
-                    if (Empty) { first = x; end = x+1; }
-                    else { first = Mathf.Min(first,x); end = Mathf.Max(end,x+1); }
-                }
-
-                public void Merge(Span other)
-                {
-                    if (other.Empty) return;
-                    if (Empty) this = other;
-                    else { first = Mathf.Min(first,other.first); end = Mathf.Max(end,other.end); }
-                }
-            }
-
-            struct Row
-            {
-                public Span active, visible;
-            }
-
-            int left, right, bottom, top, minX, maxX, minZ, maxZ;
-            public bool Active => left<=right;
-
-            public Grid(WaterTerrain terrain, bool raised, Bounds bounds)
-            {
-                this = default;
-                this.terrain = terrain;
-                layer = (byte)(raised ? 1 : 0);
-                pitch = 256;
-                mask = pitch-1;
-                rows = new NativeArray<Row>(pitch,Allocator.Persistent);
-                indices = new NativeArray<int>(2*(pitch+2),Allocator.Persistent);
-                now = new NativeArray<float>(pitch*pitch,Allocator.Persistent);
-                past = new NativeArray<float>(now.Length,Allocator.Persistent);
-                foam = new NativeArray<float>(now.Length,Allocator.Persistent);
-                minX = Mathf.CeilToInt(bounds.min.x/Cell);
-                maxX = Mathf.FloorToInt(bounds.max.x/Cell);
-                minZ = Mathf.CeilToInt(bounds.min.z/Cell);
-                maxZ = Mathf.FloorToInt(bounds.max.z/Cell);
-                left = 1;
-            }
-
-            public void Dispose()
-            {
-                rows.Dispose();
-                indices.Dispose();
-                now.Dispose();
-                past.Dispose();
-                foam.Dispose();
-            }
-
-            int At(int x, int z) => (z&mask)*pitch+(x&mask);
-
-            public bool Fits(bool platform, int x, int z)
-            {
-                if (Raised!=platform) return false;
-                return !Active || (x>right-pitch+22 && x<left+pitch-22 &&
-                                   z>top-pitch+22 && z<bottom+pitch-22);
-            }
-
-            void Include(int x, int z)
-            {
-                if (!Active)
-                {
-                    left = right = x;
-                    bottom = top = z;
-                    return;
-                }
-                if (x<left) left = x;
-                if (x>right) right = x;
-                if (z<bottom) bottom = z;
-                if (z>top) top = z;
-            }
-
-            // A pressure ridge with a compensating trough has zero net
-            // volume on open water. Setting dh/dt = -c dh/ds launches it
-            // away from the hull instead of mirroring it under the body.
-            public void Displace(Vector3 p, Vector3 side, float amplitude, float width) =>
-                AddRidge(ref this,p,side,amplitude,width);
-
-            [BurstCompile]
-            static void AddRidge(ref Grid grid, in Vector3 p, in Vector3 side, float amplitude, float width) =>
-                grid.Ridge(p,side,amplitude,width);
-
-            void Ridge(Vector3 p, Vector3 side, float amplitude, float width)
-            {
-                int cx = Mathf.RoundToInt(p.x/Cell), cz = Mathf.RoundToInt(p.z/Cell);
-                int x0 = Mathf.Max(minX,cx-7), x1 = Mathf.Min(maxX,cx+7);
-                int z0 = Mathf.Max(minZ,cz-7), z1 = Mathf.Min(maxZ,cz+7);
-                float inv = 1/width;
-                for (int z=z0; z<=z1; z++)
-                {
-                    float dz = z*Cell-p.z;
-                    for (int x=x0; x<=x1; x++)
-                    {
-                        float dx = x*Cell-p.x;
-                        float q = (dx*side.x+dz*side.z)*inv;
-                        float u = (dx*side.z-dz*side.x)*4.8f;
-                        float r2 = q*q+u*u;
-                        if (r2>12) continue;
-                        float push = amplitude*Mathf.Exp(-.5f*r2);
-                        Inject(x,z,p.y,push*(1-q*q),push*(Speed*inv)*q*(3-q*q),push);
-                    }
-                }
-            }
-
-            // A heavy returning drop leaves a small hollow with a raised rim.
-            // Its outward ripple is part of the same surface, even after a turn.
-            public void Dent(Vector3 p, float radius, float speed) => AddDent(ref this,p,radius,speed);
-
-            [BurstCompile]
-            static void AddDent(ref Grid grid, in Vector3 p, float radius, float speed) =>
-                grid.Depress(p,radius,speed);
-
-            void Depress(Vector3 p, float radius, float speed)
-            {
-                int cx = Mathf.RoundToInt(p.x/Cell), cz = Mathf.RoundToInt(p.z/Cell);
-                float inv = 1/(.092f+.38f*radius);
-                float force = Mathf.Min(.065f,radius*.038f*speed);
-                for (int z=Mathf.Max(cz-5,minZ); z<=Mathf.Min(cz+5,maxZ); z++)
-                    for (int x=Mathf.Max(cx-5,minX); x<=Mathf.Min(cx+5,maxX); x++)
-                    {
-                        float dx = (x*Cell-p.x)*inv, dz = (z*Cell-p.z)*inv;
-                        float q = .5f*(dx*dx+dz*dz);
-                        if (q>6) continue;
-                        float push = force*Mathf.Exp(-q);
-                        float h = push*(q-1);
-                        Inject(x,z,p.y,h,h*5,push);
-                    }
-            }
-
-            void Inject(int x, int z, float y, float h, float speed, float air)
-            {
-                if (terrain.Weight(x,z,Raised)==WaterTerrain.Solid) return;
-                if (Raised && Mathf.Abs(terrain.Height(x,z)-y)>.68f) return;
-                int i = At(x,z);
-                now[i] += h;
-                past[i] += (h-speed*Step)/Loss;
-                foam[i] = Mathf.Min(1,foam[i]+air*3.28f);
-                Include(x,z);
-                // A contact can arrive between substeps. Let the draw pass
-                // test the changed cell even if the next step has not run yet.
-                var row = rows[z&mask];
-                row.active.Include(x);
-                row.visible.Include(x);
-                rows[z&mask] = row;
-            }
-
-            // Direct calls are synchronous. All substeps see the previous
-            // swap and the render mesh reads the last completed time slice.
-            [BurstCompile]
-            public static void Advance(ref Grid grid) => grid.Integrate();
-
-            void Integrate()
-            {
-                // Centred shallow-water wave equation h_tt = g D laplacian(h)
-                // with exponential amplitude loss. Fixed dt keeps the 2D
-                // Courant number below the stability limit even on slow frames.
-                int dx = right-left<pitch-6 ? 1 : 0;
-                int dz = top-bottom<pitch-6 ? 1 : 0;
-                int x0 = Mathf.Max(minX,left-dx), x1 = Mathf.Min(maxX,right+dx);
-                int z0 = Mathf.Max(minZ,bottom-dz), z1 = Mathf.Min(maxZ,top+dz);
-                left = int.MaxValue;
-                right = int.MinValue;
-                // A nine-point stencil can reach only the neighbouring rows
-                // and one cell past their ends. Keep the old south span while
-                // replacing this row, just as the height buffers swap below.
-                Span previous = rows[(z0-1)&mask].active;
-                for (int z=z0; z<=z1; z++)
-                {
-                    int row = (z&mask)*pitch, north = ((z+1)&mask)*pitch, south = ((z-1)&mask)*pitch;
-                    var range = previous;
-                    previous = rows[z&mask].active;
-                    range.Merge(previous);
-                    range.Merge(rows[(z+1)&mask].active);
-                    if (range.Empty) continue;
-                    Row nextRow = default;
-                    int first = Mathf.Max(x0,range.first-1);
-                    int last = Mathf.Min(x1,range.end);
-                    for (int x=first; x<=last; x++)
-                    {
-                        int col = x&mask, i = row+col;
-                        float h = now[i];
-                        // Diagonal neighbours reduce grid-aligned ripples on turns.
-                        int west = (x-1)&mask, east = (x+1)&mask;
-                        float axial = now[row+west]+now[row+east]+now[north+col]+now[south+col];
-                        float diagonal = now[north+west]+now[north+east]+now[south+west]+now[south+east];
-                        // Zero normal flux at a wall. Instead of sampling
-                        // across the wall, mirror this cell at the boundary.
-                        int mirror = terrain.Weight(x,z,Raised);
-                        if (mirror==WaterTerrain.Solid) continue;
-                        float lap = (4*axial+diagonal-(20-mirror)*h)*(1f/6);
-                        float next = Loss*(2*h-Loss*past[i]+Courant2*lap);
-                        float bubbles = Mathf.Max(foam[i]*FoamLoss,Mathf.Clamp01(-lap*3.3f-.031f));
-                        if (Mathf.Abs(next)+Mathf.Abs(h)<.00013f && bubbles<.001f)
-                        {
-                            past[i] = foam[i] = 0;
-                            if (h!=0) nextRow.active.Include(x);
-                            continue;
-                        }
-                        past[i] = next;
-                        foam[i] = bubbles;
-                        nextRow.active.Include(x);
-                        if (Visible(next,bubbles)) nextRow.visible.Include(x);
-                    }
-                    rows[z&mask] = nextRow;
-                    if (nextRow.active.Empty) continue;
-                    Include(nextRow.active.first,z);
-                    Include(nextRow.active.end-1,z);
-                }
-                var swap = now;
-                now = past;
-                past = swap;
-            }
-
-            int Vertex(ref Buffer wake, int x, int z, int slot)
-            {
-                if (indices[slot]!=0) return indices[slot]-1;
-                int i = At(x,z);
-                float h = now[i];
-                float sx = (now[At(x+1,z)]-now[At(x-1,z)])*(.5f/Cell);
-                float sz = (now[At(x,z+1)]-now[At(x,z-1)])*(.5f/Cell);
-                float level = terrain.floor;
-                if (Raised)
-                {
-                    level = terrain.Height(x,z);
-                    sx += Mathf.Clamp((terrain.Height(x+1,z)-terrain.Height(x-1,z))*(.5f/Cell),-1,1);
-                    sz += Mathf.Clamp((terrain.Height(x,z+1)-terrain.Height(x,z-1))*(.5f/Cell),-1,1);
-                }
-                float y = level+.013f+Mathf.Max(0,h);
-                int n = wake.vertices.Length;
-                wake.vertices.Add(new Vector3(x*Cell,y,z*Cell));
-                wake.normals.Add(new Vector3(-sx,1,-sz).normalized);
-                wake.uv.Add(new Vector2(h,foam[i]));
-                indices[slot] = n+1;
-                return n;
-            }
-
-            static bool Visible(float h, float bubbles) => Mathf.Abs(h)+.04f*bubbles>.00115f;
-            bool Visible(int i) => Visible(now[i],foam[i]);
-
-            [BurstCompile]
-            public static void Append(ref Grid grid, ref Buffer wake) => grid.Triangulate(ref wake);
-
-            void Triangulate(ref Buffer wake)
-            {
-                // Keep faint waves in the solver for interference, but only
-                // submit quads with a visible corner. Share two rows of indices.
-                int stride = pitch+2;
-                for (int j=0; j<stride; j++) indices[j] = 0;
-                int low = 0, high = stride;
-                for (int z=bottom-1; z<=top; z++)
-                {
-                    for (int k=0; k<right-left+3; k++) indices[high+k] = 0;
-                    int row = (z&mask)*pitch, north = ((z+1)&mask)*pitch;
-                    var span = rows[z&mask].visible;
-                    span.Merge(rows[(z+1)&mask].visible);
-                    bool prev = false;
-                    for (int x=span.first-1; !span.Empty && x<span.end; x++)
-                    {
-                        int col = (x+1)&mask;
-                        bool wet = Visible(row+col) || Visible(north+col);
-                        if (prev || wet)
-                        {
-                            int j = x-left+1;
-                            int a = Vertex(ref wake,x,z,low+j);
-                            int b = Vertex(ref wake,x+1,z,low+j+1);
-                            int c = Vertex(ref wake,x,z+1,high+j);
-                            int d = Vertex(ref wake,x+1,z+1,high+j+1);
-                            wake.faces.Add(new Quad(a,b,c,d));
-                        }
-                        prev = wet;
-                    }
-                    low = high;
-                    high = stride-low;
-                }
-            }
-        }
-
-        readonly List<Surface> surfaces = new List<Surface>(4);
-        // Append one complete quad per visible cell. Reinterpret the six
-        // contiguous 32-bit indices when uploading, without a second copy.
-        readonly struct Quad
-        {
-            readonly int a, c, b, b2, c2, d;
-            public Quad(int a, int b, int c, int d)
-            {
-                this.a = a;
-                this.b = b2 = b;
-                this.c = c2 = c;
-                this.d = d;
-            }
-        }
-
-        struct Buffer
-        {
-            public NativeList<Vector3> vertices, normals;
-            public NativeList<Vector2> uv;
-            public NativeList<Quad> faces;
-
-            public void Create()
-            {
-                vertices = new NativeList<Vector3>(16384,Allocator.Persistent);
-                normals = new NativeList<Vector3>(16384,Allocator.Persistent);
-                uv = new NativeList<Vector2>(16384,Allocator.Persistent);
-                faces = new NativeList<Quad>(16384,Allocator.Persistent);
-            }
-
-            public void Clear()
-            {
-                vertices.Clear();
-                normals.Clear();
-                uv.Clear();
-                faces.Clear();
-            }
-
-            public void Dispose()
-            {
-                vertices.Dispose();
-                normals.Dispose();
-                uv.Dispose();
-                faces.Dispose();
-            }
-        }
-
-        Buffer buffer;
-        readonly MeshRenderer display;
-        readonly MaterialPropertyBlock properties = new MaterialPropertyBlock();
-        readonly Mesh mesh;
-        readonly WaterSplash spray;
-        float remainder, distance, nextFleck;
-        readonly Bounds field;
-        public readonly WaterTerrain Terrain;
-        Vector3 contact, motion;
-        int flecks;
-        public bool Active { get; private set; }
-
-        public WaterWake(WaterSplash owner, Material water, Bounds field)
-        {
-            spray = owner;
-            this.field = field;
-            Terrain = new WaterTerrain(field);
-            distance = spray.Range(0,48);
-            var root = new GameObject("Bow wake") { layer = owner.gameObject.layer };
-            root.transform.SetParent(owner.transform,false);
-            display = root.AddComponent<MeshRenderer>();
-            display.enabled = false;
-            display.sharedMaterial = water;
-            display.shadowCastingMode = ShadowCastingMode.Off;
-            properties.SetFloat("_Spray",2);
-            mesh = new Mesh { name = "Wake surface", hideFlags = HideFlags.DontSave, indexFormat = IndexFormat.UInt32 };
-            mesh.MarkDynamic();
-            root.AddComponent<MeshFilter>().sharedMesh = mesh;
-        }
-
-        public void Dispose()
-        {
-            foreach (var surface in surfaces) surface.grid.Dispose();
-            Terrain.Dispose();
-            if (buffer.vertices.IsCreated) buffer.Dispose();
-            if (mesh) Object.Destroy(mesh);
-        }
-
-        Surface Waterline(Vector3 p)
-        {
-            int x = Mathf.RoundToInt(p.x/Cell), z = Mathf.RoundToInt(p.z/Cell);
-            bool raised = p.y>field.max.y+WaterTerrain.LevelTolerance;
-            Surface free = null;
-            foreach (var surface in surfaces)
-            {
-                if (!surface.grid.Fits(raised,x,z)) continue;
-                if (surface.grid.Active) return surface;
-                free = surface;
-            }
-            if (free==null)
-            {
-                free = new Surface(Terrain,raised,field);
-                surfaces.Add(free);
-            }
-            return free;
-        }
-
-        // A full annulus for takeoff or landing, only the outward half
-        // at a wall. These impulses interfere with the existing wake.
-        public void Impulse(Vector3 point, float force, Vector3 normal=default)
-        {
-            var surface = Waterline(point);
-            float phase = spray.Range(0,2*Mathf.PI);
-            const int sectors = 32;
-            float radius = .65f+.32f*force;
-            for (int i=0; i<sectors; i++)
-            {
-                float a = 2*Mathf.PI*i/sectors;
-                var dir = new Vector3(Mathf.Cos(a),0,Mathf.Sin(a));
-                float alignment = normal==Vector3.zero ? 1 : Vector3.Dot(dir,normal);
-                if (alignment<=0) continue;
-                float surge = 1+.27f*Mathf.Sin(3*a+phase)+.17f*Mathf.Cos(7*a-phase)
-                              +.09f*Mathf.Cos(11*a+phase);
-                float amplitude = .069f*force*(.46f+.54f*alignment)*surge;
-                surface.grid.Displace(point+dir*(radius+.32f*(surge-1)),dir,amplitude,.19f);
-            }
-            Active = true;
-        }
-
-        public void Drop(RaycastHit hit, float radius, float speed)
-        {
-            if (radius<.075f || speed<.5f) return;
-            var surface = Waterline(hit.point);
-            surface.grid.Dent(hit.point,radius,speed);
-            Active = true;
-        }
-
-        public void Push(Vector3 ground, Vector3 velocity, bool dashing)
-        {
-            flecks = dashing ? WaterSplash.DashDensity : 1;
-            contact = ground;
-            motion = velocity;
-            Active = true;
-        }
-
-        // Push along the measured path in metres. Only this frame's
-        // source knows the travel direction, never the existing wave.
-        void Emit(Vector3 ground, Vector3 velocity, float dt)
-        {
-            float speed = velocity.magnitude;
-            float run = Mathf.Clamp01(speed/3.6f);
-            float rush = Mathf.InverseLerp(4,24,speed);
-            Vector3 forward = velocity/speed;
-            Vector3 right = Vector3.Cross(Vector3.up,forward);
-            float travel = speed*dt;
-            int steps = Mathf.Max(1,Mathf.CeilToInt(travel/Cell));
-            float interval = travel/steps;
-            float width = .151f+.034f*rush;
-            float pressure = (.061f+.092f*run+.039f*rush)*interval/.52f;
-            bool raised = ground.y>field.max.y+WaterTerrain.LevelTolerance;
-            for (int j=0; j<steps; j++)
-            {
-                var at = ground-forward*((steps-j-.5f)*interval);
-                if (raised)
-                {
-                    // At a lip a rounded contact can lie just outside a
-                    // grid cell. Keep the wake on the supporting level.
-                    float level = Terrain.Height(at);
-                    if (Mathf.Abs(level-ground.y)<=(at-contact).magnitude+WaterTerrain.Riser)
-                        at.y = level;
-                }
-                var emitting = Waterline(at);
-                distance += interval;
-                nextFleck -= interval;
-                for (int sign=-1; sign<=1; sign+=2)
-                {
-                    var side = right*sign;
-                    float swell = Mathf.Sin(3.72f*distance+sign*1.83f);
-                    float chop = Mathf.Sin(8.91f*distance+sign*3.76f);
-                    float offset = .79f+.15f*rush+(.063f+.046f*rush)*swell+.036f*chop;
-                    if (raised) offset = Terrain.Spread(at,side,offset);
-                    var source = at+forward*(.17f+.052f*chop)+side*offset;
-                    float pulse = 1+.31f*swell+.16f*chop+.11f*Mathf.Cos(14*distance+sign);
-                    emitting.grid.Displace(source,side,pressure*pulse,width);
-
-                    // The lighter, broken pressure wave from the trailing
-                    // edge catches the inside of the spreading bow wave.
-                    float wash = Mathf.Max(0,.53f-.52f*swell+.31f*chop);
-                    if (wash>.08f && offset>.48f)
-                    {
-                        var aft = at-forward*(.48f+.22f*rush)+side*(offset*.72f);
-                        var outward = (side-.32f*forward).normalized;
-                        emitting.grid.Displace(aft,outward,pressure*.47f*wash,.143f);
-                    }
-                    if (nextFleck<=0 && spray.Range(0,1)<.78f)
-                    {
-                        if (raised)
-                        {
-                            float y = Terrain.Height(source);
-                            if (Mathf.Abs(y-at.y)<.58f) source.y = y;
-                        }
-                        for (int k=0; k<flecks; k++)
-                        {
-                            var kick = side*spray.Range(.81f,2.2f)+forward*spray.Range(-.39f,.98f);
-                            kick.y = spray.Range(.85f,2.13f)+.78f*rush;
-                            spray.WakeBead(source+Vector3.up*.083f,kick,source.y,spray.Range(.019f,.052f),source-at);
-                        }
-                    }
-                }
-                if (nextFleck<=0) nextFleck += spray.Range(.061f,.146f)*(1+.89f*rush);
-            }
-        }
-
-        public void Advance(float dt)
-        {
-            if (!Active || dt<=0) return;
-            while (remainder+dt>=Step)
-            {
-                float slice = Step-remainder;
-                dt = Mathf.Max(0,dt-slice);
-                if (motion!=Vector3.zero) Emit(contact-motion*dt,motion,slice);
-                remainder = 0;
-                Active = false;
-                foreach (var surface in surfaces)
-                {
-                    if (!surface.grid.Active) continue;
-                    Grid.Advance(ref surface.grid);
-                    Active |= surface.grid.Active;
-                }
-            }
-            if (motion!=Vector3.zero && dt>0)
-            {
-                Emit(contact,motion,dt);
-                Active = true;
-            }
-            remainder += dt;
-            motion = default;
-        }
-
-        public void Draw(float time)
-        {
-            if (!Active && !display.enabled) return;
-            if (!buffer.vertices.IsCreated) buffer.Create();
-            buffer.Clear();
-            foreach (var surface in surfaces)
-                if (surface.grid.Active) Grid.Append(ref surface.grid,ref buffer);
-            mesh.Clear();
-            display.enabled = buffer.faces.Length>0;
-            if (!display.enabled) return;
-            mesh.SetVertices(buffer.vertices.AsArray());
-            mesh.SetNormals(buffer.normals.AsArray());
-            mesh.SetUVs(0,buffer.uv.AsArray());
-            mesh.SetIndices(buffer.faces.AsArray().Reinterpret<int>(6*sizeof(int)),MeshTopology.Triangles,0);
-            properties.SetFloat("_Clock",time);
-            display.SetPropertyBlock(properties);
+            if (dt>0 && player.MovingOnGround && player.ImpactSpeed==0 && playable)
+                spray.Wake.Push(ground,player.Velocity,player.DashStep,dt);
         }
     }
 }

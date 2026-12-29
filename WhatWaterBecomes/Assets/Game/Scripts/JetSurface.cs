@@ -13,20 +13,14 @@ namespace WhatWaterBecomes
         const float FoldPhase = 2.4f;
         const int FirstFilmRow = 2, MinFilmRows = 7;
         const int Across = 56, Down = 24, Rings = 10;
-        const float PulseLife = .51f, PulseSpacing = .1f;
-        const int Pulses = 1+(int)(PulseLife/PulseSpacing), Rays = 120, Bands = 8;
-        const int Splashes = 18, SplashRays = Rays/4, SplashBands = Bands/2;
-        const float SplashLife = .28f;
         const int Plumes = 18, Width = 32, Height = 9;
         // A single detached slice needs two short caps. Longer spans
         // share that budget and the main stream gets a full rounded nose.
         const int Capacity = JetFlight.Capacity*(5*Sides+2)+2*Cap*Sides
                            +JetFlight.Capacity*Folds*FoldSides
-                           +(Across+1)*(Down+1)+Across*(Rings+1)+Pulses*Rays*(Bands+1)
-                           +Splashes*SplashRays*(SplashBands+1)
+                           +(Across+1)*(Down+1)+Across*(Rings+1)
                            +Plumes*2*(Width+1)*(Height+1);
         const float Gravity = 18;
-        static readonly Vector2[] directions = Circle(Rays);
         readonly WaterSplash spray;
         readonly JetFlight jet;
         readonly MeshRenderer display;
@@ -56,31 +50,9 @@ namespace WhatWaterBecomes
         readonly Plume[] plumes = new Plume[Plumes];
         int plumeCount;
 
-        struct Pulse
-        {
-            // Keep the baked shoreline with its pulse when the pool is reordered.
-            public int first, rays;
-            public Vector3 origin;
-            public float age, phase, reach, power, width, deceleration, drift;
-            public bool raised;
-        }
-
-        readonly Pulse[] pulses = new Pulse[Pulses];
-        readonly Pulse[] splashes = new Pulse[Splashes];
-        int pulseCount, splashCount;
-        float interval;
-        public bool Draining => contactTime>0 || pulseCount>0 || splashCount>0 || plumeCount>0;
-
-        static Vector2[] CrestProfile()
-        {
-            var curve = new Vector2[Bands+1];
-            for (int i=0; i<=Bands; i++)
-            {
-                float u = 2f*i/Bands-1;
-                curve[i] = new Vector2(u,.135f*Mathf.Exp(-11*u*u));
-            }
-            return curve;
-        }
+        float rippleDelay, spinDelay;
+        Vector3 lastSpin, lastRipple;
+        public bool Draining => contactTime>0 || plumeCount>0;
 
         static Vector2[] Circle(int count)
         {
@@ -97,9 +69,7 @@ namespace WhatWaterBecomes
         {
             spray = owner;
             jet = flight;
-            geometry.Create(owner.Wake.Terrain);
-            for (int i=0; i<pulses.Length; i++) pulses[i] = new Pulse { first=i*Rays, rays=Rays };
-            for (int i=0; i<splashes.Length; i++) splashes[i] = new Pulse { first=Pulses*Rays+i*SplashRays, rays=SplashRays };
+            geometry.Create();
             var root = new GameObject("Mouth jet") { layer=owner.gameObject.layer };
             root.transform.SetParent(owner.transform,false);
             display = root.AddComponent<MeshRenderer>();
@@ -118,71 +88,23 @@ namespace WhatWaterBecomes
             if (mesh) Object.Destroy(mesh);
         }
 
-        // Only the secondary ripple needs a waterline. A prop or the
-        // underside of a bridge must not paint rings on the ground below.
-        void Ripple(RaycastHit hit, Vector3 tangent, bool fresh)
+        // Deliver pressure to the actual wet cell. A hit on a boulder can
+        // still make a transient spray fan but cannot draw a surface ring.
+        void Ripple(Vector3 point,Vector3 tangent,bool fresh)
         {
-            var terrain = spray.Wake.Terrain;
-            float height = hit.point.y;
-            if (hit.normal.y<=0 || (Mathf.Abs(height-terrain.floor)>WaterTerrain.LevelTolerance &&
-                Mathf.Abs(height-terrain.Height(hit.point))>WaterTerrain.Riser)) return;
-
-            // The foam follows the landing, but each wave stays where the
-            // jet struck. Space the crests by distance on a sweeping turn.
-            if (pulseCount>0)
-            {
-                var last = pulses[pulseCount-1];
-                if (last.age<PulseSpacing || (!fresh && last.age<interval &&
-                    (last.origin-hit.point).sqrMagnitude<4)) return;
-            }
-            ref var wave = ref pulses[pulseCount++];
-            wave.origin = hit.point;
-            wave.age = 0;
-            wave.phase = spray.Range(0,2*Mathf.PI);
-            // Pick a profile once per impact. Small follow-up ripples can
-            // catch a slower front without flickering between frames.
-            wave.power = fresh ? spray.Range(.87f,1) : spray.Range(.55f,.94f);
-            wave.reach = jet.TileSize*spray.Range(2.13f,2.73f);
-            wave.width = spray.Range(.32f,.53f);
-            TraceShore(ref wave,1.4f);
-            interval = spray.Range(.14f,.41f);
-            spray.Wake.Impulse(hit.point,fresh ? 1 : spray.Range(.36f,.62f),fresh ? default : tangent.normalized);
+            if (rippleDelay>0 && (lastRipple-point).sqrMagnitude<3.5f) return;
+            lastRipple = point;
+            rippleDelay = .18f;
+            spray.Wake.Impulse(point,fresh?.84f:.51f,fresh?default:tangent.normalized);
         }
 
-        // A group of neighbouring drops makes one thin, fast crest.
-        // Keep the main jet's spacing, pressure and pulse pool independent.
-        public bool TrySpinSplash(Vector3 at, float radius, float age)
+        public bool TrySpinSplash(Vector3 at,float radius,float age)
         {
-            if (splashCount==Splashes) return false;
-            for (int i=0; i<splashCount; i++)
-                if (splashes[i].age<.14f && (splashes[i].origin-at).sqrMagnitude<1.21f) return false;
-
-            ref var wave = ref splashes[splashCount++];
-            wave.origin = at;
-            wave.age = age;
-            wave.phase = spray.Range(0,2*Mathf.PI);
-            wave.power = spray.Range(.61f,.93f);
-            wave.reach = spray.Range(.88f,1.58f)+3.2f*radius;
-            wave.width = spray.Range(.24f,.39f);
-            TraceShore(ref wave,.95f);
+            if (!spray.Wake.InPool(at) || (spinDelay>0 && (lastSpin-at).sqrMagnitude<1.21f)) return false;
+            lastSpin = at;
+            spinDelay = .14f-age;
+            spray.Wake.Return(at,radius,6.3f);
             return true;
-        }
-
-        void TraceShore(ref Pulse wave, float margin)
-        {
-            wave.deceleration = spray.Range(.58f,.94f);
-            wave.drift = spray.Range(-1.8f,1.8f);
-            var terrain = spray.Wake.Terrain;
-            wave.raised = wave.origin.y>terrain.floor+WaterTerrain.LevelTolerance;
-            int step = Rays/wave.rays;
-            for (int j=0; j<wave.rays; j++)
-            {
-                var unit = directions[j*step];
-                var direction = new Vector3(unit.x,0,unit.y);
-                // Keep a dry cell at the lip of a drop so the interpolated
-                // crest cannot sample the floor on the far side.
-                geometry.shore[wave.first+j] = terrain.Spread(wave.origin,direction,wave.reach+margin,wave.raised,WaterTerrain.Cell);
-            }
         }
 
         // The same splash unfolds in the plane of whatever the water
@@ -196,15 +118,40 @@ namespace WhatWaterBecomes
             contact = hit;
             contactTime = (fresh ? 0 : contactTime)+dt;
             released = 0;
-            floor = jet.Floor(hit.point+.14f*normal);
+            var surface = hit.point;
             var tangent = Vector3.ProjectOnPlane(jet.Incoming,normal);
+            if (fresh) nextBurst = 0;
+            if (normal.y>=.45f)
+            {
+                if (!spray.Wake.Terrain.Surface(surface,out float level))
+                {
+                    if (nextBurst<=0)
+                    {
+                        spray.Wake.Scatter(surface,jet.Incoming*7,.76f,(int)spray.Range(7,15));
+                        nextBurst = spray.Range(.067f,.14f);
+                    }
+                    return;
+                }
+                floor = surface.y = level;
+                normal = Vector3.up;
+                Ripple(surface,tangent,fresh);
+            }
+            else
+            {
+                // Hand the leading edge of a wall rivulet back to the
+                // stream when it reaches the foot of the rock.
+                var foot = surface+normal*.37f;
+                floor = foot.y = jet.Floor(foot);
+                if (spray.Wake.Terrain.Surface(foot,out float line))
+                {
+                    floor = foot.y = line;
+                    if (contactTime*9>=surface.y-floor) Ripple(foot,normal,false);
+                }
+            }
             // Keep the foam stable even when the jet is normal to the
             // surface and its projected velocity crosses through zero.
             side = Vector3.Cross(normal,Mathf.Abs(normal.y)<.9f ? Vector3.up : Vector3.forward).normalized;
             forward = Vector3.Cross(side,normal);
-            Ripple(hit,tangent,fresh);
-
-            if (fresh) nextBurst = 0;
             if (nextBurst>0 || plumeCount>Plumes-3) return;
             // Stagger unequally spaced fans around the full rim. The
             // incoming current carries the far side further than the back.
@@ -221,7 +168,7 @@ namespace WhatWaterBecomes
                 float scale = spray.ImpactScale(jet.ImpactCrest);
                 float fold = spray.Range(0,1);
                 var p = new Plume {
-                    origin=hit.point, normal=normal, floor=floor,
+                    origin=surface, normal=normal, floor=floor,
                     along=dir, across=side*c-forward*s,
                     scale=scale, span=scale*Mathf.Lerp(spray.Range(.52f,.85f),spray.Range(.97f,1.35f),fold),
                     reach=power*spray.Range(3.18f,4.24f)*(1+.31f*lead),
@@ -245,21 +192,8 @@ namespace WhatWaterBecomes
                 plumes[i].age += dt;
                 if (plumes[i].age>=plumes[i].life) plumes[i] = plumes[--plumeCount];
             }
-            for (int i=splashCount-1; i>=0; i--)
-            {
-                splashes[i].age += dt;
-                if (splashes[i].age<SplashLife) continue;
-                var wave = splashes[i];
-                splashes[i] = splashes[--splashCount];
-                splashes[splashCount] = wave;
-            }
-            for (int i=0; i<pulseCount; i++) pulses[i].age += dt;
-            while (pulseCount>0 && pulses[0].age>=PulseLife)
-            {
-                var expired = pulses[0];
-                System.Array.Copy(pulses,1,pulses,0,--pulseCount);
-                pulses[pulseCount] = expired;
-            }
+            rippleDelay -= dt;
+            spinDelay -= dt;
             if (contactTime>0)
             {
                 released += dt;
@@ -327,8 +261,7 @@ namespace WhatWaterBecomes
             display.SetPropertyBlock(properties);
         }
 
-        // Copy only live cross sections, ripples and impact fans. Their geometry
-        // shares a single draw and the same terrain samples as the flight.
+        // Only the stream itself and the impact fans require geometry.
         [BurstCompile]
         struct JetMesh
         {
@@ -336,25 +269,20 @@ namespace WhatWaterBecomes
             public NativeArray<Vector2> uv, flow;
             public NativeArray<ushort> faces;
             public int count, indices;
-            NativeArray<Vector2> circle, directions, profile;
+            NativeArray<Vector2> circle;
             struct Film
             {
                 public float distance, fold, curl, chop;
             }
             NativeArray<Film> films;
-            NativeArray<int> strips;
-            public NativeArray<float> shore;
             NativeArray<JetFlight.Slice> rows;
-            NativeArray<Pulse> pulses;
             NativeArray<Plume> plumes;
-            int rowCount, pulseCount, plumeCount;
-            WaterTerrain terrain;
+            int rowCount, plumeCount;
             Vector3 forward, side, incoming, point, normal;
             float floor, contactTime, released, tileSize;
 
-            public void Create(WaterTerrain map)
+            public void Create()
             {
-                terrain = map;
                 const Allocator allocator = Allocator.Persistent;
                 const NativeArrayOptions empty = NativeArrayOptions.UninitializedMemory;
                 points = new NativeArray<Vector3>(Capacity,allocator,empty);
@@ -362,13 +290,8 @@ namespace WhatWaterBecomes
                 flow = new NativeArray<Vector2>(Capacity,allocator,empty);
                 faces = new NativeArray<ushort>(Capacity*6,allocator,empty);
                 circle = new NativeArray<Vector2>(Circle(Sides),allocator);
-                directions = new NativeArray<Vector2>(JetSurface.directions,allocator);
-                profile = new NativeArray<Vector2>(CrestProfile(),allocator);
                 films = new NativeArray<Film>(Folds*JetFlight.Capacity,allocator,empty);
-                strips = new NativeArray<int>(Rays+1,allocator,empty);
-                shore = new NativeArray<float>(Pulses*Rays+Splashes*SplashRays,allocator,empty);
                 rows = new NativeArray<JetFlight.Slice>(JetFlight.Capacity,allocator,empty);
-                pulses = new NativeArray<Pulse>(Pulses+Splashes,allocator,empty);
                 plumes = new NativeArray<Plume>(Plumes,allocator,empty);
             }
 
@@ -379,13 +302,8 @@ namespace WhatWaterBecomes
                 flow.Dispose();
                 faces.Dispose();
                 circle.Dispose();
-                directions.Dispose();
-                profile.Dispose();
                 films.Dispose();
-                strips.Dispose();
-                shore.Dispose();
                 rows.Dispose();
-                pulses.Dispose();
                 plumes.Dispose();
             }
 
@@ -394,9 +312,6 @@ namespace WhatWaterBecomes
                 rowCount = source.jet.Count;
                 NativeArray<JetFlight.Slice>.Copy(source.jet.rows,rows,rowCount);
                 SampleFilms(source.jet.rows,clock*JetFlight.Horizontal);
-                pulseCount = source.pulseCount+source.splashCount;
-                NativeArray<Pulse>.Copy(source.pulses,pulses,source.pulseCount);
-                NativeArray<Pulse>.Copy(source.splashes,0,pulses,source.pulseCount,source.splashCount);
                 plumeCount = source.plumeCount;
                 NativeArray<Plume>.Copy(source.plumes,plumes,plumeCount);
                 forward = source.forward;
@@ -416,12 +331,11 @@ namespace WhatWaterBecomes
             {
                 mesh.count = mesh.indices = 0;
                 if (mesh.rowCount>0) mesh.Tube(clock);
-                if (mesh.contactTime>0)
+                if (mesh.contactTime>0 && mesh.normal.y<.45f)
                 {
                     mesh.Foam(clock);
                     mesh.Runoff(clock);
                 }
-                for (int i=0; i<mesh.pulseCount; i++) mesh.Lake(mesh.pulses[i]);
                 for (int i=0; i<mesh.plumeCount; i++) mesh.Crown(mesh.plumes[i]);
             }
 
@@ -627,72 +541,6 @@ namespace WhatWaterBecomes
                 }
             }
 
-            // Each impulse launches a single narrow crest. Broad folds alter
-            // the radius and finer ripples break the reflected rim into arcs.
-            void Lake(Pulse pulse)
-            {
-                int rays = pulse.rays;
-                bool small = rays==SplashRays;
-                int step = Rays/rays, stride = small ? Bands/SplashBands : 1;
-                float t = pulse.age/(small ? SplashLife : PulseLife);
-                float radius = Mathf.Lerp(small ? .18f : .74f,pulse.reach,t*(1+pulse.deceleration*(1-t)));
-                float strength = pulse.power*(1-.31f*t)*(1-Mathf.SmoothStep(0,1,(t-.32f)/.68f));
-                float drift = pulse.phase+pulse.drift*t;
-                for (int j=0; j<rays; j++)
-                {
-                    strips[j] = count;
-                    float a = j*(2*Mathf.PI/rays);
-                    float roll = Mathf.Sin(2*a+drift)+.53f*Mathf.Sin(5*a-1.4f*drift);
-                    // The smaller rings have fewer spokes. Keep their folds
-                    // below the angular resolution of the mesh.
-                    float chop = small ? Mathf.Sin(5*a-2*drift)+.51f*Mathf.Sin(9*a+drift)
-                                       : Mathf.Sin(9*a-2*drift)+.62f*Mathf.Sin(17*a+drift);
-                    float crest = radius*(1+.042f*roll)+(small ? .018f : .038f)*chop;
-                    float span = pulse.width*(1+.22f*t+.14f*roll+.08f*chop);
-                    if (small) span = Mathf.Min(.85f*crest,span);
-                    float foam = .62f+.22f*roll+.28f*chop;
-                    float arc = strength*Mathf.Clamp01(foam+.17f);
-                    var unit = directions[j*step];
-                    var dir = new Vector3(unit.x,0,unit.y);
-                    for (int k=0; k<=Bands; k+=stride)
-                    {
-                        float u = profile[k].x;
-                        float r = crest+span*u;
-                        float room = shore[pulse.first+j]-r;
-                        if (room<=0 && k==0) break;
-                        float power = arc*Mathf.Clamp01(3.7f*room);
-                        var p = pulse.origin+dir*Mathf.Min(r,shore[pulse.first+j]);
-                        p.y = pulse.raised ? terrain.Height(p) : terrain.floor;
-                        float rise = span*profile[k].y;
-                        Vertex(p+Vector3.up*(.018f+power*rise),
-                               new Vector2(u,foam),
-                               new Vector2(power,4));
-                        if (room<=0) break;
-                    }
-                }
-                strips[rays] = count;
-                // Adjacent rays have different radii and can reach the same
-                // shore at different times. Never join across a missing band.
-                for (int j=0; j<rays; j++)
-                {
-                    int next = (j+1)%rays;
-                    int a = strips[j], b = strips[next];
-                    int bands = Mathf.Min(strips[j+1]-a,strips[next+1]-b);
-                    for (int k=1; k<bands; k++,a++,b++)
-                    {
-                        if (pulse.raised)
-                        {
-                            float low = Mathf.Min(Mathf.Min(points[a].y,points[b].y),
-                                                  Mathf.Min(points[a+1].y,points[b+1].y));
-                            float high = Mathf.Max(Mathf.Max(points[a].y,points[b].y),
-                                                   Mathf.Max(points[a+1].y,points[b+1].y));
-                            if (high-low>WaterTerrain.Riser+.15f) continue;
-                        }
-                        Quad(a,b,a+1,b+1);
-                    }
-                }
-            }
-
             void Crown(in Plume p)
             {
                 if (p.age<=0) return;
@@ -754,12 +602,7 @@ namespace WhatWaterBecomes
                         float x = u*span+tangent*(.36f+.55f*v);
                         float y = .37f*strength-length*v-.5f*Gravity*released*released;
                         float z = .04f+(.21f+.10f*fold+.04f*ripple+.19f*u*u)*strength;
-                        if (y<-drop+.28f)
-                        {
-                            float reach = Mathf.Min(1.4f,.28f-drop-y);
-                            z += reach*(.66f+.13f*fold);
-                            y = -drop+.28f/(1+reach*5);
-                        }
+                        y = Mathf.Max(y,-drop+.028f);
                         int k = count;
                         var position = point+across*x+normal*z+up*y;
                         position.y = Mathf.Max(position.y,floor+.028f);
