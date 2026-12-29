@@ -1,5 +1,15 @@
 # 개발 상태
 
+## 2026-12-29 쭈디 기본 카메라를 45° 쿼터뷰로 변경
+
+- [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 Main Camera와 [맵 생성기](../Tools/Level/BuildTideCourt.cs)의 기본 회전을 X 45°·Y 45°·Z 0°로 맞췄다. 기존 기준점 (0, 2.14, 0)이 화면 중앙에 오도록 카메라를 이동했다. 원근 투영, 세로 화각 30°, 기준점까지의 거리 43.5m를 유지했다. [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)가 씬에서 기본 시점을 읽으므로 별도 카메라 코드는 바꾸지 않았다. 마우스 오른쪽 버튼으로 회전하고 휠로 확대·축소하며 `R`로 기본 시점에 돌아온다.
+- Unity 6000.7.0f1에서 복제 씬을 열고 가상 키보드와 마우스로 두 경로를 총 1,320프레임 재생했다. 이동·점프·대시·줌 중 수동 회전 전의 각도 오차와 회전 후 `R`로 복귀한 각도 오차는 0.001° 미만이었다. 쭈디의 몸 중심이 화면 밖으로 나간 프레임은 없었다.
+- 출발점과 이어진 1m 간격 보행 후보 37,039곳에서 지면을 다시 확인하고 기본·최대 확대·최대 축소 상태의 카메라 위치를 계산했다. 카메라와 근평면 네 모서리의 지형 관통은 없었다. 기본 거리에서 기울기가 달라진 곳은 없었다. 최대 확대 시 486곳에서 기존 지형 회피 기능이 작동했다. 동쪽 끝 비탈에서 410프레임을 별도로 재생해 최대 확대 시 X가 58.84°로 올라가고 `R`로 45°로 복귀하는 것을 확인했다.
+- 맵 생성기는 `script run --dry-run`으로 컴파일만 확인했다. 맵 재생성은 실행하지 않았다. 임시 씬과 메타 파일을 제거하고 저장한 원본 씬으로 돌아왔다. 지형 모델과 바닥 재질은 변경하지 않았다. 이전 카메라는 `5b9fc44b`의 씬과 생성기에서 확인할 수 있다.
+- 작업 시작 시점과 플레이 검사 직후 콘솔은 오류·경고 0건이었다. `JJudy-Quarter.app` macOS 범용 빌드는 오류 0건, `com.unity.ai.inference` 셰이더 경고 145건, Intel Mac 지원 종료 예정 경고 1건으로 완료했다. 빌드 후 콘솔은 오류 0건, 묶어서 표시한 경고 31건이었다. 빌드가 자동 저장한 설정 6개만 되돌려 변경 전 해시와 대조했다.
+- 샌드박스의 서명 검사에서 `libAppUINativePlugin.dylib`가 실패했으나, 파일을 바꾸지 않고 macOS에서 `codesign --verify --deep --strict`로 재검사해 통과했다. 앱의 `level0`에 저장된 카메라 위치·회전을 씬과 대조했다. 조작은 Unity Play Mode에서 검증했고 앱에서 반복하지 않았다.
+- 세부 절차는 Unity CLI의 `common-workflows.md`, `integration-advanced.md`, `playmode-verification-loop.md`와 Unity Pipeline 1.0.1의 `connectivity.md`, `editor-lifecycle-and-observability.md`, `scenes.md`, `assets-and-files.md`, `scripts.md`, `runtime.md`, `build-and-compilation.md`를 참고했다.
+
 ## 2026-12-29 산비탈의 2번 물줄기 충돌
 
 - [JetFlight](../Assets/Game/Scripts/JetFlight.cs)에서 입 앞 4칸의 지형이 검사 시작점보다 높으면 아래로 쏜 광선이 산을 지나 숨은 바닥(−9m)만 읽었다. 이때만 [WaterTerrain.Height](../Assets/Game/Scripts/WaterTerrain.cs)로 위에서 다시 찾는다. 발사 높이 보정은 원래의 검사 높이까지만 허용한다. 가까운 면을 먼저 만나는 구체 스윕과 평지 사거리 10.4m를 유지했다. 처음에는 전 구간을 위에서 검사했으나 출발점 왼쪽 박스 윗면이 궤적을 바꿔, 정상적인 낮은 지면을 찾았을 때는 다시 검사하지 않도록 수정했다.

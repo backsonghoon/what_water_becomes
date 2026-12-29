@@ -280,7 +280,7 @@ public sealed class BuildTideCourt
         Fill(actor);
         var cam=Camera.main;
         cam.fieldOfView=30;
-        cam.transform.rotation=Quaternion.Euler(27,45,0);
+        cam.transform.rotation=Quaternion.Euler(45,45,0);
         cam.transform.position=Vector3.up*2.14f-cam.transform.forward*43.5f;
         Physics.SyncTransforms();
         foreach (var m in used) EditorUtility.SetDirty(m);
