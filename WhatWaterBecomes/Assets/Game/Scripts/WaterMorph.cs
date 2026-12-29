@@ -39,11 +39,11 @@ namespace WhatWaterBecomes
         MaterialPropertyBlock hints;
         Vector3 anchor;
         Quaternion dropRotation = Quaternion.identity;
-        Vector3 cameraTarget, initialOffset, pitchAxis;
+        Vector3 cameraTarget, cameraVelocity, initialOffset, pitchAxis;
         Quaternion initialRotation;
-        Vector2 orbit, goalOrbit, pitchLimits, lastPointer;
-        float targetHeight, initialSize, terrainHeight, eyeLift;
-        float simulationTime, zoom, goalZoom;
+        Vector2 orbit, goalOrbit, orbitSpeed, pitchLimits, lastPointer;
+        float targetHeight, initialSize, terrainHeight, eyeLift, liftSpeed;
+        float simulationTime, zoom, goalZoom, zoomSpeed;
         float lastFlight = -1, takeoff, launchTuck, launchGap, shedAt, dashForm, dropOffset;
         WaterSpin spin;
         enum Button { None, Dash, Jump, Spin, Jet }
@@ -190,7 +190,9 @@ namespace WhatWaterBecomes
             ResetView();
             orbit = goalOrbit;
             zoom = goalZoom;
-            eyeLift = 0;
+            cameraVelocity = Vector3.zero;
+            orbitSpeed = Vector2.zero;
+            zoomSpeed = eyeLift = liftSpeed = 0;
         }
 
         public void Orbit(float horizontalDegrees, float verticalDegrees)
@@ -688,45 +690,78 @@ namespace WhatWaterBecomes
             properties.SetVector("_Character",Vector4.zero);
         }
 
-        // Keep just the camera out of the solid course. An obstruction
-        // between the eye and the player belongs to the outline pass.
+        void FollowPlayer(float dt, float elevation)
+        {
+            Vector3 target = transform.position;
+            if (player && player.isActiveAndEnabled)
+            {
+                target = player.transform.position;
+                // Let a jump rise in the frame, but follow an uphill landing
+                // as the ground rises underneath us. Never look down into a gap.
+                bool grounded = player.Grounded;
+                float feet = grounded ? player.Feet.y : player.SoleY;
+                if (!grounded && player.JumpProgress>=0 && player.JumpProgress<1 && feet>terrainHeight)
+                    feet = Mathf.Min(feet,Mathf.Max(terrainHeight,player.FloorY));
+                terrainHeight = feet;
+            }
+            target.y = targetHeight+terrainHeight+elevation;
+
+            // Carry vertical velocity through changes of support. At close
+            // zoom allow less horizontal lag so a dash stays in the frame.
+            float scale = Mathf.Min(1,zoom);
+            float panTime = .076f*scale;
+            cameraTarget.x = Mathf.SmoothDamp(cameraTarget.x,target.x,ref cameraVelocity.x,panTime,Mathf.Infinity,dt);
+            cameraTarget.z = Mathf.SmoothDamp(cameraTarget.z,target.z,ref cameraVelocity.z,panTime,Mathf.Infinity,dt);
+            cameraTarget.y = Mathf.SmoothDamp(cameraTarget.y,target.y,ref cameraVelocity.y,.1f*(1+scale),25,dt);
+        }
+
+        // Roll a sphere over the course to round off sharp box and ridge edges.
+        // Start above the highest terrain, even when the eye is inside a wall.
+        static float Clearance(Vector3 eye, float radius, float margin)
+        {
+            const float height = 64;
+            var start = eye+Vector3.up*(height+radius);
+            if (Physics.SphereCast(start,radius,Vector3.down,out var hit,height+margin,
+                    Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) && hit.collider is not CharacterController)
+                return height+margin-hit.distance;
+            return 0;
+        }
+
+        // Protect only the camera. Objects between the eye and the player
+        // remain opaque and the outline pass shows the hidden silhouette.
         float CameraLift(Vector3 eye, float dt)
         {
             if (!player || !player.Basin || !spray) return 0;
-            var terrain = spray.Wake.Terrain;
-            float Nearby(float radius)
-            {
-                float top = terrain.Height(eye);
-                for (int z=-1; z<=1; z++)
-                    for (int x=-1; x<=1; x++)
-                        if (x!=0 || z!=0)
-                            top = Mathf.Max(top,terrain.Height(eye+new Vector3(x*radius,0,z*radius)));
-                return top;
-            }
-            // Ease up before a sharp roof edge arrives. Enforce clearance
-            // at the near plane even during a fast orbit or a dash.
-            float margin = view.nearClipPlane+.16f-eye.y;
-            float minimum = Nearby(.5f)+margin;
-            float goal = Mathf.Max(0,Mathf.Max(minimum+.5f,Nearby(2.1f)+margin-.8f));
-            return Mathf.Max(minimum,Mathf.Lerp(eyeLift,goal,1-Mathf.Exp(-dt*14)));
+            float margin = view.nearClipPlane+.16f;
+            float minimum = Clearance(eye,.65f,margin);
+            if (dt<=0) return Mathf.Max(minimum,eyeLift);
+
+            // Predict from the unraised eye so the correction cannot feed
+            // back into the next frame. Include descents during a zoom.
+            const float radius = 8;
+            float goal = Clearance(eye,radius,margin+.34f);
+            Vector3 travel = eye-view.transform.position;
+            travel.y = Mathf.Min(0,travel.y+eyeLift);
+            var ahead = Vector3.MoveTowards(travel*(.105f/dt),Vector3.zero,.25f);
+            ahead = Vector3.ClampMagnitude(ahead,10);
+            if (ahead.sqrMagnitude>.001f)
+                goal = Mathf.Max(goal,Clearance(eye+ahead,radius,margin+.1f));
+            float time = goal>eyeLift ? .11f : .22f;
+            float lift = Mathf.SmoothDamp(eyeLift,goal,ref liftSpeed,time,Mathf.Infinity,dt);
+            return Mathf.Max(minimum,lift);
         }
 
         void FrameView(float dt, float elevation)
         {
-            float gain = 1-Mathf.Exp(-dt*15);
-            orbit.x = Mathf.DeltaAngle(0,orbit.x+Mathf.DeltaAngle(orbit.x,goalOrbit.x)*gain);
-            orbit.y = Mathf.Lerp(orbit.y,goalOrbit.y,gain);
-            zoom = Mathf.Lerp(zoom,goalZoom,1-Mathf.Exp(-dt*10));
-            // Track the feet on the ground. A jump should rise in the frame.
-            Vector3 target = transform.position;
-            if (player && player.isActiveAndEnabled)
+            // Leave damping velocities intact on paused and initialization frames.
+            if (dt>0)
             {
-                // Follow the motor, keeping the view independent of body lean.
-                target = player.transform.position;
-                terrainHeight = player.Grounded ? player.Feet.y : Mathf.Min(terrainHeight,player.SoleY);
+                float yaw = Mathf.SmoothDampAngle(orbit.x,goalOrbit.x,ref orbitSpeed.x,.115f,180,dt);
+                orbit.x = Mathf.DeltaAngle(0,yaw);
+                orbit.y = Mathf.SmoothDamp(orbit.y,goalOrbit.y,ref orbitSpeed.y,.115f,115,dt);
+                zoom = Mathf.SmoothDamp(zoom,goalZoom,ref zoomSpeed,.14f,2.2f,dt);
+                FollowPlayer(dt,elevation);
             }
-            target.y = targetHeight + terrainHeight + elevation;
-            cameraTarget = Vector3.Lerp(cameraTarget,target,gain);
             // Rotate the offset with the camera to preserve off-centre framing.
             Quaternion turn = Quaternion.AngleAxis(orbit.x,Vector3.up)*Quaternion.AngleAxis(orbit.y,pitchAxis);
             Vector3 offset = turn*initialOffset;

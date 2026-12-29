@@ -1,5 +1,15 @@
 # 개발 상태
 
+## 2026-12-29 급경사에서 쭈디를 따라가는 카메라
+
+- [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)의 카메라는 점프 중 높아진 지면을 착지할 때까지 무시해 한 프레임에 큰 높이 차이를 반영했다. 이제 점프 중 발밑 지면이 높아지면 그 높이까지 미리 따라간다. 발보다 높은 곳을 목표로 삼지 않으며, 틈을 뛰어넘을 때는 시선이 바닥으로 떨어지지 않는다. 수직·수평 속도를 따로 유지해 발이 비탈에 닿았다 떨어져도 부드럽게 추적한다. 평지 제자리 점프에서는 쭈디만 화면 안에서 올라간다.
+- 최대 확대 상태에서 카메라가 바위 모서리에 닿을 때도 급하게 솟았다. 작은 구로 근평면에 필요한 공간을 확인하고, 큰 구로 진행 방향의 높은 지형을 미리 감지해 카메라를 들어 올린다. 회전과 줌에도 가속·감속을 적용했다. 씬의 기본 X 45°·Y 45°·Z 0°, 화각, 충돌체, 조작 키와 가려진 캐릭터의 윤곽선은 유지했다.
+- Unity 6000.7.0f1에서 `InGameScene` 복제본에 동일한 키 입력 12구간을 변경 전후 각각 60fps로 2,340프레임씩 재생했다. 코스 좌표 (58, −26)에서 −Z 방향으로 두 번 뛰었을 때 한 프레임 최대 카메라 상승 폭은 74.5cm에서 14.1cm로, (13, −110)에서 대각선으로 점프와 대시를 겹쳤을 때는 126.0cm에서 26.8cm로 줄었다. 해당 12구간에서 같은 프레임에 기록한 쭈디의 위치 차이는 0.1mm 미만이었다.
+- 경사 80곳에서 방향을 비틀며 밀고 반복 점프한 별도 57,600스텝에서 458번 도약했다. 기본 각도가 유지됐고 카메라와 근평면 네 모서리가 지형 아래로 들어간 경우는 없었다. 15·30·60·120fps 간격으로 이동, 점프, 대시를 비교했다. 14개 경로의 기본 시점, 확대, 회전 검사 96,073스텝에서도 쭈디의 몸 중심은 화면 안에 있었다.
+- 기본 줌에서는 보행 후보 37,039곳 모두 X 45°·Y 45°였다. 최대 확대에서 지형 회피로 각도를 올리는 지점은 486곳에서 1,195곳으로 늘었다. 임시 검사 중 약 142m 떨어진 위치로 순간이동한 뒤 약 1초 시점에 각도 차이가 최대 0.039° 남았다. 같은 순간이동을 다시 검증해 100번째 프레임에 45° 복귀를 확인했다. 일시정지와 가변 시간 간격을 섞은 검사에서 잘못된 좌표나 정지 중 움직임은 없었다. 정지 상태에서 `FrameView`를 20,000번 호출했을 때 호출 스레드의 관리 힙 할당은 0바이트였다.
+- 변경 전 기준은 `fcdf6303`이다. 임시 씬과 메타 파일을 제거하고 저장된 원본 씬으로 돌아왔다. 시작 시 콘솔에 오류 0건, 경고 1건이 있었다. 컴파일·플레이 검사 직후 오류와 경고는 0건이었다. `JJudy-Smooth.app` macOS 범용 빌드는 오류 0건, `com.unity.ai.inference` 셰이더 경고 145건과 Intel Mac 지원 종료 예정 경고 1건이었다. 빌드 후 콘솔에는 오류 0건과 그룹화된 경고 31건이 표시됐다. 앱 서명과 카메라 코드, 씬 포함을 확인했다. 조작 검사는 Unity Play Mode에서 진행했고 별도 앱에서 반복하지 않았다. 자동 저장된 설정 6개는 빌드 전에 기록한 해시와 동일하게 복원했다.
+- Unity 6000.7의 [Mathf.SmoothDamp](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/mathf/smoothdamp), [Physics.SphereCast](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/physics/spherecast), [Physics.Raycast](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/physics/raycast)를 참고했다. 검증에는 Unity CLI의 `common-workflows.md`, `integration-advanced.md`, `playmode-verification-loop.md`, 3D 물리의 `raycast-checklist.md`와 Unity Pipeline 1.0.1의 `connectivity.md`, `editor-lifecycle-and-observability.md`, `scenes.md`, `assets-and-files.md`, `scripts.md`, `runtime.md`, `build-and-compilation.md`를 참고했다.
+
 ## 2026-12-29 쭈디 기본 카메라를 45° 쿼터뷰로 변경
 
 - [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 Main Camera와 [맵 생성기](../Tools/Level/BuildTideCourt.cs)의 기본 회전을 X 45°·Y 45°·Z 0°로 맞췄다. 기존 기준점 (0, 2.14, 0)이 화면 중앙에 오도록 카메라를 이동했다. 원근 투영, 세로 화각 30°, 기준점까지의 거리 43.5m를 유지했다. [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)가 씬에서 기본 시점을 읽으므로 별도 카메라 코드는 바꾸지 않았다. 마우스 오른쪽 버튼으로 회전하고 휠로 확대·축소하며 `R`로 기본 시점에 돌아온다.
