@@ -1,5 +1,24 @@
 # 개발 상태
 
+## 2026-12-29 쭈디의 급경사 이동과 내리막 쪽으로 늘어지는 몸
+
+- [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 쭈디에게 설정된 경사 제한을 45°에서 90°로 바꿨다. [WaterPlayer](../Assets/Game/Scripts/WaterPlayer.cs)는 이동 방향 앞쪽의 지면과 발밑의 접촉면을 함께 확인한다. 평지에서 급경사로 진입하는 보폭은 접점에서 나누고, 능선에서는 캡슐 아래쪽이 모서리를 돌아가는 동안에도 지면을 추적한다. 수직인 박스 면은 막히며 대시 충돌 연출이 유지된다.
+- 경사 제한만 풀었을 때 60°에서 평지의 두 배인 14.4m/s까지 빨라졌다. 이제 표면을 따라 이동하는 거리를 기준으로 진행 방향의 오르막 각도에 비례해 최대 25% 감속한다. 직진 보행은 평지 7.2, 30° 6.6, 45° 6.3, 60° 6.0, 75° 5.7m/s다. 옆걸음과 내리막은 기본 속도를 유지한다. 지상 대시에도 같은 비율을 적용하며 공중에서는 점프 궤적을 유지한다.
+- [WaterContact](../Assets/Game/Scripts/WaterContact.cs)는 중력을 쭈디의 몸이 기울어진 지면에 투영해 허리부터 가슴까지 세 관절에 나눠 적용한다. 가슴이 내리막 방향으로 움직이는 거리는 경사각의 사인에 18cm를 곱한 값이다. 엉덩이와 발은 그대로 두고 머리 물결 끝은 조금 더 늦게 따라온다. 다음 애니메이션을 적용하기 전에 원래 관절 위치를 복원한다. 점프, 대시, 회전, 물 분사 자세가 강해지면 당김이 줄어든다.
+- [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)는 빠르게 움직일 때 카메라 앞쪽의 지형을 확인하는 여유 높이를 최대 1m 늘린다. 최대 확대에서 점프와 대시로 산을 올랐을 때 생긴 높이 변화를 완화했다. 기본 X 45°·Y 45°와 줌 범위, 지형·수면 에셋은 유지했다.
+
+### 검증
+
+- 기준 커밋은 `5102ab83`이다. Unity 6000.7.0f1에서 `InGameScene` 복사본으로 비교했다. 실제 맵에서 박스를 피한 경사 구간 326곳을 골라 60fps로 6초 안에 진행 방향의 수평 거리 4m 또는 대각선 약 5.66m를 넘는지 검사했다. 점프 없이 통과한 곳이 68곳에서 326곳으로 늘었다. 15·30·60·120fps에서 같은 구간을 각각 오르내리며 중간에 정지한 2,608회도 모두 통과했고, 보행 중 접지 이탈과 역방향 밀림이 없었다.
+- 평지와 경사면 사이의 연결부에서 걷기·점프·대시를 216가지 조건으로 검사했다. 89.99°까지 등판하고 90°에서는 멈췄다. 별도의 일정한 경사 24종에서 직진·횡단·하강·대각선·대시·정지 576개 조합을 검사했다. 초기 검증에서 비탈의 법선 방향으로 캡슐을 2.4cm 띄우면 거의 수직인 면에서 공중에 놓였다. 접촉 상태에서의 속도는 지면 위로 수직 여유를 두고 재측정했고, 평지부터 걷는 진입 시험도 별도로 진행했다. 비탈 끝의 벽에 계속 밀착했을 때 뜨던 문제는 벽에 막힌 이동분의 상승을 취소하고 원래 닿은 지면을 재확인해 해결했다.
+- 0·30·60·75·89°의 정지와 등판에서 각각 12,000번씩 이동 함수를 실행해 호출 스레드의 관리 힙 할당 0바이트를 확인했다. 에디터에서 등판 처리 한 번의 평균은 경사별로 약 3.8~5.4µs였다. 렌더링 등 게임 전체 프레임 비용은 포함하지 않았다.
+- 가상 키보드 입력 2,915프레임에서 코스 좌표 (−50, 99)부터 −X로 이동해 약 77° 비탈을 점프 없이 14.1m 올라갔다. 출발점에서 왼쪽 대시는 벽과 한 번 충돌했고 오른쪽 연속 점프는 징검발판 네 곳에 착지했다. 얕은 물에서의 점프 높이는 2.475m였다. 카메라와 근평면 네 모서리의 지형 관통, 머리가 화면 밖으로 나간 경우는 없었다.
+- 별도 1,950프레임에서 몸통과 발을 확인했다. 60° 오르막에서는 가슴이 경사면을 따라 약 15.6cm 이동했고 그중 수직 하강분은 13.5cm였다. 같은 자세에서 당김 유무에 따라 메시를 비교하니 발 주변 정점의 추가 변위는 0이었고 평지 복귀 후 가슴 이동량도 0이었다. 처음에는 검증 코드가 메시 크기를 중복 반영해 `BakeMesh(mesh,true)`로 바로잡고 다시 측정했다.
+- 등판 수정 후 최대 확대·낮은 시점에서 점프와 대시를 겹친 한 구간은 카메라가 한 프레임에 1.02m 올라갔다. 같은 입력에서 앞쪽 여유 높이를 적용하니 0.64m로 줄었다. 확대 시점 332가지 조건에서 지형을 피하려고 감쇠 궤도보다 2mm 이상 급히 들어 올리는 경우가 25회에서 0회로 감소했다. 급경사 80곳에서 반복 점프한 57,600스텝과 기존 경로 14곳의 기본·확대·회전 시점 100,459스텝에서 카메라 관통이나 화면 이탈은 없었다.
+- `script recompile_status`에서 컴파일 완료를 확인하고 `editor.playmode`와 `script eval`로 실행했다. 시작과 최종 플레이 직후 `console status`에는 오류·경고가 없었다. 도중에 스크립트를 다시 불러올 때 Unity Pipeline의 HTTP 응답 처리 오류가 두 번 기록됐다. 연결 복구 후 컴파일과 플레이 검사를 다시 통과했다. 검증용 씬과 메타 파일을 제거했고 저장된 원본 씬, 프로파일러와 백그라운드 실행 상태를 복원했다.
+- `build run`과 `build status`로 확인한 `JJudy-Uphill.app` 범용 빌드 결과는 오류 0건, `com.unity.ai.inference` 셰이더 경고 145건, Intel Mac 지원 종료 예정 경고 1건이다. 빌드 후 콘솔에는 오류 0건, 묶인 경고 31건이 표시됐다. 자동 저장된 설정 6개를 복원하고 해시를 대조했다. 앱 서명, 게임 코드, 씬에 저장된 등판 제한과 카메라 각도를 확인했다. Apple M3 Pro에서 [배치 모드](https://docs.unity.com/en-us/engine/6000.7/manual/unity-editor/command-line-arguments/player)로 실행해 Metal과 물리 엔진 초기화를 확인했다. 12초 뒤 테스트 프로세스에 종료를 요청해 종료 코드 0을 확인했다. Mono 종료 로그에 스레드 정리 경고가 남았다. 키 입력과 자세 검사는 Unity Play Mode에서 진행했으며 앱에서 직접 조작하지 않았다.
+- Unity 6000.7의 [Character Controller](https://docs.unity.com/en-us/engine/6000.7/manual/physics-section/physics-overview/character-control-section/class-character-controller), [Move](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/charactercontroller/move), [isGrounded](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/charactercontroller/isgrounded), [ControllerColliderHit.normal](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/controllercolliderhit/normal), [SphereCast](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/physics/spherecast), [BakeMesh](https://docs.unity.com/en-us/engine/6000.7/script-reference/unityengine/skinnedmeshrenderer/bakemesh)를 참고했다. 작업 절차는 Unity CLI의 `common-workflows.md`, `integration-advanced.md`, `playmode-verification-loop.md`, 물리의 `fix-3d-physics-collisions.md`와 Unity Pipeline 1.0.1의 `connectivity.md`, `editor-lifecycle-and-observability.md`, `scenes.md`, `assets-and-files.md`, `scripts.md`, `runtime.md`, `build-and-compilation.md`를 확인했다.
+
 ## 2026-12-29 급경사에서 쭈디를 따라가는 카메라
 
 - [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)의 카메라는 점프 중 높아진 지면을 착지할 때까지 무시해 한 프레임에 큰 높이 차이를 반영했다. 이제 점프 중 발밑 지면이 높아지면 그 높이까지 미리 따라간다. 발보다 높은 곳을 목표로 삼지 않으며, 틈을 뛰어넘을 때는 시선이 바닥으로 떨어지지 않는다. 수직·수평 속도를 따로 유지해 발이 비탈에 닿았다 떨어져도 부드럽게 추적한다. 평지 제자리 점프에서는 쭈디만 화면 안에서 올라간다.

@@ -972,7 +972,7 @@ CharacterController:
   serializedVersion: 3
   m_Height: 2.2
   m_Radius: 0.84
-  m_SlopeLimit: 45
+  m_SlopeLimit: 90
   m_StepOffset: 0.25
   m_SkinWidth: 0.024
   m_MinMoveDistance: 0

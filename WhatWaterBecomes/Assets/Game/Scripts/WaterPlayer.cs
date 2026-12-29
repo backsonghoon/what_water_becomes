@@ -31,6 +31,10 @@ namespace WhatWaterBecomes
         const float RepeatDelay = .105f;
         const float CoyoteTime = .085f;
         const float JumpBuffer = .13f;
+        const float UphillLoss = .25f;
+        // Allow even near-vertical terrain, but reject roundoff on the sides of boxes.
+        const float MinGroundY = .00001f;
+        const float FlatGroundY = .999999f;
         static readonly int Idle = Animator.StringToHash("Base Layer.Idle");
         static readonly int Walk = Animator.StringToHash("Base Layer.Walk");
         static readonly int Jump = Animator.StringToHash("Base Layer.Jump");
@@ -38,10 +42,10 @@ namespace WhatWaterBecomes
         CharacterController motor;
         float landingAge;
         Vector3 dashStart, dashTravel, blockedNormal, contactPoint, contactNormal;
-        bool queuedDash, tracingDash;
+        bool queuedDash, tracingDash, againstWall;
         float repeat, blockedHeight, jumpBuffer, grace;
-        float closing, wallHeight, wallTravel, supportUp;
-        Vector3 supportPoint;
+        float closing, wallHeight, wallTravel;
+        Vector3 supportPoint, supportNormal;
         Collider struck;
         internal Renderer WallSurface { get; private set; }
 
@@ -114,20 +118,33 @@ namespace WhatWaterBecomes
                           - Vector3.up*(motor.height*.5f-motor.radius);
 
         // Orient the visible body around the lower sphere. The capsule,
-        // steering, dash distance and jump axis stay upright.
+        // steering and jump axis stay upright.
         internal Vector3 PoseUp { get; private set; } = Vector3.up;
         internal Vector3 PoseOrigin => PoseUp==Vector3.up ? transform.position : LowerCap-PoseUp*motor.radius;
 
-        Vector3 WalkableUp()
+        // An uphill Move can report Sides or no hit at all. Check along the
+        // contact normal: the ground directly below can be many metres away.
+        bool TouchingSlope(Collider surface, Vector3 normal)
         {
-            if (!Grounded || !Support || Support.transform==ground.transform) return Vector3.up;
-            // A controller hit on a stair nose can have a diagonal normal.
-            // Sample the actual tread directly below the centre instead.
-            float minimum = Mathf.Cos(motor.slopeLimit*Mathf.Deg2Rad);
-            float reach = (motor.radius+motor.skinWidth)/Mathf.Max(.1f,minimum)+motor.stepOffset;
-            if (Support.Raycast(new Ray(LowerCap,Vector3.down),out var hit,reach) && hit.normal.y>=minimum)
-                return hit.normal;
-            return Vector3.up;
+            if (normal.y<=MinGroundY || normal.y>=FlatGroundY) return false;
+            float skin = motor.skinWidth;
+            float radius = motor.radius-skin;
+            // At a crest the lower cap rolls around the edge. Sweep a
+            // slightly smaller sphere to follow that arc across triangles.
+            float reach = skin*2+motor.stepOffset*motor.stepOffset/(2*radius);
+            if (!Physics.SphereCast(LowerCap,radius,-normal,out var hit,reach,
+                    Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) ||
+                hit.collider==motor || hit.normal.y<=MinGroundY)
+            {
+                // Where a wall meets the slope, it can win the sweep by
+                // a fraction of a skin width. Check the previous face too.
+                if (!surface || !surface.Raycast(new Ray(LowerCap,-normal),out hit,motor.radius+skin+.001f)
+                    || hit.normal.y<=MinGroundY) return false;
+            }
+            Support = hit.collider;
+            supportPoint = hit.point;
+            supportNormal = hit.normal;
+            return true;
         }
 
         // The gas cushion vents sideways at a lip. A glancing contact
@@ -179,8 +196,8 @@ namespace WhatWaterBecomes
             }
         }
         internal Collider Support { get; private set; }
-        internal bool Grounded => motor && motor.isGrounded;
-        internal bool MovingOnGround => Grounded && Velocity.sqrMagnitude>.01f;
+        internal bool Grounded => motor && (motor.isGrounded || Support);
+        internal bool MovingOnGround { get; private set; }
         bool Dashing => dashProgress<1;
         internal float DashProgress => dashProgress;
 
@@ -217,7 +234,8 @@ namespace WhatWaterBecomes
             Velocity = Vector3.zero;
             ImpactSpeed = ImpactAge = 0;
             Support = null;
-            supportUp = 0;
+            supportNormal = default;
+            MovingOnGround = false;
             landingAge = 0;
             Shader.SetGlobalVector(CoursePlayer,Vector4.zero);
         }
@@ -226,13 +244,15 @@ namespace WhatWaterBecomes
         {
             // Keep the most upward contact, including a glancing edge
             // reported as Below. Preserve the wall test for side impacts.
-            if (hit.normal.y>supportUp)
+            if (hit.normal.y>Mathf.Max(MinGroundY,supportNormal.y))
             {
-                supportUp = hit.normal.y;
+                supportNormal = hit.normal;
                 supportPoint = hit.point;
                 Support = hit.collider;
             }
-            if (!tracingDash || Mathf.Abs(hit.normal.y)>.64f) return;
+            if (hit.normal.y>MinGroundY || hit.normal.y<-.64f) return;
+            againstWall = true;
+            if (!tracingDash) return;
             var n = new Vector3(hit.normal.x,0,hit.normal.z).normalized;
             float approach = -Vector3.Dot(n,transform.forward);
             if (approach<=Mathf.Max(.06f,closing)) return;
@@ -323,18 +343,51 @@ namespace WhatWaterBecomes
 
         bool StepBelow(float reach)
         {
-            if (!Physics.SphereCast(LowerCap,motor.radius,Vector3.down,out var hit,reach,
-                                    Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
-                || hit.collider==motor || hit.normal.y<=.38f) return false;
-            float walkable = Mathf.Cos(motor.slopeLimit*Mathf.Deg2Rad);
-            if (hit.normal.y>=walkable) return true;
+            return Physics.SphereCast(LowerCap,motor.radius,Vector3.down,out var hit,reach,
+                       Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
+                && hit.collider!=motor && hit.normal.y>MinGroundY;
+        }
 
-            // On a corner the cast normal points towards the centre of the
-            // capsule. Check the actual tread a skin width inside the edge.
-            var inside = hit.point-hit.normal*motor.skinWidth;
-            inside.y = hit.point.y+motor.skinWidth;
-            return hit.collider.Raycast(new Ray(inside,Vector3.down),out var tread,reach)
-                   && tread.normal.y>=walkable;
+        // Preserve the input heading in plan view. Spend the movement budget
+        // along the slope so a steeper climb cannot multiply the travel speed.
+        static Vector3 AlongSlope(Vector3 heading, float distance, Vector3 normal)
+        {
+            float rise = -Vector3.Dot(heading,normal);
+            if (rise>0)
+                distance *= 1-UphillLoss*Mathf.Atan2(rise,normal.y)/(Mathf.PI*.5f);
+            var tangent = heading*normal.y+Vector3.up*rise;
+            return tangent.normalized*distance;
+        }
+
+        // Where a flat joins a steep face the controller still reports the
+        // flat as its floor. Split this stride at the first uphill contact.
+        Vector3 GroundStep(Vector3 heading, float distance, Vector3 move, ref Vector3 up)
+        {
+            bool sloped = up.y<FlatGroundY;
+            if (distance==0) return sloped ? Vector3.zero : move;
+            var path = sloped ? AlongSlope(heading,distance,up) : heading*distance;
+            if (sloped)
+            {
+                // A tangent step can leave a small gap over a rounded top.
+                float gap = Vector3.Dot(LowerCap-supportPoint,up)-motor.radius-motor.skinWidth;
+                if (gap>0) path -= up*Mathf.Min(gap,distance*.25f);
+            }
+            float length = path.magnitude;
+            if (Physics.SphereCast(LowerCap,motor.radius,path,out var hit,length,
+                    Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) &&
+                hit.collider!=motor && hit.normal.y>MinGroundY && Vector3.Dot(path,hit.normal)<0)
+            {
+                // Reject an interpolated edge normal on a vertical box.
+                float skin = motor.skinWidth;
+                var ray = new Ray(hit.point+hit.normal*skin,-hit.normal);
+                if (hit.collider.Raycast(ray,out var face,2*skin) && face.normal.y>MinGroundY &&
+                    Vector3.Dot(path,face.normal)<0)
+                {
+                    up = face.normal;
+                    return Vector3.Lerp(AlongSlope(heading,distance,up),path,hit.distance/length);
+                }
+            }
+            return sloped ? path : move;
         }
 
         // Keep a fast stroke within the step solver's reach even when one
@@ -342,22 +395,43 @@ namespace WhatWaterBecomes
         CollisionFlags Move(Vector3 delta)
         {
             float run = new Vector2(delta.x,delta.z).magnitude;
-            int count = Mathf.Max(1,Mathf.CeilToInt(run/Mathf.Max(.1f,motor.stepOffset)));
+            int count = Mathf.Max(1,Mathf.CeilToInt(run/Mathf.Max(.1f,motor.stepOffset*.5f)));
             var move = delta/count;
+            var heading = run>0 ? new Vector3(delta.x,0,delta.z)/run : Vector3.zero;
             CollisionFlags hits = CollisionFlags.None;
             for (int i=0;i<count;i++)
             {
                 bool follow = Grounded && verticalSpeed<=0;
+                var previous = Support;
+                var up = follow && previous ? supportNormal : Vector3.up;
+                var step = follow ? GroundStep(heading,run/count,move,ref up) : move;
+                var start = transform.position;
                 Support = null;
-                supportUp = 0;
-                hits = (hits & CollisionFlags.Above) | motor.Move(move);
-                if (!follow || (hits & CollisionFlags.Below)!=0) continue;
+                supportNormal = default;
+                againstWall = false;
+                hits = (hits & CollisionFlags.Above) | motor.Move(step);
+                if (follow && againstWall && step.y>0)
+                {
+                    // The controller resolves a lift before testing the sides.
+                    // Keep only the rise earned by travel along the face.
+                    var moved = transform.position-start;
+                    float excess = Mathf.Min(moved.y,Vector3.Dot(moved,up)/up.y);
+                    if (excess>.0001f) hits |= motor.Move(Vector3.down*excess);
+                }
+                if (verticalSpeed<=0 && (TouchingSlope(Support,supportNormal) || TouchingSlope(previous,up)))
+                    hits |= CollisionFlags.Below;
+                else if ((hits & CollisionFlags.Below)!=0) supportNormal = Vector3.up;
+                else
+                {
+                    Support = null;
+                    supportNormal = default;
+                    if (!follow) continue;
 
-                // A downhill tread can fall away faster than gravity. Sweep
-                // the full heel so the outer edge of a stair also counts.
-                // Only follow a walkable contact within a single riser.
-                float reach = motor.stepOffset+motor.skinWidth;
-                if (StepBelow(reach)) hits |= motor.Move(Vector3.down*reach);
+                    // A downhill tread can fall away faster than gravity.
+                    float reach = motor.stepOffset+motor.skinWidth;
+                    if (StepBelow(reach)) hits |= motor.Move(Vector3.down*reach);
+                    if ((hits & CollisionFlags.Below)==0) Support = null;
+                }
             }
             return hits;
         }
@@ -472,7 +546,7 @@ namespace WhatWaterBecomes
             else if (Dashing) DashExit = dt-remaining;
             else DashExit = playable ? Mathf.Min(1,DashExit+dt) : 1;
             bool below = (hits & CollisionFlags.Below)!=0;
-            if (!below) Support = null;
+            MovingOnGround = below && (next.x!=start.x || next.z!=start.z) && delta.sqrMagnitude>.01f*dt*dt;
             // Only one step crosses the floor, including on a ledge drop
             // or mid-dash. Use the distance actually travelled to contact:
             // integrating the whole frame overstates the force at low FPS.
@@ -518,7 +592,7 @@ namespace WhatWaterBecomes
             WalkLift = Mathf.MoveTowards(WalkLift,state==Walk ? .07f : 0,dt*.6f);
             // Smooth in world space so turning in place cannot swing the
             // downhill side of the pose around with the player's heading.
-            Vector3 up = playable ? WalkableUp() : Vector3.up;
+            Vector3 up = playable && Grounded && Support ? supportNormal : Vector3.up;
             if (PoseUp!=up)
             {
                 PoseUp = Vector3.Slerp(PoseUp,up,1-Mathf.Exp(-dt*19));

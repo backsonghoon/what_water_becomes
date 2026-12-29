@@ -745,7 +745,12 @@ namespace WhatWaterBecomes
             var ahead = Vector3.MoveTowards(travel*(.105f/dt),Vector3.zero,.25f);
             ahead = Vector3.ClampMagnitude(ahead,10);
             if (ahead.sqrMagnitude>.001f)
-                goal = Mathf.Max(goal,Clearance(eye+ahead,radius,margin+.1f));
+            {
+                // Give the spring enough headroom to clear a ridge during
+                // an uphill dash before the near plane forces a sudden lift.
+                float headroom = Mathf.Min(1,ahead.magnitude*.18f);
+                goal = Mathf.Max(goal,Clearance(eye+ahead,radius,margin+.1f+headroom));
+            }
             float time = goal>eyeLift ? .11f : .22f;
             float lift = Mathf.SmoothDamp(eyeLift,goal,ref liftSpeed,time,Mathf.Infinity,dt);
             return Mathf.Max(minimum,lift);

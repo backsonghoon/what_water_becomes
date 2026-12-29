@@ -98,12 +98,13 @@ namespace WhatWaterBecomes
 
         readonly WaterBounce bounce;
         readonly SkinnedMeshRenderer skinMesh;
-        readonly Transform head, chest;
+        readonly Transform head, spine, middle, chest;
         readonly Material[] originalMaterials;
         readonly Material faceMaterial;
         readonly Joint[] joints = new Joint[13];
         int jointCount;
-        bool posed, tracking, extended;
+        bool posed, tracking, extended, drooping;
+        Vector3 spineRest, middleRest, chestPosition;
         Quaternion chestRest;
         float brace, wrist, jetPhase, kick;
         float variation;
@@ -127,6 +128,12 @@ namespace WhatWaterBecomes
         {
             if (!posed) return;
             if (brace>0 && chest) chest.localRotation = chestRest;
+            if (drooping)
+            {
+                if (spine) spine.localPosition = spineRest;
+                if (middle) middle.localPosition = middleRest;
+                if (chest) chest.localPosition = chestPosition;
+            }
             for (int i=0; i<jointCount; i++)
             {
                 ref var joint = ref joints[i];
@@ -233,6 +240,23 @@ namespace WhatWaterBecomes
                 return;
             }
 
+            // Project gravity onto the smoothed surface. Its length is the
+            // sine of the incline; leave the hips and planted feet in place.
+            var up = player.PoseUp;
+            float weight = (1-dash)*(1-armWeight)*(1-spin.Amount)*(1-brace);
+            var downhill = Vector3.ProjectOnPlane(Vector3.down,up)*weight;
+            drooping = downhill.sqrMagnitude>1e-6f && spine && middle && chest;
+            if (drooping)
+            {
+                spineRest = spine.localPosition;
+                middleRest = middle.localPosition;
+                chestPosition = chest.localPosition;
+                // The three successive shifts add up to 18 cm at the chest.
+                spine.position += .03f*downhill;
+                middle.position += .06f*downhill;
+                chest.position += .09f*downhill;
+            }
+
             // The inset is weighted to both Spine2 and Head. Pitch their
             // common parent so the chin stays round as the head tips back.
             var rightAxis = player.transform.right;
@@ -255,7 +279,6 @@ namespace WhatWaterBecomes
                 j.targetRotation = j.bone.rotation;
             }
             var origin = player.PoseOrigin;
-            var up = player.PoseUp;
             var facing = player.transform.forward;
             float run = current.magnitude;
             float strideSwing = Mathf.Sin(stride)*run;
@@ -268,6 +291,7 @@ namespace WhatWaterBecomes
                 rightAxis*(.095f*Mathf.Sin(tide)+.061f*Mathf.Cos(t*6.9f)-.31f*turn+.105f*strideSwing)
               + Vector3.up*(.078f*Mathf.Cos(.89f*tide)+.073f*run-.26f*vertical-.24f*heave+.41f*followThrough);
             crest += brace*(Vector3.up*(.205f+.14f*kick)-facing*(.32f+.11f*kick));
+            crest += .06f*downhill;
             for (int i=0; i<jointCount; i++)
             {
                 ref var j = ref joints[i];
@@ -348,6 +372,8 @@ namespace WhatWaterBecomes
                     int side = bone.name.Contains("Left") ? -1 : 1;
                     switch (bone.name)
                     {
+                        case "mixamorigSpine": spine = bone; break;
+                        case "mixamorigSpine1": middle = bone; break;
                         case "mixamorigSpine2": chest = bone; break;
                         case "mixamorigHead": head = bone; break;
                         case "HeadTip_01": AddJoint(bone,0,.09f,22); break;
