@@ -85,13 +85,16 @@ namespace WhatWaterBecomes
             float dt = Mathf.Min(.1f,Time.deltaTime);
             if (dt<=0) return;
             var center = focus ? focus.transform.position : transform.position;
+            surface.Follow(center);
             wake.Contact(focus,dt);
             runoff.Advance(dt,center,wake);
             flow.Advance(dt,focus);
-            surface.Follow(center);
+            runoff.Shape(bed);
             foam?.Advance(dt,center);
             if (stream) Listen(center,dt);
             wake.Advance(dt,center);
+            surface.Publish();
+            runoff.Publish();
         }
 
         // Attenuate around the focus of the chase camera. A jump should

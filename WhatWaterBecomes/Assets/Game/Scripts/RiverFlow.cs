@@ -1,5 +1,6 @@
 using Unity.Burst;
 using Unity.Collections;
+using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -18,11 +19,13 @@ namespace WhatWaterBecomes
         public const int TextureWidth = 256;
         public readonly Texture2D texture;
         public NativeArray<float4> current; // world vx, vz, change of level, foam
-        NativeArray<float4> state, change;
+        NativeArray<float4> state;
+        NativeArray<Forces> change;
         NativeArray<Cell> cells;
         // The spring replaces base water. Jet water has a separate continuity
         // equation with no recharge, sink or clamp. Depth is in metres.
-        NativeArray<double> pulse, exchange;
+        NativeArray<double> pulse;
+        NativeArray<float2> exchange;
         NativeArray<float> rise;
         NativeArray<float2> discharge;
         NativeArray<float> displacement;
@@ -51,13 +54,13 @@ namespace WhatWaterBecomes
             int n = v.Length;
             rise = terrain.rise;
             pulse = new NativeArray<double>(n,Allocator.Persistent);
-            exchange = new NativeArray<double>(n,Allocator.Persistent);
+            exchange = new NativeArray<float2>(n,Allocator.Persistent);
             inflow = new NativeArray<double>(n,Allocator.Persistent);
             discharge = new NativeArray<float2>(n,Allocator.Persistent);
             displacement = new NativeArray<float>(n,Allocator.Persistent);
             current = new NativeArray<float4>(n,Allocator.Persistent);
             state = new NativeArray<float4>(n,Allocator.Persistent);
-            change = new NativeArray<float4>(n,Allocator.Persistent);
+            change = new NativeArray<Forces>(n,Allocator.Persistent);
             cells = new NativeArray<Cell>(n,Allocator.Persistent);
             var lo = Vector3.positiveInfinity;
             var hi = Vector3.negativeInfinity;
@@ -141,7 +144,7 @@ namespace WhatWaterBecomes
         // pressure separately for each side includes the bed-slope source
         // and cancels exactly at a still, level surface over irregular ground.
         static void Face(int a,int b,float2 normal, in NativeArray<Cell> nodes,
-                         in NativeArray<float4> water, ref NativeArray<float4> delta)
+                         in NativeArray<float4> water, ref float4 here, out float4 neighbour)
         {
             var l = nodes[a]; var r = nodes[b];
             var q = water[a]; var t = water[b];
@@ -157,8 +160,8 @@ namespace WhatWaterBecomes
             float2 left = advection+pressure;
             float2 right = advection-pressure;
             float foam = mass*(mass>0?q.w/q.x:t.w/t.x);
-            delta[a] -= new float4(mass,left,foam);
-            delta[b] += new float4(mass,right,foam);
+            here -= new float4(mass,left,foam);
+            neighbour = new float4(mass,right,foam);
         }
 
         static float4 Boundary(int type,float2 outward,float4 q)
@@ -171,34 +174,64 @@ namespace WhatWaterBecomes
             return new float4(0,outward*reflected,0);
         }
 
-        [BurstCompile(FloatMode=FloatMode.Fast)]
-        static void Integrate(in NativeArray<Cell> nodes, ref NativeArray<float4> water,
-                              ref NativeArray<float4> delta, ref NativeArray<float4> output,
-                              in float2 right, in float2 forward, float dx, float time)
+        // Store both contributions to each face once. Neighbours gather them
+        // in the next job, so workers never add to the same column.
+        struct Forces
         {
-            float2 x = new float2(1,0), z = new float2(0,1);
-            for (int i=0;i<nodes.Length;i++)
+            public float4 here, east, north;
+        }
+
+        [BurstCompile(FloatMode=FloatMode.Fast)]
+        struct SolveFaces : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<Cell> nodes;
+            [ReadOnly] public NativeArray<float4> water;
+            [WriteOnly] public NativeArray<Forces> forces;
+
+            public void Execute(int i)
             {
                 var c = nodes[i];
-                if (c.rest<=0) continue;
+                if (c.rest<=0) return;
+                float2 x = new float2(1,0), z = new float2(0,1);
                 var n = c.neighbour;
                 float4 q = water[i];
-                if (n.x<0) delta[i] -= Boundary(n.x,-x,q);
-                if (n.z<0) delta[i] -= Boundary(n.z,-z,q);
-                if (n.y<0) delta[i] -= Boundary(n.y,x,q);
-                else Face(i,n.y,x,nodes,water,ref delta);
-                if (n.w<0) delta[i] -= Boundary(n.w,z,q);
-                else Face(i,n.w,z,nodes,water,ref delta);
+                Forces f = default;
+                if (n.x<0) f.here -= Boundary(n.x,-x,q);
+                if (n.z<0) f.here -= Boundary(n.z,-z,q);
+                if (n.y<0) f.here -= Boundary(n.y,x,q);
+                else Face(i,n.y,x,nodes,water,ref f.here,out f.east);
+                if (n.w<0) f.here -= Boundary(n.w,z,q);
+                else Face(i,n.w,z,nodes,water,ref f.here,out f.north);
+                forces[i] = f;
             }
-            // Spring-fed open system. Distributed recharge and river drag
-            // maintain the designed ankle-depth stage.
-            // With dx=.75 and |u|<=2.7, h<=.238, the two-axis CFL is <.47.
-            for (int i=0;i<nodes.Length;i++)
+        }
+
+        // Spring-fed open system. Recharge and drag maintain the rest stage.
+        // With dx=.75 and |u|<=2.7, h<=.238, the two-axis CFL is <.47.
+        [BurstCompile]
+        struct Integrate : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<Cell> nodes;
+            [ReadOnly] public NativeArray<Forces> forces;
+            [ReadOnly] public NativeArray<double> source;
+            public NativeArray<float4> state;
+            [WriteOnly] public NativeArray<float4> output;
+            public NativeArray<double> amount;
+            public NativeArray<float2> momentum;
+            [WriteOnly] public NativeArray<float> solid;
+            public float2 right, forward;
+            public float3 foot;
+            public float dx, time;
+
+            public void Execute(int i)
             {
                 var c = nodes[i];
-                if (c.rest<=0) continue;
-                float4 next = water[i]+delta[i]*(Step/dx);
-                delta[i] = 0;
+                if (c.rest<=0) return;
+                var n = c.neighbour;
+                float4 delta = forces[i].here;
+                if (n.x>=0) delta += forces[n.x].east;
+                if (n.z>=0) delta += forces[n.z].north;
+                float4 next = state[i]+delta*(Step/dx);
                 float h = math.lerp(next.x,c.rest,Step*2.32f);
                 h = math.clamp(h,math.max(.008f,c.rest*.56f),math.min(.238f,c.rest*1.34f));
                 float2 v = next.yz/math.max(.012f,next.x);
@@ -211,8 +244,26 @@ namespace WhatWaterBecomes
                 float breaking = math.max(0,math.length(v)-1.43f)*.18f;
                 float bubbles = math.saturate(air*(1-Step*.93f)+Step*(breaking+
                     turbulence*turbulence*(1.5f+.55f*eddy)));
-                water[i] = new float4(h,v*h,bubbles*h);
+                var q = new float4(h,v*h,bubbles*h);
+                state[i] = q;
                 output[i] = new float4(right*v.x+forward*v.y,h-c.rest,bubbles);
+
+                double area = dx*dx;
+                // The immersed cross section removes space, not water.
+                // Its motion accelerates the columns next to it, and the
+                // hollow refills when the player jumps or moves away.
+                float falloff = math.saturate(1-math.distancesq(c.site,foot.xz)/.81f);
+                float depth = math.max(0,q.x+(float)amount[i]);
+                solid[i] = falloff*.64f*math.clamp(depth+c.bed-foot.y,0,math.min(.35f,depth));
+                if (source[i]<=0) return;
+                float mass = depth*(float)area;
+                float2 mixed = (q.yz*(mass/q.x)+momentum[i])/(mass+(float)source[i]);
+                mixed *= math.min(1,2.7f*math.rsqrt(math.max(.001f,math.lengthsq(mixed))));
+                q.yz = mixed*q.x;
+                q.w = math.min(q.x,q.w+(float)(source[i]/area)*1.9f);
+                state[i] = q;
+                amount[i] += source[i]/area;
+                momentum[i] = 0;
             }
         }
 
@@ -251,79 +302,103 @@ namespace WhatWaterBecomes
         }
 
         [BurstCompile]
-        static double Transport(in NativeArray<Cell> cells,ref NativeArray<float4> state,
-                                ref NativeArray<double> source,ref NativeArray<float2> momentum,ref NativeArray<double> amount,
-                                ref NativeArray<double> change,ref NativeArray<float> stage,
-                                ref NativeArray<float4> output,ref NativeArray<float2> faces,
-                                ref NativeArray<float> solid,in float3 foot,in float2 right,in float2 forward,float dx)
+        struct Discharge : IJobParallelFor
         {
-            double received = 0;
-            double area = dx*dx;
-            for (int i=0;i<cells.Length;i++)
-            {
-                var c = cells[i];
-                if (c.rest<=0) continue;
-                float4 q = state[i];
-                // The immersed cross section removes space, not water.
-                // Its motion accelerates the columns next to it, and the
-                // hollow refills when the player jumps or moves away.
-                float falloff = math.saturate(1-math.distancesq(c.site,foot.xz)/.81f);
-                float depth = math.max(0,q.x+(float)amount[i]);
-                solid[i] = falloff*.64f*math.clamp(depth+c.bed-foot.y,0,math.min(.35f,depth));
-                if (source[i]<=0) continue;
-                received += source[i];
-                float mass = depth*(float)area;
-                float2 v = (q.yz*(mass/q.x)+momentum[i])/(mass+(float)source[i]);
-                v *= math.min(1,2.7f*math.rsqrt(math.max(.001f,math.lengthsq(v))));
-                q.yz = v*q.x;
-                q.w = math.min(q.x,q.w+(float)(source[i]/area)*1.9f);
-                state[i] = q;
-                amount[i] += source[i]/area;
-                source[i] = 0;
-                momentum[i] = 0;
-            }
+            [ReadOnly] public NativeArray<Cell> cells;
+            [ReadOnly] public NativeArray<float4> state;
+            [ReadOnly] public NativeArray<double> amount;
+            [ReadOnly] public NativeArray<float> solid;
+            public NativeArray<float2> faces;
+            [WriteOnly] public NativeArray<float2> transfer;
+            public float dx;
 
-            for (int i=0;i<cells.Length;i++)
+            public void Execute(int i)
             {
-                if (cells[i].rest<=0) continue;
+                if (cells[i].rest<=0) return;
+                float2 moved = 0;
                 int4 n = cells[i].neighbour;
                 float2 v = state[i].yz/state[i].x;
                 var f = faces[i];
                 if (n.y>=0)
                 {
                     float u = .5f*(v.x+state[n.y].y/state[n.y].x);
-                    double moved = Flux(i,n.y,u,ref f.x,dx,amount,cells,state,solid)*(Step/dx);
-                    change[i] -= moved;
-                    change[n.y] += moved;
+                    moved.x = Flux(i,n.y,u,ref f.x,dx,amount,cells,state,solid)*(Step/dx);
                 }
                 if (n.w>=0)
                 {
                     float u = .5f*(v.y+state[n.w].z/state[n.w].x);
-                    double moved = Flux(i,n.w,u,ref f.y,dx,amount,cells,state,solid)*(Step/dx);
-                    change[i] -= moved;
-                    change[n.w] += moved;
+                    moved.y = Flux(i,n.w,u,ref f.y,dx,amount,cells,state,solid)*(Step/dx);
                 }
                 faces[i] = f;
+                transfer[i] = moved;
             }
+        }
 
-            for (int i=0;i<cells.Length;i++)
+        [BurstCompile]
+        struct Store : IJobParallelFor
+        {
+            [ReadOnly] public NativeArray<Cell> cells;
+            [ReadOnly] public NativeArray<float4> state;
+            [ReadOnly] public NativeArray<float> solid;
+            [ReadOnly] public NativeArray<float2> faces, transfer;
+            public NativeArray<float4> output;
+            public NativeArray<double> amount;
+            [WriteOnly] public NativeArray<float> stage;
+            public float2 right, forward;
+
+            public void Execute(int i)
             {
-                if (cells[i].rest<=0) continue;
-                double h = amount[i]+change[i];
-                amount[i] = h;
+                if (cells[i].rest<=0) return;
                 int4 n = cells[i].neighbour;
+                // The two endpoints use the same signed transfer. Accumulate
+                // each component in double, including flow against the current.
+                double change = -(double)transfer[i].x-transfer[i].y;
+                if (n.x>=0) change += transfer[n.x].x;
+                if (n.z>=0) change += transfer[n.z].y;
+                double h = amount[i]+change;
+                amount[i] = h;
                 var q = output[i];
                 float2 incoming = new float2(n.x<0 ? 0:faces[n.x].x,n.z<0 ? 0:faces[n.z].y);
                 float2 surge = (incoming+faces[i])*(.5f/math.max(.05f,state[i].x+(float)h));
                 float2 v = q.xy+right*surge.x+forward*surge.y;
                 q.xy = v*math.min(1,2.7f*math.rsqrt(math.max(.001f,math.lengthsq(v))));
                 q.z += (float)h+solid[i];
-                q.w = math.saturate(state[i].w/state[i].x+1.8f*math.abs((float)change[i]));
+                q.w = math.saturate(state[i].w/state[i].x+1.8f*math.abs((float)change));
                 output[i] = q;
                 stage[i] = q.z;
-                change[i] = 0;
+            }
+        }
+
+        [BurstCompile]
+        static double CollectInflow(ref NativeArray<double> source)
+        {
+            double received = 0;
+            for (int i=0;i<source.Length;i++)
+            {
+                if (source[i]<=0) continue;
+                received += source[i];
+                source[i] = 0;
             }
             return received;
+        }
+
+        void Tick(float3 foot)
+        {
+            const int batch = 512;
+            int count = cells.Length;
+            var forces = new SolveFaces { nodes=cells, water=state, forces=change }.Schedule(count,batch);
+            var baseFlow = new Integrate {
+                nodes=cells, forces=change, state=state, output=current, right=right, forward=forward,
+                dx=spacing, time=time, foot=foot, source=inflow, momentum=momentum, amount=pulse, solid=displacement
+            }.Schedule(count,batch,forces);
+            var flux = new Discharge {
+                cells=cells, state=state, amount=pulse, faces=discharge, transfer=exchange, dx=spacing, solid=displacement
+            }.Schedule(count,batch,baseFlow);
+            new Store {
+                cells=cells, state=state, amount=pulse, faces=discharge, transfer=exchange, solid=displacement,
+                stage=rise, output=current, right=right, forward=forward
+            }.Schedule(count,batch,flux).Complete();
+            AddedVolume += CollectInflow(ref inflow);
         }
 
         public void Advance(float dt,WaterPlayer actor)
@@ -335,9 +410,7 @@ namespace WhatWaterBecomes
             {
                 time += Step;
                 elapsed -= Step;
-                Integrate(cells,ref state,ref change,ref current,right,forward,spacing,time);
-                AddedVolume += Transport(cells,ref state,ref inflow,ref momentum,ref pulse,ref exchange,
-                                         ref rise,ref current,ref discharge,ref displacement,foot,right,forward,spacing);
+                Tick(foot);
                 dirty = true;
             }
             if (dirty) Upload();

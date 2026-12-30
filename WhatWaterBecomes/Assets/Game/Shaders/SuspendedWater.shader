@@ -550,7 +550,9 @@ Shader "What Water Becomes/Suspended Water"
             #pragma vertex WaterVertex
             #pragma fragment WaterFragment
             #pragma target 3.5
+            #if defined(WWB_SCENE_COLOR)
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
+            #endif
 
             // A travelling capillary wave field. A few larger waves move the
             // geometry, these much smaller waves alter the interface normal only.
@@ -589,13 +591,13 @@ Shader "What Water Becomes/Suspended Water"
             // last texel when the player zooms in.
             float3 behindWater(float2 uv, float3 displacement)
             {
+                #if !defined(WWB_SCENE_COLOR)
+                return float3(.087,.296,.39);
+                #else
                 float2 slope = TransformWorldToViewDir(displacement,false).xy;
                 float2 delta = .5*slope*float2(UNITY_MATRIX_P._m00,UNITY_MATRIX_P._m11*_ProjectionParams.x);
                 float2 border = min(uv,1-uv);
                 delta *= smoothstep(0,.055,min(border.x,border.y));
-                #if defined(SHADER_API_MOBILE)
-                return float3(.087,.296,.39);
-                #else
                 float3 background = SampleSceneColor(uv+delta);
                 // The opaque copy only contains the sunlit bed. Include
                 // blue-green in-scattering before the clear lens transmits
@@ -787,7 +789,12 @@ Shader "What Water Becomes/Suspended Water"
                 clip(h2);
                 float3 v = normalize(cross(i.local,i.normal));
                 float3 n = normalize(i.normal*i.label.x+i.local*i.label.y+i.pos*sqrt(saturate(h2)));
-                half4 c = dropLight(n,v,GetNormalizedScreenSpaceUV(i.clip.xy),i.surf.x,i.surf.y);
+                // Tiny beads need one reflection highlight. Keep full refraction
+                // on the large droplets where it is visible.
+                float edge = 1-saturate(dot(n,v));
+                float flash = saturate(dot(reflect(-v,n),skySun()));
+                half3 tint = lerp(WaterRim*.62,WaterGlint,.24+.7*edge*edge);
+                half4 c = half4(tint+WaterGlint*(1.8*pow(flash,32)),1);
                 c.rgb = lerp(c.rgb,WaterGlint*(.73+.37*h2),saturate(i.surf.z*_FoamStrength));
                 return c;
             }

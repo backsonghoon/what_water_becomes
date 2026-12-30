@@ -10,7 +10,7 @@ namespace WhatWaterBecomes
     // seams in the parameterization are the poles, each represented by one vertex.
     internal sealed class LiquidSurface
     {
-        const int Rings = 256;
+        const int Rings = 128;
         public const int Sides = 128;
         const int Top = (Rings - 1) * Sides + 1;
         const float BallVolume = 4f * Mathf.PI / 3f;
@@ -220,8 +220,9 @@ namespace WhatWaterBecomes
 
         // Keep the filament embedded even where a tip is thinner than a pixel.
         Vector3 RingCenter(int start) => .5f*(shape.vertices[start]+shape.vertices[start+Sides/2]);
-        public Vector3 Bottom => RingCenter(1+3*Sides);
-        public Vector3 TopPoint => RingCenter(Top-4*Sides);
+        const int Inset = Rings/64;
+        public Vector3 Bottom => RingCenter(1+(Inset-1)*Sides);
+        public Vector3 TopPoint => RingCenter(Top-Inset*Sides);
 
         public float DashSnap(int jet) => jets[jet].snap;
 

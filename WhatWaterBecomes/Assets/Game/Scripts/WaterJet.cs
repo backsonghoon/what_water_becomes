@@ -152,7 +152,7 @@ namespace WhatWaterBecomes
             mouthCount += dt*rate;
             int count = (int)mouthCount;
             mouthCount -= count;
-            int burst = first ? 61 : 0;
+            int burst = first ? 32 : 0;
             if (first) mouthAngle = spray.Range(0,2*Mathf.PI);
             for (int i=0; i<burst+count; i++)
             {

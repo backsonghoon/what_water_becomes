@@ -31,8 +31,9 @@ Shader "What Water Becomes/Shallow Basin"
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #include "ValleyLight.hlsl"
             #include "CourseContact.hlsl"
+            #if defined(WWB_SCENE_COLOR)
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
-            #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
+            #endif
 
             TEXTURE2D(_RiverState);
             TEXTURE2D(_BasinState);
@@ -131,57 +132,6 @@ Shader "What Water Becomes/Shallow Basin"
                 return o;
             }
 
-            float eyeDepth(float2 uv)
-            {
-                float z = SampleSceneDepth(uv);
-                return IsPerspectiveProjection() ? LinearEyeDepth(z,_ZBufferParams) : LinearDepthToEyeDepth(z);
-            }
-
-            // Banks and shoals are visible in the same depth
-            // image as the bed. Trace a short ray in screen space, refining
-            // the first crossing. Off-screen rays return to the sky smoothly.
-            half3 reflection(float3 p, float3 r, half3 sky)
-            {
-                half3 result = sky;
-                #if !defined(SHADER_API_MOBILE)
-                if (!IsPerspectiveProjection()) return sky;
-                float3 start = TransformWorldToView(p);
-                float3 dir = TransformWorldToViewDir(r);
-                float2 projection = float2(UNITY_MATRIX_P._m00,UNITY_MATRIX_P._m11*_ProjectionParams.x)*.5;
-                float lo = .035;
-                float hi = .32;
-                float2 uv = 0;
-                bool found = false;
-                [loop] for (int k=0;k<8;k++)
-                {
-                    float3 ray = start+dir*hi;
-                    if (ray.z>=-_ProjectionParams.y) break;
-                    uv = .5-projection*ray.xy/ray.z;
-                    if (any(abs(uv-.5)>.5)) break;
-                    float gap = -ray.z-eyeDepth(uv);
-                    if (gap>.018) { found = true; break; }
-                    lo = hi;
-                    hi = hi*1.64+.20;
-                }
-                if (found)
-                {
-                    [unroll] for (int j=0;j<3;j++)
-                    {
-                        float mid = (lo+hi)*.5;
-                        float3 q = start+dir*mid;
-                        float2 screen = .5-projection*q.xy/q.z;
-                        if (-q.z>eyeDepth(screen)) { hi = mid; uv = screen; }
-                        else lo = mid;
-                    }
-                    float2 margin = min(uv,1-uv);
-                    float fade = saturate(16*min(margin.x,margin.y));
-                    fade *= 1-smoothstep(9,18,hi);
-                    result = lerp(sky,SampleSceneColor(uv),fade);
-                }
-                #endif
-                return result;
-            }
-
             // Two overlapping phases re-seed distortion without freezing
             // the flow. The velocity comes from the solved discharge, not
             // from the camera, an input axis or a scrolling global texture.
@@ -207,13 +157,12 @@ Shader "What Water Becomes/Shallow Basin"
                 float3 v = GetWorldSpaceNormalizeViewDir(i.world);
                 float2 uv = GetNormalizedScreenSpaceUV(i.clip);
                 float bank = smoothstep(.016,.072,depth);
-                float4 wave = sampleBasin(p)*bank;
-                if (film>.5)
-                {
-                    // Shared corner gradients keep shallow rings smooth
-                    // across both halves of each terrain quad.
+                // A runoff mesh already carries its own gradient.
+                float4 wave;
+                UNITY_BRANCH if (film>.5)
                     wave = float4(i.sheet.x,clamp(i.sheet.yz,-.65,.65),0)*bank;
-                }
+                else
+                    wave = sampleBasin(p)*bank;
                 float t = _Time.y;
                 float2 drift = p-.33*wave.yz;
                 float4 a = advect(drift,flow,.115,2.36,.01);
@@ -246,21 +195,15 @@ Shader "What Water Becomes/Shallow Basin"
                 caustic = pow(saturate(.93*caustic+.42*a.b),1.8);
                 float air = saturate(wave.w*1.25+max(0,wave.x)*2.37+steep*.32);
                 float focus = saturate(.22+.92*steep+2*wave.x);
-                float4 view = TransformWorldToHClip(i.world);
-
-                #if !defined(SHADER_API_MOBILE)
-                float viewDepth = IsPerspectiveProjection() ? view.w : -TransformWorldToView(i.world).z;
-                float gap = eyeDepth(uv)-viewDepth;
-                shore = max(shore,1-smoothstep(.012,.132,gap));
-                float3 bent = refract(-v,n,.7502);
-                float3 flat = refract(-v,float3(0,1,0),.7502);
-                float3 shift = bent/max(.25,-bent.y)-flat/max(.25,-flat.y);
-                float2 offset = TransformWorldToViewDir(shift).xy*float2(UNITY_MATRIX_P._m00,
-                                  UNITY_MATRIX_P._m11*_ProjectionParams.x)*(.5*depth/view.w);
-                float2 refracted = uv+offset*(1-shore);
-                if (eyeDepth(refracted)<viewDepth) refracted = uv;
-                half3 bed = SampleSceneColor(refracted);
-                float path = min(depth,max(.001,gap)) / max(.36,nv);
+                #if defined(WWB_SCENE_COLOR)
+                // The simulated water column sets attenuation and refraction.
+                // Fade at the banks and cap the offset at foreground edges.
+                float path = depth/max(.36,nv);
+                float3 shift = float3(-n.x,0,-n.z);
+                float2 offset = TransformWorldToViewDir(shift,false).xy*
+                    float2(UNITY_MATRIX_P._m00,UNITY_MATRIX_P._m11*_ProjectionParams.x);
+                offset *= .18*min(.38,path)*(1-shore)/max(.25,TransformWorldToHClip(i.world).w);
+                half3 bed = SampleSceneColor(saturate(uv+clamp(offset,-.004,.004)));
                 float3 transmission = exp(-path*float3(16.3,5.82,4.81));
                 float3 scatter = lerp(float3(.009,.318,.287),float3(.004,.086,.157),
                                       smoothstep(.14,.51,path+.065*(a.x-.5)));
@@ -271,7 +214,7 @@ Shader "What Water Becomes/Shallow Basin"
                 float rimLight = saturate(dot(-wave.yz,skySun().xz)*1.7+wave.x*1.35);
                 bed += half3(.062,.38,.335)*rimLight*lit;
                 #else
-                // No camera opaque/depth copy in the mobile pipeline.
+                // Tint the actual framebuffer through alpha blending.
                 half3 bed = half3(.048,.329,.344)*(.65+.37*lit+.47*caustic);
                 #endif
 
@@ -281,11 +224,10 @@ Shader "What Water Becomes/Shallow Basin"
                 float tint = film*(1-smoothstep(.05,.83,i.sheet.w));
                 bed = lerp(bed,bed*half3(.25,.85,.97)+half3(.014,.185,.291),
                            tint*(.35+.29*sheet+.14*saturate(speed)));
-                half3 sky = airLight(r);
-                float3 haze = cloudCoord(r)+float3(.018*t,0,.013*t);
-                float clouds = cloudBase(r,haze);
-                sky = lerp(sky,half3(1.08,1.01,.86),.74*smoothstep(.39,.575,clouds));
-                half3 mirror = reflection(i.world,r,sky);
+                // Reflect the same low-frequency cloud cover as the banks.
+                // A single projected layer is enough to reveal the wave slope.
+                half cover = 1-cloudShadow(float3(r.x,0,r.z)*190);
+                half3 mirror = lerp(airLight(r),half3(1.08,1.01,.86),cover*1.75);
                 float fresnel = .021+.979*pow(1-nv,5);
                 half3 color = lerp(bed,mirror,saturate(.089+fresnel+.18*steep+.082*tint));
                 color *= .67+.33*lit;
@@ -323,7 +265,7 @@ Shader "What Water Becomes/Shallow Basin"
                 color += (1-film)*fringe*WaterGlint*(.06+.26*smoothstep(.43,.83,a.a+.29*b.a));
                 float alpha = .923+.25*froth+.19*steep+.2*fresnel-.19*shore;
                 alpha = lerp(alpha,saturate(.59+.4*sheet+.22*froth+.19*steep),film);
-                #if defined(SHADER_API_MOBILE)
+                #if !defined(WWB_SCENE_COLOR)
                 alpha -= .21;
                 #endif
                 alpha *= 1-smoothstep(.35,1,i.sheet.w);

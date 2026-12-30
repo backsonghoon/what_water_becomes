@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using Unity.Burst;
 using Unity.Collections;
+using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -23,8 +24,27 @@ namespace WhatWaterBecomes
         sealed class Surface
         {
             public Grid grid;
+            public JobHandle job;
+            public NativeReference<int4> bounds = new NativeReference<int4>(Allocator.Persistent);
+
             public Surface(WaterTerrain terrain, NativeArray<float4> current) =>
                 grid = new Grid(terrain,current);
+        }
+
+        // Patches share a read-only current but never each other's buffers.
+        // Only the new active bounds need to be copied back from a worker.
+        [BurstCompile(FloatMode=FloatMode.Fast)]
+        struct Propagate : IJob
+        {
+            public Grid grid;
+            public int ticks;
+            [WriteOnly] public NativeReference<int4> bounds;
+
+            public void Execute()
+            {
+                Grid.Advance(ref grid,ticks);
+                bounds.Value = grid.Bounds;
+            }
         }
 
         [BurstCompile]
@@ -33,8 +53,8 @@ namespace WhatWaterBecomes
             // Addresses wrap, world positions do not. Leave a dry guard
             // band so a far edge can never feed the opposite side.
             readonly int pitch, mask;
-            readonly WaterTerrain terrain;
-            readonly NativeArray<float4> current;
+            [ReadOnly] readonly WaterTerrain terrain;
+            [ReadOnly] readonly NativeArray<float4> current;
             NativeArray<float3> now, predicted; // stage perturbation, vertical speed * dt, foam
             NativeArray<Row> rows;
 
@@ -66,6 +86,11 @@ namespace WhatWaterBecomes
 
             int left, right, bottom, top;
             public bool Active => left<=right;
+            public int4 Bounds
+            {
+                get => new int4(left,right,bottom,top);
+                set { left=value.x; right=value.y; bottom=value.z; top=value.w; }
+            }
 
             public Grid(WaterTerrain terrain, NativeArray<float4> current)
             {
@@ -240,7 +265,10 @@ namespace WhatWaterBecomes
             }
 
             [BurstCompile(FloatMode=FloatMode.Fast)]
-            public static void Advance(ref Grid grid) => grid.Integrate();
+            public static void Advance(ref Grid grid,int ticks)
+            {
+                for (int i=0;i<ticks && grid.Active;i++) grid.Integrate();
+            }
 
             void Integrate()
             {
@@ -358,6 +386,7 @@ namespace WhatWaterBecomes
             river = flow;
             this.runoff = runoff;
             basin = new ShallowBasin(renderer,flow.texture);
+            surfaces.Add(new Surface(terrain,flow.current));
         }
 
         public void Connect(WaterSplash source) => spray = source;
@@ -369,7 +398,12 @@ namespace WhatWaterBecomes
 
         public void Dispose()
         {
-            foreach (var surface in surfaces) surface.grid.Dispose();
+            foreach (var surface in surfaces)
+            {
+                surface.job.Complete();
+                surface.bounds.Dispose();
+                surface.grid.Dispose();
+            }
             surfaces.Clear();
             basin.Dispose();
         }
@@ -651,21 +685,46 @@ namespace WhatWaterBecomes
             }
         }
 
+        void StepWaves(int ticks)
+        {
+            // Run one patch directly, including the common single-impact case.
+            Surface first = null;
+            bool parallel = false;
+            foreach (var surface in surfaces)
+            {
+                if (!surface.grid.Active) continue;
+                if (first==null) { first = surface; continue; }
+                surface.job = new Propagate {
+                    grid=surface.grid, ticks=ticks, bounds=surface.bounds
+                }.Schedule();
+                parallel = true;
+            }
+
+            Active = false;
+            if (first==null) return;
+            if (parallel) JobHandle.ScheduleBatchedJobs();
+            Grid.Advance(ref first.grid,ticks);
+            Active = first.grid.Active;
+            if (!parallel) return;
+            foreach (var surface in surfaces)
+            {
+                if (surface==first || !surface.grid.Active) continue;
+                surface.job.Complete();
+                surface.grid.Bounds = surface.bounds.Value;
+                Active |= surface.grid.Active;
+            }
+        }
+
         public void Advance(float dt,Vector3 focus)
         {
             if (!Active && !basin.Drawing) return;
             remainder += dt;
-            while (remainder>=Step)
-            {
-                remainder -= Step;
-                Active = false;
-                foreach (var surface in surfaces)
-                {
-                    if (!surface.grid.Active) continue;
-                    Grid.Advance(ref surface.grid);
-                    Active |= surface.grid.Active;
-                }
-            }
+            // The shader uses the world origin of the last published image.
+            // No need to clear, assemble or upload it twice between wave ticks.
+            if (remainder<Step && basin.Drawing) return;
+            int ticks = 0;
+            while (remainder>=Step) { remainder -= Step; ticks++; }
+            if (ticks>0) StepWaves(ticks);
             bool draw = false;
             basin.Follow(focus);
             foreach (var surface in surfaces)

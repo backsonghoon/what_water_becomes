@@ -1,3 +1,4 @@
+using Unity.Collections;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -7,6 +8,7 @@ namespace WhatWaterBecomes
     internal sealed class Runoff
     {
         RunoffGrid grid;
+        NativeList<RunoffGrid.Flux> plans;
         readonly RunoffSurface surface;
         readonly RaycastHit[] hits = new RaycastHit[8];
         float elapsed, sprayDistance, rippleDelay, splashDelay;
@@ -16,7 +18,8 @@ namespace WhatWaterBecomes
         public Runoff(ValleyRiver owner,RunoffGrid ground)
         {
             grid = ground;
-            surface = new RunoffSurface(owner);
+            plans = new NativeList<RunoffGrid.Flux>(grid.water.Capacity,Allocator.Persistent);
+            surface = new RunoffSurface(owner,grid.floor.Length);
         }
 
         public void Pour(Vector3 p,Vector3 normal,Vector3 velocity,double volume,float radius)
@@ -137,10 +140,11 @@ namespace WhatWaterBecomes
         public void Advance(float dt,Vector3 observer,WaterWake wake)
         {
             elapsed += dt;
+            bool stepped = elapsed>=RunoffGrid.Step;
             while (elapsed>=RunoffGrid.Step)
             {
                 elapsed -= RunoffGrid.Step;
-                RunoffGrid.Advance(ref grid);
+                RunoffGrid.Advance(ref grid,ref plans);
             }
             rippleDelay -= dt;
             if (rippleDelay<=0 && grid.arrivals.Length>0)
@@ -157,12 +161,16 @@ namespace WhatWaterBecomes
                 // next one catches it. Mass transfer runs on every step.
                 rippleDelay = .53f;
             }
-            surface.Draw(ref grid,wake.Terrain,observer);
+            if (stepped) surface.Prepare(ref grid,observer);
         }
+
+        public void Shape(in WaterTerrain lake) => surface.Shape(ref grid,lake);
+        public void Publish() => surface.Publish(ref grid);
 
         public void Dispose()
         {
             surface.Dispose();
+            if (plans.IsCreated) plans.Dispose();
             grid.Dispose();
         }
     }

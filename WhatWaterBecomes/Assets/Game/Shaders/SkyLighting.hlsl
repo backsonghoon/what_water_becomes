@@ -82,6 +82,12 @@ float3 lightField(float3 d)
     return airLight(d)*lerp(float3(.012,.033,.065),float3(1.2,1.48,1.77),light);
 }
 
+// The mobile and Web pipelines do not copy opaque colour. Keep both
+// the character and the ground water on the same background path.
+#if !defined(SHADER_API_MOBILE) && !defined(UNITY_PLATFORM_WEBGL) && !defined(SHADER_API_WEBGPU)
+    #define WWB_SCENE_COLOR
+#endif
+
 // Optical coefficients of the unshaped water drop. The wake, fragments
 // and coating on a wall share its medium. Only the path length varies.
 static const float3 WaterScatter = float3(.0006,.0045,.008);

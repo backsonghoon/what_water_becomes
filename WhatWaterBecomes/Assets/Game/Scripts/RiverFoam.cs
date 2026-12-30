@@ -12,8 +12,8 @@ namespace WhatWaterBecomes
     [BurstCompile]
     internal sealed class RiverFoam : System.IDisposable
     {
-        const int Count = 1920;
-        const int Segments = 4;
+        const int Count = 864;
+        const int Segments = 3;
         const int Points = (Segments+1)*2, Indices = Segments*6;
         struct Trace
         {

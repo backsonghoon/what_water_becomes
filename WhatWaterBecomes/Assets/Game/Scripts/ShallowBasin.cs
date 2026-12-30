@@ -13,9 +13,9 @@ namespace WhatWaterBecomes
         // Keep a wave visible out beyond the runoff from an entire slope.
         // On handhelds reduce the upload area at the same physical spacing.
 #if UNITY_STANDALONE
-        public const int Resolution = 640;
+        public const int Resolution = 512;
 #else
-        public const int Resolution = 480;
+        public const int Resolution = 384;
 #endif
         const float Cell = WaterTerrain.Cell;
         static readonly int State = Shader.PropertyToID("_BasinState");

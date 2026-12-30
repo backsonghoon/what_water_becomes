@@ -16,11 +16,11 @@ namespace WhatWaterBecomes
         // Each large bead sheds one more drop. Reserve the small mesh for
         // every bead first, then spend spare 16-bit indices on bigger ones.
         const int MaxSheets = 88, MaxDrops = 2400, WideSheetRows = 19;
-        internal const int DashDensity = 2;
+        internal const int DashDensity = 1;
         const int SprayFragments = 1024;
-        const int SmallSides = 6, LargeSides = 12;
+        const int SmallSides = 6, LargeSides = 8;
         const int SmallVerts = 2+2*SmallSides, LargeVerts = 2+3*LargeSides;
-        const int BulbRows = 8, BulbSides = 16, BulbVerts = 2+BulbRows*BulbSides;
+        const int BulbRows = 6, BulbSides = 12, BulbVerts = 2+BulbRows*BulbSides;
         const int MaxVertices = 65534;
         struct Sheet
         {
@@ -84,7 +84,7 @@ namespace WhatWaterBecomes
             public Flight flight;
             public Plane barrier;
             public int spentMist;
-            public bool HasMist => fall<=0 && radius>=.022f && velocity.sqrMagnitude>=8;
+            public bool HasMist => fall<=0 && radius>=.045f && velocity.sqrMagnitude>=14;
             public bool Fine => !settle && (mistScale>0 || radius<=.065f);
         }
         // Two material points leave the crest with different velocities.
@@ -116,7 +116,7 @@ namespace WhatWaterBecomes
         public LiquidSurface.Landing Landing { get; private set; }
         public WaterJet JetStream { get; private set; }
         // Keep space for a landing or a spin during prolonged spraying.
-        internal float JetDetail => 1-.84f*Ease(910,2090,dropCount);
+        internal float JetDetail => .55f*(1-.8f*Ease(460,1200,dropCount));
         // A reversing dash can break the jet and both arm trails at once.
         // Leave the dash its own share of the fine spray on those frames.
         bool CanSplitJet => fragmentCount<SprayFragments/3;

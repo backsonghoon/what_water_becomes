@@ -1,5 +1,6 @@
 using Unity.Burst;
 using Unity.Collections;
+using Unity.Jobs;
 using Unity.Mathematics;
 using UnityEngine;
 
@@ -353,14 +354,13 @@ namespace WhatWaterBecomes
                 water.Add(new Column { key=k });
                 address[k] = slot = water.Length;
             }
-            var c = water[slot-1];
+            ref var c = ref water.ElementAt(slot-1);
             double h = volume/(dx*dx);
             c.change += h;
             c.momentum += (float)h*velocity;
             c.received += (float)h;
             float part = (float)(h/(c.received+c.depth));
             c.foam = math.max(c.foam,air*math.min(1,part*3));
-            water[slot-1] = c;
         }
 
         // Spread a finite discharge over the footprint of the incoming jet.
@@ -419,13 +419,27 @@ namespace WhatWaterBecomes
             if (sum==0) grid.Receive(center,volume,v.xz,1);
         }
 
-        // Opposite cells compute the same signed pressure step on a face.
-        // Keep the positive part on the donor only. Subtract exactly the
-        // volume delivered to the other column, a waterfall or a river node.
-        void Transport(int i)
+        // Pressure only depends on the state at the start of the tick. Plan
+        // the four faces together without touching the receiving columns.
+        public struct Flux
+        {
+            public float4 outgoing, share;
+            public float travel, curvature;
+        }
+
+        [BurstCompile]
+        struct PlanFlux : IJobParallelFor
+        {
+            [ReadOnly] public RunoffGrid grid;
+            [WriteOnly] public NativeArray<Flux> plans;
+
+            public void Execute(int i) => plans[i] = grid.Plan(i);
+        }
+
+        Flux Plan(int i)
         {
             var c = water[i];
-            if (c.depth<=0) return;
+            if (c.depth<=0) return default;
             int k = c.key;
             float h = (float)c.depth;
             float4 outgoing = 0;
@@ -489,19 +503,30 @@ namespace WhatWaterBecomes
                 factor = 1;
             }
             else c.travel = 0;
+            return new Flux { outgoing=outgoing, share=share*factor, travel=c.travel, curvature=curvature };
+        }
+
+        // Commit in list order. Receive may create a new wet column, or
+        // collect several transfers into one lake inlet in the same tick.
+        void Transport(int i,in Flux plan)
+        {
+            var c = water[i];
+            if (c.depth<=0) return;
+            int k = c.key;
+            int4 keys = k+new int4(-1,1,-width,width);
             double remaining = c.depth;
             for (int j=0;j<4;j++)
             {
-                if (share[j]<=0) continue;
+                if (plan.share[j]<=0) continue;
                 int to = keys[j];
-                double amount = math.min(remaining,c.depth*(share[j]*factor));
+                double amount = math.min(remaining,c.depth*plan.share[j]);
                 remaining -= amount;
                 float drop = floor[k]-floor[to]-Depth(to);
                 float2 dir = new float2(j==0?-1:j==1?1:0,j==2?-1:j==3?1:0);
                 // Crossing an x face also carries the z component of
                 // momentum, and vice versa. Retain diagonal flow on a slope.
                 float2 tangent = c.Velocity-dir*math.dot(c.Velocity,dir);
-                float2 flow = dir*outgoing[j]+tangent*.84f;
+                float2 flow = dir*plan.outgoing[j]+tangent*.84f;
                 if (drop>.08f && Lip(k,to))
                 {
                     var start = Point(k);
@@ -514,14 +539,15 @@ namespace WhatWaterBecomes
             // Receive can grow the list and can have updated this column
             // through earlier neighbours. Do not keep a ref across it.
             c.change -= c.depth-remaining;
-            c.next = outgoing;
-            c.rate += Step*Gravity*curvature/(dx*dx);
+            c.next = plan.outgoing;
+            c.travel = plan.travel;
+            c.rate += Step*Gravity*plan.curvature/(dx*dx);
             water[i] = c;
         }
 
         void Settle(int i)
         {
-            var c = water[i];
+            ref var c = ref water.ElementAt(i);
             double next = c.depth+c.change;
             if (next<=0)
             {
@@ -552,7 +578,6 @@ namespace WhatWaterBecomes
             c.push = c.momentum = 0;
             c.received = c.pressure = 0;
             c.next = 0;
-            water[i] = c;
         }
 
         // Broad-crested spill across a wet/dry face. Transfer only real
@@ -578,7 +603,7 @@ namespace WhatWaterBecomes
         }
 
         [BurstCompile]
-        public static void Advance(ref RunoffGrid grid)
+        static void Prepare(ref RunoffGrid grid)
         {
             for (int i=grid.falls.Length-1;i>=0;i--)
             {
@@ -593,9 +618,26 @@ namespace WhatWaterBecomes
             }
             grid.Overtop();
             grid.Displace();
-            int count = grid.water.Length;
-            for (int i=0;i<count;i++) grid.Transport(i);
+        }
+
+        [BurstCompile]
+        static void Apply(ref RunoffGrid grid,in NativeArray<Flux> plans)
+        {
+            for (int i=0;i<plans.Length;i++) grid.Transport(i,plans[i]);
             for (int i=grid.water.Length-1;i>=0;i--) grid.Settle(i);
+        }
+
+        public static void Advance(ref RunoffGrid grid,ref NativeList<Flux> scratch)
+        {
+            Prepare(ref grid);
+            int count = grid.water.Length;
+            if (count==0) return;
+            scratch.ResizeUninitialized(count);
+            var plans = scratch.AsArray();
+            var job = new PlanFlux { grid=grid, plans=plans };
+            if (count<1024) job.Run(count);
+            else job.Schedule(count,128).Complete();
+            Apply(ref grid,plans);
         }
 
         public void Dispose()

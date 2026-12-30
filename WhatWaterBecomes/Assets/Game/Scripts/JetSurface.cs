@@ -8,12 +8,12 @@ namespace WhatWaterBecomes
     // One world-space mesh for the stream and its surface impacts.
     internal sealed class JetSurface
     {
-        const int Sides = 24, Cap = 8;
+        const int Sides = 16, Cap = 6;
         const int Folds = 8, FoldSides = 8;
         const float FoldPhase = 2.4f;
         const int FirstFilmRow = 2, MinFilmRows = 7;
-        const int Across = 56, Down = 24, Rings = 10;
-        const int Plumes = 18, Width = 32, Height = 9;
+        const int Across = 40, Down = 16, Rings = 8;
+        const int Plumes = 18, Width = 24, Height = 7;
         // A single detached slice needs two short caps. Longer spans
         // share that budget and the main stream gets a full rounded nose.
         const int Capacity = JetFlight.Capacity*(5*Sides+2)+2*Cap*Sides
