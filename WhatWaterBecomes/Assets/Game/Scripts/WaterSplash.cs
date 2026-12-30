@@ -73,7 +73,7 @@ namespace WhatWaterBecomes
             public float age, life, radius, stretch;
             public float air, mistScale;
             public float fall; // half the launch gravity for ballistic spray
-            public bool settle, released, swept, skip;
+            public bool settle, released, swept, skip, dashLobe;
             public Flight flight;
             public Plane barrier;
             public int spentMist;
@@ -85,10 +85,11 @@ namespace WhatWaterBecomes
         struct Strand
         {
             public Vector3 root, baseSpeed, tipSpeed, bow, tailOffset;
-            public float radius, age, life, floor, seed, cut;
+            public float radius, age, life, floor, seed, cut, rearRadius;
             public Vector3 releaseOffset;
             public Plane barrier;
             public int pieces;
+            public bool JoinsDrops => rearRadius>0;
         }
         // These small drops never spawn satellites or take a landing,
         // spin or wall splash out of the shared drop budget.
@@ -431,6 +432,7 @@ namespace WhatWaterBecomes
                 float bend = s.pieces>1 ? .21f : .36f;
                 curl = Vector3.ClampMagnitude(Vector3.ProjectOnPlane(s.bow,axis),bend*length)*open;
                 wiggle = Mathf.Min(.042f*open,(s.pieces>1 ? .032f : .068f)*length);
+                if (s.JoinsDrops) wiggle *= .45f;
                 phase = s.seed-6*t;
                 floor = s.floor+.016f;
             }
@@ -777,6 +779,7 @@ namespace WhatWaterBecomes
             sprayIndex = 0;
             sprayAngle = Range(0,2*Mathf.PI);
             dashBraking = false;
+            BeginDashStreams();
         }
 
         // The moving shoulders keep shedding water after the big jets
@@ -787,6 +790,7 @@ namespace WhatWaterBecomes
             var side = Vector3.Cross(dashBack,Vector3.up);
             float end = dt-Mathf.Max(0,recovery-WaterPlayer.DashSettleTime);
             if (sprayIndex==0) DashBurst(dashCenter,dashFloor,dt,false);
+            if (!dashBraking) ShedDashStreams(center,side,dt,recovery);
             if (recovery>=0 && !dashBraking)
             {
                 dashBraking = true;
@@ -828,15 +832,11 @@ namespace WhatWaterBecomes
                     Fling(origin,stem,kick,ground,Range(.084f,.14f)*fade,age,launch ? .62f : .86f,releaseOffset:origin-source);
                     if (burst>.42f) Scatter(origin,kick,ground,age,6,origin-source);
                 }
-                else if (exit<-.024f && sprayIndex%4==2 && dropCount<1100)
-                {
-                    // Stagger more spin shards along the actual dash path.
-                    var arm = (side*dir.x+dashBack*dir.y)*.76f;
-                    CastSpin(source+arm+Vector3.up*Range(-.26f,.45f),arm,-dashBack*2.1f,ground,age,Range(.2f,1));
-                }
                 else Drip(origin,kick,ground,Range(.044f,.089f)*fade,-age,2-.97f*brake,origin-source);
-                // Spend some of the fine trail budget on the two radial bursts.
+                // Keep the radial bursts, but let the long streams carry the
+                // silhouette between takeoff and braking.
                 float interval = Mathf.Lerp(.0056f,.022f,1-fade)+.003f*brake-.0037f*burst;
+                if (exit<-.055f && !launch) interval *= 1.65f;
                 interval *= 1+1.6f*SprayLoad;
                 nextSpray += exit<0 ? interval/DashDensity : interval;
             }
@@ -2307,7 +2307,8 @@ namespace WhatWaterBecomes
                     if (d.fall>0) ratio = 1+pull+.021f*speed;
                     else if (d.released) ratio *= 1+.74f*Ease(0,.053f,d.age)*(1-Ease(.11f,.37f,d.age));
                     int first = pointCount;
-                    Bead(center,axis,r,ratio,full,round,d.released);
+                    float fold = d.dashLobe ? 1-Ease(.063f,.218f,d.age) : 0;
+                    Bead(center,axis,r,ratio,full,round,d.released,fold);
                     Confine(first,d.barrier);
                 }
 
@@ -2355,7 +2356,11 @@ namespace WhatWaterBecomes
                 float gap = split ? .47f*Ease(s.cut,.91f,t) : 0;
                 float pinch = breaking ? Ease(s.cut,.93f,t) : Ease(.43f,1,t);
                 float radius = 1.18f*s.radius*path.open*(1-pinch);
-                float limit = breaking ? .56f*path.span.magnitude*(1-2*gap)/s.pieces : 0;
+                // The volume in a lengthening bridge feeds a thinner waist.
+                float length = path.span.magnitude;
+                float stretch = s.JoinsDrops ? Mathf.Sqrt(Mathf.Min(1,s.tailOffset.magnitude/length))*Ease(0,.012f,s.age) : 1;
+                float waist = s.JoinsDrops ? Mathf.Lerp(.04f,.72f,Ease(.12f,s.cut,t)) : 0;
+                float limit = breaking ? .56f*length*(1-2*gap)/s.pieces : 0;
                 int start = pointCount;
                 for (int k=0; k<parts; k++)
                 {
@@ -2372,7 +2377,13 @@ namespace WhatWaterBecomes
                             var up = Vector3.Cross(path.side,tangent).normalized;
                             float bow = 4*u*(1-u);
                             float cap = Mathf.Sqrt(Mathf.Clamp01(3.3f*bow));
-                            float r = radius*cap*(.91f-.56f*bow+.24f*bead*bead)*(1-.76f*pinch*bow);
+                            float r;
+                            if (s.JoinsDrops)
+                            {
+                                float girth = Mathf.Lerp(s.rearRadius,s.radius,u)*stretch;
+                                r = girth*cap*(1-waist*bow)*(1.16f+.24f*bead);
+                            }
+                            else r = radius*cap*(.91f-.56f*bow+.24f*bead*bead)*(1-.76f*pinch*bow);
                             if (close>0)
                             {
                                 // Before the cut each seam narrows to a point.
@@ -2387,7 +2398,8 @@ namespace WhatWaterBecomes
                     Connect(first,rows,Sides);
                 }
                 Confine(start,s.barrier);
-                for (int j=start; j<pointCount; j++) uv[uvCount++] = Vector2.right;
+                var label = new Vector2(1,s.JoinsDrops ? .14f+.22f*pinch : 0);
+                for (int j=start; j<pointCount; j++) uv[uvCount++] = label;
             }
 
             // Walk out to the rim and back along the wall to close the sheet.
@@ -2548,7 +2560,8 @@ namespace WhatWaterBecomes
                 while (uvCount<pointCount) uv[uvCount++] = Vector2.one;
             }
 
-            void Bead(Vector3 center, Vector3 direction, float r, float ratio, bool full, bool round=false, bool torn=false)
+            void Bead(Vector3 center, Vector3 direction, float r, float ratio, bool full, bool round,
+                      bool torn, float fold)
             {
                 float vertical = torn ? .99999f : .93f;
                 Vector3 a = Vector3.Cross(direction,Mathf.Abs(direction.y)<vertical ? Vector3.up : Vector3.right).normalized;
@@ -2562,18 +2575,20 @@ namespace WhatWaterBecomes
                     // Large globules have a soft neck, not the angular profile
                     // used for sub-pixel spray. Preserve the volume as they taper.
                     float taper = Mathf.Min(.43f,.21f*(ratio-1));
+                    float weight = torn ? 1 : fold;
                     for (int i=1; i<=BulbRows; i++)
                     {
                         float angle = Mathf.PI*i/(BulbRows+1);
                         float y = -Mathf.Cos(angle);
                         float width = r*Mathf.Sin(angle)*(1+y*taper);
-                        if (torn)
+                        if (weight>0)
                         {
                             // Broad, twisting films pinch off as the jet breaks.
-                            // Use the same lighting as the other breaking sheets.
+                            // A dash lobe relaxes into a round drop after the cut.
                             float sway = Mathf.Sin(3.5f*angle+17*r);
-                            var offset = b*(width*(.36f*sway+.32f*y));
-                            Ring(center+axis*y+offset,a*(width*(1.29f+.32f*sway)),b*(.69f*width),bulbRing);
+                            var offset = b*(width*weight*(.36f*sway+.32f*y));
+                            Ring(center+axis*y+offset,a*(width*(1+weight*(.29f+.32f*sway))),
+                                 b*(width*(1-.31f*weight)),bulbRing);
                         }
                         else Ring(center+axis*y,a*width,b*width,bulbRing);
                     }

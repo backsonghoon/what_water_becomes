@@ -377,7 +377,9 @@ namespace WhatWaterBecomes
             int index = segment.index;
             if (segment.path==Path.Bead)
             {
-                if (wall) drops[index].barrier = new Plane(hit.normal,hit.point+.004f*hit.normal);
+                ref var bead = ref drops[index];
+                if (wall || (bead.dashLobe && bead.barrier.normal==Vector3.zero))
+                    bead.barrier = new Plane(hit.normal,hit.point+.004f*hit.normal);
                 return;
             }
             if (segment.path==Path.Sheet)
@@ -390,8 +392,9 @@ namespace WhatWaterBecomes
             }
             if (segment.path==Path.Strand)
             {
-                if (!wall) return;
                 var strand = sweeps.strands[index];
+                // A low, stretched bridge can skim the slope before its ends land.
+                if (!wall && (!strand.JoinsDrops || strand.barrier.normal!=Vector3.zero)) return;
                 strand.barrier = new Plane(hit.normal,hit.point+.009f*hit.normal);
                 sweeps.strands[index] = strand;
                 return;

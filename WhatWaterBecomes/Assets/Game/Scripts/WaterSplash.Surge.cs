@@ -167,6 +167,110 @@ namespace WhatWaterBecomes
             SurfaceSheets(ground,velocity,Vector3.zero,lift/TakeoffLift,age,true);
         }
 
+        // A thick core and two lighter rims peel away at different rates.
+        // These are just emission cursors. Once emitted, both the drops and
+        // the necks between them fly in world space, even on a reversal.
+        struct DashStream
+        {
+            public float next, side, lift;
+            public Drop last;
+        }
+        readonly DashStream[] dashStreams = new DashStream[3];
+
+        void BeginDashStreams()
+        {
+            float sign = random.Next(2)==0 ? 1 : -1;
+            dashStreams[0] = new DashStream { next=.35f, lift=Range(1.2f,2.1f) };
+            dashStreams[1] = new DashStream { next=Range(.7f,1.6f), side=sign, lift=Range(5.4f,7.2f) };
+            dashStreams[2] = new DashStream { next=Range(1.3f,2.6f), side=-sign, lift=Range(-.8f,1.1f) };
+        }
+
+        // Sample distance actually covered, including a short step into a
+        // wall. At low frame rates several parcels can leave in one update.
+        void ShedDashStreams(Vector3 center, Vector3 right, float dt, float recovery)
+        {
+            float duration = dt-Mathf.Max(0,recovery);
+            float distance = Vector3.Dot(dashCenter-center,dashBack);
+            if (duration<=0 || draining) return;
+            float speed = distance/duration;
+            // The supply dwindles as the body brakes and gathers back up.
+            float feed = (.92f+.21f*dashVolume)*Mathf.Lerp(.67f,1,Ease(10,38,speed));
+            float rise = Mathf.Clamp(.19f*(center.y-dashCenter.y)/duration,-1.7f,1.7f);
+            for (int i=0; i<dashStreams.Length; i++)
+            {
+                ref var stream = ref dashStreams[i];
+                bool core = i==0;
+                if (speed<10 || dropCount>=MaxDrops || (!core && SprayLoad>.83f))
+                {
+                    stream.last = default;
+                    continue;
+                }
+                stream.last.age += dt;
+                while (stream.next<=distance && dropCount<MaxDrops)
+                {
+                    float u = stream.next/distance;
+                    // A fuller bulge draws water from a longer stretch.
+                    float size = Range(0,1);
+                    stream.next += (core ? 1.08f : .78f)+.86f*size;
+                    var source = Vector3.Lerp(dashCenter,center,u);
+                    float age = dt-u*duration;
+                    float drift = Range(-1,1);
+                    var offset = dashBack*.65f+right*(.51f*stream.side+.13f*drift)
+                               + Vector3.up*(Range(-.11f,.19f)+.076f*stream.lift);
+                    var p = source+offset;
+                    float floor = Wake.Terrain.Height(p);
+                    if (p.y<=floor) { stream.last = default; continue; }
+                    float carry = Mathf.Min(core ? 12 : 9,speed*.26f)*(.79f+.36f*size);
+                    var v = -dashBack*carry+right*(stream.side*Range(4.1f,7.4f)+2.17f*drift)
+                          + Vector3.up*(stream.lift+rise+Range(-1.52f,1.52f));
+                    float radius = (core ? .155f+.186f*size : .087f+.115f*size)*feed;
+                    var bead = new Drop {
+                        origin=p, velocity=v, flight=new Flight(offset), age=age, life=ReturnTime(p,v,floor),
+                        radius=radius, stretch=Range(.82f,1.52f), settle=true, swept=Sweeping, dashLobe=true
+                    };
+                    drops[dropCount++] = bead;
+                    if (stream.last.radius>0) JoinStream(stream.last,bead,floor,core);
+                    stream.last = bead;
+                }
+                // Drop missed samples under load instead of joining across
+                // the skipped section when space becomes available again.
+                if (stream.next<=distance) stream.last = default;
+                else stream.next -= distance;
+            }
+        }
+
+        void JoinStream(in Drop rear, in Drop front, float floor, bool core)
+        {
+            if (strandCount>=strands.Length) return;
+            // Advance the older end to the instant its neighbour left. The
+            // two analytic flights then match the beads at both ends exactly.
+            float lag = rear.age-front.age;
+            var tail = rear.origin+Offset(rear.velocity,lag)-front.origin;
+            float life = Mathf.Min(front.life,rear.life-lag);
+            // Thin rims open first. Thicker connections survive the initial
+            // acceleration, then drain as the faster end pulls away.
+            float width = .5f*(rear.radius+front.radius);
+            life = Mathf.Min(life,(core ? .103f : .061f)+.30f*width+Range(-.015f,.02f));
+            if (life<=.05f || life<=front.age || tail.sqrMagnitude<.04f) return;
+            var link = new Strand {
+                root=front.origin, releaseOffset=front.flight.releaseOffset, tailOffset=tail,
+                baseSpeed=Velocity(rear.velocity,lag), tipSpeed=front.velocity,
+                floor=Mathf.Min(floor,Wake.Terrain.Height(rear.origin)), age=front.age, life=life,
+                radius=front.radius, rearRadius=rear.radius, seed=Range(0,2*Mathf.PI),
+                bow=Vector3.Cross(dashBack,Vector3.up)*Range(-.12f,.12f)+Vector3.up*Range(-.12f,.15f),
+                pieces=2, cut=Range(.54f,.7f)
+            };
+            strands[strandCount++] = link;
+            // As the ends recoil, a small satellite escapes from the waist.
+            float split = link.life*link.cut;
+            var path = new StrandPath(link,link.cut);
+            var point = path.Sample(.5f,out _,out _);
+            var carry = Velocity(.5f*(link.baseSpeed+link.tipSpeed),split);
+            var slip = path.side*Range(-1.8f,1.8f)+Vector3.up*Range(-1.3f,1.4f);
+            Drip(point,carry+slip,link.floor,link.radius*Range(.23f,.39f),split-front.age,
+                 1.36f,point-link.root+link.releaseOffset);
+        }
+
         // Use the spin's actual ejection and breakup, without starting a
         // turn. Sample a jittered ring at the radius of the torso.
         void DashBurst(Vector3 center, float floor, float age, bool braking)

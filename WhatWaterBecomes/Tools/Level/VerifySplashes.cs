@@ -47,6 +47,7 @@ public static class VerifySplashes
         bool done = false, jumped = false, landed = false, dashed = false, splashSound = false;
         float peak = 0, hollow = 0, left = 0, right = 0, clearance = 10, speed = 0;
         int steps = 0, beads = 0, samples = 0, maxVerts = 0;
+        int connected = 0, splitting = 0;
         float contactAge = 0;
         var falls = new float[3];
         var marks = new int[3];
@@ -104,6 +105,26 @@ public static class VerifySplashes
                     samples++;
                 }
             }
+        }
+
+        void SampleDash()
+        {
+            // Count only the moving bridges between successive drops. The
+            // launch ring and the braking burst also emit ordinary strands.
+            var strands = (Array)Field(spray,"strands");
+            int count = (int)Field(spray,"strandCount");
+            int intact = 0, split = 0;
+            for (int i=0;i<count;i++)
+            {
+                var s = strands.GetValue(i);
+                if (!(bool)Property(s,"JoinsDrops")) continue;
+                float t = (float)Field(s,"age")/(float)Field(s,"life");
+                if (t<=0 || t>=.93f) continue;
+                if (t<(float)Field(s,"cut")) intact++;
+                else split++;
+            }
+            connected = Mathf.Max(connected,intact);
+            splitting = Mathf.Max(splitting,split);
         }
 
         void CheckRest()
@@ -187,6 +208,7 @@ public static class VerifySplashes
                 jumped |= player.JumpProgress>=0 && player.JumpProgress<1;
                 landed |= jumped && landing.enabled;
                 dashed |= (bool)Property(player,"DashStarted");
+                if (frame>6*fps && frame<=7*fps) SampleDash();
                 if (frame>0 && frame%Mathf.Max(1,fps/5)==0) SampleWave(frame<3*fps);
 
                 // Flat ground, a vertical wall, then a natural downhill slope.
@@ -235,6 +257,7 @@ public static class VerifySplashes
             if (failure!=null) throw failure;
             Check(done,"Replay timed out at "+frame);
             string result = $"{fps} Hz, speed {speed:F2}, footfalls {steps}, audio {splashSound}, beads {beads}, "+
+                $"peak intact/splitting dash bridges {connected}/{splitting}, "+
                 $"jump/land/dash {jumped}/{landed}/{dashed}, wake L/R {left:F3}/{right:F3}, "+
                 $"wave {hollow:F3}..{peak:F3}, min offset {clearance:F4} m ({samples} points, peak {maxVerts} verts)";
             for (int i=0;i<3;i++)
@@ -242,6 +265,7 @@ public static class VerifySplashes
                           $"fade {delays[i]:F3} s, oldest {tails[i]:P1}";
             Check(speed>6.8f && steps>=3 && beads>0 && jumped && landed && dashed,
                   "Missing locomotion or spray. "+result);
+            Check(connected>=3 && splitting>0,"Missing dash stream or breakup. "+result);
             Check(left>.012f && right>.012f && peak>.025f && hollow<-.005f &&
                   samples>500 && Mathf.Abs(clearance-.011f)<.003f,"Missing or detached waves. "+result);
             Check(falls[0]<.055f && falls[1]>2 && falls[2]>.15f && runs[1]>0 && runs[2]>0,
