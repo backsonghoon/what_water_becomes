@@ -15,6 +15,7 @@ namespace WhatWaterBecomes
         float aperture, strain, age;
         float sprayCount, mouthCount, mouthAngle;
         Collider target;
+        bool hittingWater;
         Vector3 nozzle = new Vector3(0,1.08f,RestDepth);
         public bool Firing { get; private set; }
         public float Open => Mathf.SmoothStep(0,1,(aperture-.14f)/.86f);
@@ -45,6 +46,7 @@ namespace WhatWaterBecomes
             flight.Detach();
             Firing = false;
             target = null;
+            hittingWater = false;
         }
 
         public void Stop()
@@ -138,7 +140,9 @@ namespace WhatWaterBecomes
                 Shed((sprayCount-1)/rate);
 
             var collider = flight.Hit.collider;
-            if (collider) surface.Strike(dt,target!=collider);
+            if (flight.WetHit) surface.Strike(dt,!hittingWater);
+            else if (collider) surface.Strike(dt,hittingWater || target!=collider);
+            hittingWater = flight.WetHit;
             target = collider;
         }
 
@@ -183,7 +187,7 @@ namespace WhatWaterBecomes
         void Shed(float elapsed)
         {
             if (flight.Count<3) return;
-            bool end = !flight.Hit.collider && spray.Range(0,1)<.32f;
+            bool end = !flight.WetHit && !flight.Hit.collider && spray.Range(0,1)<.32f;
             float u = end ? spray.Range(.86f,1) : spray.Range(0,1);
             ref var row = ref flight.rows[2+Mathf.RoundToInt(u*(flight.Count-3))];
             float a = spray.Range(0,2*Mathf.PI);

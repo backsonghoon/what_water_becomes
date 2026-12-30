@@ -5,12 +5,18 @@ using Unity.Mathematics;
 
 namespace WhatWaterBecomes
 {
-    // A moving texture window, never a moving mesh. The river owns the
-    // scene renderer and keeps flowing with or without an active wake.
+    // The texture follows the observer. Wake coordinates stay fixed in
+    // the valley even when a smaller or larger part is visible.
     [BurstCompile]
     internal sealed class ShallowBasin
     {
-        public const int Resolution = 352;
+        // Keep a wave visible out beyond the runoff from an entire slope.
+        // On handhelds reduce the upload area at the same physical spacing.
+#if UNITY_STANDALONE
+        public const int Resolution = 640;
+#else
+        public const int Resolution = 480;
+#endif
         const float Cell = WaterTerrain.Cell;
         static readonly int State = Shader.PropertyToID("_BasinState");
         static readonly int Window = Shader.PropertyToID("_BasinWindow");

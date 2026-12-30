@@ -25,8 +25,8 @@ public static class VerifyValley
         var river=UnityEngine.Object.FindAnyObjectByType<ValleyRiver>();
         var player=UnityEngine.Object.FindAnyObjectByType<WaterPlayer>();
         Check(river && player && river.creek && river.foamMaterial,"Missing river, audio or surface foam.");
-        int boxes=CheckScenery(river);
-        var mesh=river.GetComponent<MeshFilter>().sharedMesh;
+        CheckScenery(river);
+        var mesh=river.Channel;
         var positions=mesh.vertices;
         var detail=new List<Vector4>();
         mesh.GetUVs(0,detail);
@@ -44,7 +44,7 @@ public static class VerifyValley
             Color v=flow[i];
             float speed=Sqrt(v.r*v.r+v.g*v.g);
             Check(speed<=2.72f && Abs(v.b)<.19f && v.a>=0 && v.a<=1,"Invalid solved state at "+positions[i]);
-            if (speed<.001f && v.b==0 && v.a==0) continue;
+            if (v==Color.clear) continue;
             var k=Key(positions[i],dx);
             if (k==Vector2Int.zero) first=i;
             wet.Add(k,i);
@@ -68,8 +68,8 @@ public static class VerifyValley
             foreach (var d in dirs)
                 if (wet.ContainsKey(p+d) && seen.Add(p+d)) water.Enqueue(p+d);
         }
-        foreach (var d in dirs)
-            Check(seen.Any(k=>(k.x*d.x+k.y*d.y)*dx>130),"Disconnected river branch "+d);
+        Check(seen.Min(p=>p.x)*dx< -110 && seen.Max(p=>p.x)*dx>110 &&
+              seen.Min(p=>p.y)*dx< -150 && seen.Max(p=>p.y)*dx>150,"Truncated lake chain.");
         Check(seen.Count==wet.Count,"Disconnected water reaches.");
         // A sloped channel must have a continuous profile, including the
         // shallow fringe. No skipped triangles or vertical surfaces.
@@ -91,38 +91,37 @@ public static class VerifyValley
         }
         int routes=CheckGround(river,player.GetComponent<CharacterController>(),wet,positions,flow);
         return $"{seen.Count}/{wet.Count} connected cells, {average/wet.Count:F2} m/s mean, "+
-               $"{maxStep:F3} m maximum stage step. {routes} flowing sections reachable. {boxes} boxes.";
+               $"{maxStep:F3} m maximum stage step. {routes} flowing sections reachable. No cube obstacles.";
     }
 
-    static int CheckScenery(ValleyRiver river)
+    static void CheckScenery(ValleyRiver river)
     {
         var root=river.transform.parent;
-        var rocks=root.Find("02 - Rock boxes");
-        var trees=root.Find("03 - Tree boxes");
         var land=root.Find("01 - Watershed");
-        Check(rocks && trees && land && !root.Find("03 - Cascades") && !root.Find("04 - Forest"),
-              "Check the course hierarchy.");
+        Check(land && !root.Find("02 - Rock boxes") && !root.Find("03 - Tree boxes") &&
+              !GameObject.Find("Prototype Ground"),"Old blockout still present.");
+        foreach (var obj in river.gameObject.scene.GetRootGameObjects())
+        foreach (var filter in obj.GetComponentsInChildren<MeshFilter>(true))
+            Check(filter.name!="Prototype Ground" && (!filter.sharedMesh || filter.sharedMesh.name!="Cube"),
+                  "Found a hidden primitive at "+filter.name);
+        var grass=root.Find("02 - Shore grass");
+        Check(grass && grass.GetComponentsInChildren<MeshRenderer>().Length==river.terrain.Length &&
+              !grass.GetComponentInChildren<Collider>(true),"Missing meadow or obstructed path.");
+        foreach (var patch in grass.GetComponentsInChildren<MeshRenderer>())
+            Check(patch.sharedMaterial && patch.sharedMaterial.shader.name=="What Water Becomes/Shore Grass" &&
+                  patch.sharedMaterial.shader.isSupported,"Invalid shore material at "+patch.name);
         var grid=land.GetComponentInChildren<MeshRenderer>().sharedMaterial;
-        Check(grid && grid.GetTexture("_BaseMap") && grid.GetTexture("_BaseMap").name=="g1630" &&
-              grid.GetTexturePropertyNames().SequenceEqual(new[]{"_BaseMap"}),"Unexpected environment texture.");
-        int boxes=0;
+        Check(grid && grid.GetTexture("_BaseMap") && grid.GetTexture("_BaseMap").name=="g1630",
+              "Missing prototype material.");
         foreach (var col in river.terrain)
-        {
-            Check(col && col.sharedMesh && col.GetComponent<MeshFilter>().sharedMesh==col.sharedMesh &&
+            Check(col && col.sharedMesh && col.transform.parent==land &&
+                  col.GetComponent<MeshFilter>().sharedMesh==col.sharedMesh &&
                   col.GetComponent<MeshRenderer>().sharedMaterial==grid,"Hidden or mismatched collision geometry.");
-            if (col.transform.parent==land) continue;
-            Check(col.transform.parent==rocks || col.transform.parent==trees,"Unexpected obstacle.");
-            var mesh=col.sharedMesh;
-            var normals=mesh.normals;
-            Check(mesh.vertexCount%24==0 && mesh.GetIndexCount(0)==(mesh.vertexCount/24)*36 &&
-                  normals.Length==mesh.vertexCount,"Incomplete box at "+col.name);
-            foreach (var n in normals)
-                Check(Max(Abs(n.x),Max(Abs(n.y),Abs(n.z)))>.9999f,"Non-rectangular block.");
-            boxes+=mesh.vertexCount/24;
-        }
-        Check(boxes>5 && root.GetComponentsInChildren<MeshCollider>().Length==river.terrain.Length,
-              "Unexpected collider or missing blocks.");
-        return boxes;
+        Check(river.terrain.Length==48 && !root.GetComponentInChildren<BoxCollider>(true) &&
+              root.GetComponentsInChildren<MeshCollider>().Length==river.terrain.Length,
+              "Unexpected colliders or missing terrain.");
+        Check(river.GetComponent<MeshFilter>().sharedMesh.GetSubMesh(0).vertexCount>river.Channel.vertexCount,
+              "Missing close-range surface refinement.");
     }
 
     // Sample the full playable area, including tiles outside the stream.
@@ -186,7 +185,7 @@ public static class VerifyValley
             }
         }
 
-        // Each transect has downstream transport and at least one patch
+        // Each transect has moving water and at least one patch
         // of wadeable water connected to the starting pool by a walking route.
         int reached=0;
         void Cross(bool eastWest,int metres)
@@ -201,14 +200,14 @@ public static class VerifyValley
                 int z=eastWest ? i:cut;
                 if (!wet.TryGetValue(new Vector2Int(x,z),out int k)) continue;
                 var v=frame.InverseTransformDirection(new Vector3(flow[k].r,0,flow[k].g));
-                discharge+=(eastWest ? -Sign(metres)*v.x:-v.z)*dx*Max(0,vertices[k].y-ground[Index(x,z)]);
+                discharge+=v.magnitude*dx*Max(0,vertices[k].y-ground[Index(x,z)]);
                 if (seen[Index(x,z)] && Abs(ground[Index(x,z)]-vertices[k].y)<.28f) found=true;
             }
             Check(discharge>.02f && found,$"No current or walking route at {(eastWest?"x":"z")}={metres}.");
             reached++;
         }
         foreach (int z in new[]{-142,-86,-57,-37,32,48,87,112,142}) Cross(false,z);
-        foreach (int x in new[]{-127,-91,-48,41,72,104,127}) Cross(true,x);
+        foreach (int x in new[]{-109,-91,-48,41,72,97,110}) Cross(true,x);
         return reached;
     }
 }

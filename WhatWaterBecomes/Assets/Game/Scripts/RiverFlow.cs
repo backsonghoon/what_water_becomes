@@ -24,8 +24,9 @@ namespace WhatWaterBecomes
         // equation with no recharge, sink or clamp. Depth is in metres.
         NativeArray<double> pulse, exchange;
         NativeArray<float> rise;
-        readonly int wetCount;
-        double mixed;
+        NativeArray<float2> discharge;
+        NativeArray<float> displacement;
+        readonly Transform frame;
         NativeArray<double> inflow;
         NativeArray<float2> momentum;
         public double AddedVolume { get; private set; }
@@ -37,14 +38,14 @@ namespace WhatWaterBecomes
         struct Cell
         {
             public float bed, rest, riffle, seed;
-            public float2 drift;
+            public float2 drift, site;
             public int4 neighbour;
         }
 
         public RiverFlow(ValleyRiver river, WaterTerrain terrain, Vector3[] v, Vector4[] data, ref RunoffGrid ground)
         {
             spacing = river.spacing;
-            var frame = river.transform;
+            frame = river.transform;
             right = new float2(frame.right.x,frame.right.z);
             forward = new float2(frame.forward.x,frame.forward.z);
             int n = v.Length;
@@ -52,6 +53,8 @@ namespace WhatWaterBecomes
             pulse = new NativeArray<double>(n,Allocator.Persistent);
             exchange = new NativeArray<double>(n,Allocator.Persistent);
             inflow = new NativeArray<double>(n,Allocator.Persistent);
+            discharge = new NativeArray<float2>(n,Allocator.Persistent);
+            displacement = new NativeArray<float>(n,Allocator.Persistent);
             current = new NativeArray<float4>(n,Allocator.Persistent);
             state = new NativeArray<float4>(n,Allocator.Persistent);
             change = new NativeArray<float4>(n,Allocator.Persistent);
@@ -73,7 +76,7 @@ namespace WhatWaterBecomes
                 if (h<=0) continue;
                 var drift = new float2(data[i].x,data[i].y);
                 lookup[Key(p)] = i+1;
-                cells[i] = new Cell { bed=p.y-h, rest=h, drift=drift,
+                cells[i] = new Cell { bed=p.y-h, rest=h, drift=drift, site=new float2(p.x,p.z),
                     riffle=data[i].w, seed=p.x*1.53f+p.z*2.51f };
                 state[i] = new float4(h,h*drift.x,h*drift.y,0);
                 current[i] = new float4(right*drift.x+forward*drift.y,0,0);
@@ -105,7 +108,6 @@ namespace WhatWaterBecomes
                 if (cells[i].rest>0)
                 {
                     outlets[i] = i+1;
-                    wetCount++;
                     continue;
                 }
                 int k = Key(v[i]), best = int.MaxValue;
@@ -124,6 +126,7 @@ namespace WhatWaterBecomes
                 }
             }
             momentum = new NativeArray<float2>(n,Allocator.Persistent);
+            ground.lakeDepth = pulse;
             ground.inflow = inflow;
             ground.momentum = momentum;
             RunoffGrid.Connect(ref ground,terrain,drains);
@@ -171,7 +174,7 @@ namespace WhatWaterBecomes
         [BurstCompile(FloatMode=FloatMode.Fast)]
         static void Integrate(in NativeArray<Cell> nodes, ref NativeArray<float4> water,
                               ref NativeArray<float4> delta, ref NativeArray<float4> output,
-                              in float2 right, in float2 forward, float dx, float time, in NativeArray<float> rise)
+                              in float2 right, in float2 forward, float dx, float time)
         {
             float2 x = new float2(1,0), z = new float2(0,1);
             for (int i=0;i<nodes.Length;i++)
@@ -199,11 +202,6 @@ namespace WhatWaterBecomes
                 float h = math.lerp(next.x,c.rest,Step*2.32f);
                 h = math.clamp(h,math.max(.008f,c.rest*.56f),math.min(.238f,c.rest*1.34f));
                 float2 v = next.yz/math.max(.012f,next.x);
-                // Extra hydrostatic head drives the current before drag.
-                int4 adj = c.neighbour;
-                float west = rise[adj.x<0?i:adj.x], east = rise[adj.y<0?i:adj.y];
-                float south = rise[adj.z<0?i:adj.z], north = rise[adj.w<0?i:adj.w];
-                v += new float2(west-east,south-north)*(G*Step/(2*dx));
                 float turbulence = c.riffle;
                 float eddy = math.sin(time*3.7f+c.seed);
                 float2 forcing = c.drift + turbulence*.32f*eddy*new float2(c.drift.y,-c.drift.x);
@@ -218,87 +216,145 @@ namespace WhatWaterBecomes
             }
         }
 
-        // Advect and diffuse the new water down connected reaches only.
-        // Once mixed, retain its volume as a mean rise across the network.
-        // The maximum exported fraction per step is below 0.8 at dx>=.72.
+        // The spring maintains its base discharge. Transport the perturbation
+        // separately so recharge cannot erase a bucket of delivered water.
+        // Each face stores one signed discharge (m²/s). Pressure accelerates
+        // it out of a mound and inertia carries it through equilibrium.
+        // Local negative anomalies mean displaced *existing* water, never
+        // negative total depth. There is no global mixing or height reset.
+        static float Flux(int i,int j,float velocity,ref float old,float dx,
+                          in NativeArray<double> extra,in NativeArray<Cell> nodes,
+                          in NativeArray<float4> water,in NativeArray<float> solid)
+        {
+            if (j<0) return 0;
+            float a = (float)extra[i], b = (float)extra[j];
+            float left = water[i].x+a, right = water[j].x+b;
+            float step = nodes[j].bed-nodes[i].bed;
+            float h = .5f*(math.max(0,left-math.max(0,step))+math.max(0,right+math.min(0,step)));
+            // Limit the explicit wave speed in a deep, continually fed basin.
+            // This bound affects acceleration only, not stored volume.
+            h = math.min(h,.29f*dx*dx/(Step*Step*G));
+            float slope = (a-b+solid[i]-solid[j])/dx;
+            float drag = .95f+.61f*math.abs(old)/math.max(.045f,h);
+            float inertia = (old+Step*G*h*slope)/(1+drag*Step);
+            float transport = velocity*math.max(0,velocity>0?a:b);
+            // At most a quarter of the mobile column can leave on one
+            // face. Four outgoing faces together cannot drain below bed.
+            float limit = .24f*dx/Step;
+            // Only pressure-driven inertia persists. Carrying the spring's
+            // drift or the diffusion flux forward as momentum would add the
+            // same current every tick and pump water into distant banks.
+            float flux = inertia+transport+.17f*(a-b)/dx;
+            float clipped = math.clamp(flux,-math.max(0,right-.006f)*limit,math.max(0,left-.006f)*limit);
+            old = inertia+(clipped-flux);
+            return clipped;
+        }
+
         [BurstCompile]
         static double Transport(in NativeArray<Cell> cells,ref NativeArray<float4> state,
                                 ref NativeArray<double> source,ref NativeArray<float2> momentum,ref NativeArray<double> amount,
                                 ref NativeArray<double> change,ref NativeArray<float> stage,
-                                ref NativeArray<float4> output,ref double mixed,int count,float dx)
+                                ref NativeArray<float4> output,ref NativeArray<float2> faces,
+                                ref NativeArray<float> solid,in float3 foot,in float2 right,in float2 forward,float dx)
         {
             double received = 0;
             double area = dx*dx;
             for (int i=0;i<cells.Length;i++)
             {
+                var c = cells[i];
+                if (c.rest<=0) continue;
+                float4 q = state[i];
+                // The immersed cross section removes space, not water.
+                // Its motion accelerates the columns next to it, and the
+                // hollow refills when the player jumps or moves away.
+                float falloff = math.saturate(1-math.distancesq(c.site,foot.xz)/.81f);
+                float depth = math.max(0,q.x+(float)amount[i]);
+                solid[i] = falloff*.64f*math.clamp(depth+c.bed-foot.y,0,math.min(.35f,depth));
                 if (source[i]<=0) continue;
                 received += source[i];
-                // Transfer momentum into the existing current by the mass
-                // of each stream. Respect the base solver's Courant limit.
-                var q = state[i];
-                float mass = (q.x+stage[i])*(float)area;
+                float mass = depth*(float)area;
                 float2 v = (q.yz*(mass/q.x)+momentum[i])/(mass+(float)source[i]);
                 v *= math.min(1,2.7f*math.rsqrt(math.max(.001f,math.lengthsq(v))));
                 q.yz = v*q.x;
+                q.w = math.min(q.x,q.w+(float)(source[i]/area)*1.9f);
                 state[i] = q;
                 amount[i] += source[i]/area;
                 source[i] = 0;
                 momentum[i] = 0;
             }
-            if (received==0 && mixed==0) return 0;
-            // Use one upwind flux per face. Spring boundary conditions do
-            // not drain the material added by the player at the map edge.
-            const double dispersion = 2.15;
+
             for (int i=0;i<cells.Length;i++)
             {
-                if (cells[i].rest<=0 || amount[i]<=0) continue;
+                if (cells[i].rest<=0) continue;
                 int4 n = cells[i].neighbour;
                 float2 v = state[i].yz/state[i].x;
-                float4 outwards = math.max(0,new float4(-v.x,v.x,-v.y,v.y));
-                for (int j=0;j<4;j++)
+                var f = faces[i];
+                if (n.y>=0)
                 {
-                    if (n[j]<0) continue;
-                    double q = amount[i]*(Step/dx)*(dispersion/dx+outwards[j]);
-                    change[i] -= q;
-                    change[n[j]] += q;
+                    float u = .5f*(v.x+state[n.y].y/state[n.y].x);
+                    double moved = Flux(i,n.y,u,ref f.x,dx,amount,cells,state,solid)*(Step/dx);
+                    change[i] -= moved;
+                    change[n.y] += moved;
                 }
+                if (n.w>=0)
+                {
+                    float u = .5f*(v.y+state[n.w].z/state[n.w].x);
+                    double moved = Flux(i,n.w,u,ref f.y,dx,amount,cells,state,solid)*(Step/dx);
+                    change[i] -= moved;
+                    change[n.w] += moved;
+                }
+                faces[i] = f;
             }
-            const double fraction = Step/5.5;
+
             for (int i=0;i<cells.Length;i++)
             {
                 if (cells[i].rest<=0) continue;
                 double h = amount[i]+change[i];
-                change[i] = 0;
-                double blend = h<1e-9 ? h : h*fraction;
-                mixed += blend;
-                amount[i] = h-blend;
-            }
-            double mean = mixed/math.max(1,count);
-            for (int i=0;i<cells.Length;i++)
-            {
-                if (cells[i].rest<=0) continue;
-                stage[i] = (float)(mean+amount[i]);
+                amount[i] = h;
+                int4 n = cells[i].neighbour;
                 var q = output[i];
-                q.z += stage[i];
-                q.w = math.saturate(q.w+1.4f*(float)amount[i]);
+                float2 incoming = new float2(n.x<0 ? 0:faces[n.x].x,n.z<0 ? 0:faces[n.z].y);
+                float2 surge = (incoming+faces[i])*(.5f/math.max(.05f,state[i].x+(float)h));
+                float2 v = q.xy+right*surge.x+forward*surge.y;
+                q.xy = v*math.min(1,2.7f*math.rsqrt(math.max(.001f,math.lengthsq(v))));
+                q.z += (float)h+solid[i];
+                q.w = math.saturate(state[i].w/state[i].x+1.8f*math.abs((float)change[i]));
                 output[i] = q;
+                stage[i] = q.z;
+                change[i] = 0;
             }
             return received;
         }
 
-        public void Advance(float dt)
+        public void Advance(float dt,WaterPlayer actor)
         {
+            float3 foot = actor && actor.isActiveAndEnabled ?
+                frame.InverseTransformPoint(actor.WaterPoint) : Vector3.up*RunoffGrid.Outside;
             elapsed += Mathf.Min(.15f,dt);
             while (elapsed>=Step)
             {
                 time += Step;
                 elapsed -= Step;
-                Integrate(cells,ref state,ref change,ref current,right,forward,spacing,time,rise);
+                Integrate(cells,ref state,ref change,ref current,right,forward,spacing,time);
                 AddedVolume += Transport(cells,ref state,ref inflow,ref momentum,ref pulse,ref exchange,
-                                         ref rise,ref current,ref mixed,wetCount,spacing);
+                                         ref rise,ref current,ref discharge,ref displacement,foot,right,forward,spacing);
                 dirty = true;
             }
             if (dirty) Upload();
+        }
+
+        // Remove the water in a detached bead now. The flight owns that
+        // volume until the next impact, even when it lands on a dry bank.
+        public double Lift(int node,float radius)
+        {
+            if (cells[node].rest<=0) return 0;
+            double area = spacing*spacing;
+            double available = math.max(0,state[node].x+pulse[node]-.012)*area;
+            double volume = math.min(available*.09,4.188790205*radius*radius*radius);
+            if (volume<=0) return 0;
+            pulse[node] -= volume/area;
+            AddedVolume -= volume;
+            return volume;
         }
 
         // Small return fluxes from spray introduce local momentum and bubbles
@@ -333,6 +389,8 @@ namespace WhatWaterBecomes
         {
             if (inflow.IsCreated) inflow.Dispose();
             if (momentum.IsCreated) momentum.Dispose();
+            if (discharge.IsCreated) discharge.Dispose();
+            if (displacement.IsCreated) displacement.Dispose();
             if (pulse.IsCreated) pulse.Dispose();
             if (exchange.IsCreated) exchange.Dispose();
             if (state.IsCreated) state.Dispose();

@@ -6,7 +6,7 @@ namespace WhatWaterBecomes
     public sealed class WaterPlayer : MonoBehaviour
     {
         [SerializeField] Animator animator;
-        [SerializeField] MeshRenderer ground;
+        [SerializeField] Vector2 fieldSize = new Vector2(265.6f,297.6f);
         public const float BasinDepth = .17f;
         public const float FoundationHeight = -9;
         [SerializeField] MeshRenderer basin;
@@ -40,6 +40,7 @@ namespace WhatWaterBecomes
         static readonly int Jump = Animator.StringToHash("Base Layer.Jump");
         static readonly int CoursePlayer = Shader.PropertyToID("_CoursePlayer");
         CharacterController motor;
+        ValleyRiver river;
         float landingAge;
         Vector3 dashStart, dashTravel, blockedNormal, contactPoint, contactNormal;
         bool queuedDash, tracingDash, againstWall;
@@ -90,7 +91,7 @@ namespace WhatWaterBecomes
                 if (Grounded)
                 {
                     p.y -= motor.skinWidth;
-                    float floor = ground.bounds.max.y;
+                    float floor = FoundationHeight;
                     if (p.y<=floor+.001f) p.y = floor;
                 }
                 return p;
@@ -161,7 +162,7 @@ namespace WhatWaterBecomes
         internal float FilmSupport(float reach)
         {
             if (Grounded) return Support ? Coverage(supportPoint) : 1;
-            float floor = 1-Mathf.SmoothStep(0,1,(SoleY-FieldBounds.max.y)/reach);
+            float floor = 1-Mathf.SmoothStep(0,1,(SoleY-FoundationHeight)/reach);
             if (Physics.SphereCast(LowerCap,motor.radius,Vector3.down,out var hit,reach+motor.skinWidth,
                                    Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
                 && hit.collider!=motor && hit.normal.y>.38f)
@@ -173,16 +174,9 @@ namespace WhatWaterBecomes
         }
 
         internal Vector3 RunVelocity => Vector3.ClampMagnitude(Velocity/Mathf.Max(.01f,speed),1);
-        internal Bounds FieldBounds => ground.bounds;
-        // Keep the original stride and dash metrics on the hidden foundation.
-        internal float TileSize
-        {
-            get
-            {
-                float tiling = Mathf.Abs(ground.sharedMaterial.GetTextureScale("_BaseMap").x);
-                return tiling>0 ? .5f/tiling : 2.6f;
-            }
-        }
+        // Course measurements survive without a hidden cube. Distance
+        // per tile is independent of the visual detail on the ground.
+        internal float TileSize => 2.6f;
         internal float FloorY
         {
             get
@@ -192,7 +186,7 @@ namespace WhatWaterBecomes
                 if (Physics.Raycast(transform.position+Vector3.up*.1f,Vector3.down,out var hit,
                                     Mathf.Infinity,Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
                     && hit.collider!=motor) return hit.point.y;
-                return FieldBounds.max.y;
+                return FoundationHeight;
             }
         }
         internal Collider Support { get; private set; }
@@ -204,6 +198,7 @@ namespace WhatWaterBecomes
         void Awake()
         {
             motor = GetComponent<CharacterController>();
+            if (basin) river = basin.GetComponent<ValleyRiver>();
         }
 
         void OnEnable()
@@ -338,7 +333,16 @@ namespace WhatWaterBecomes
             float step = turnSpeed*dt*(1+.86f*Mathf.Abs(Turn));
             transform.rotation = Quaternion.Euler(0,Mathf.MoveTowardsAngle(yaw,targetYaw,step),0);
             float forward = Mathf.Max(0,Vector3.Dot(transform.forward,direction));
-            return transform.forward*(speed*dt*forward);
+            Vector3 stride = transform.forward*speed;
+            if (Grounded && !JumpStarted && river && river.SampleWater(WaterPoint,out float level,out var current))
+            {
+                // Wading entrains part of the horizontal flow. A thin film
+                // barely resists the foot. A still player can brace against
+                // the current, and a dash keeps its four-tile stroke.
+                float immersion = Mathf.SmoothStep(0,1,(level-WaterPoint.y)/.67f);
+                stride += (current-stride)*(.29f*immersion);
+            }
+            return stride*(dt*forward);
         }
 
         bool StepBelow(float reach)
@@ -440,8 +444,9 @@ namespace WhatWaterBecomes
         // empty space, so keep the capsule margin in the floor's own axes.
         Vector3 LimitToField(Vector3 start, Vector3 next)
         {
-            var field = ground.transform;
-            var bounds = ground.localBounds;
+            if (!basin) return next;
+            var field = basin.transform;
+            var bounds = new Bounds(Vector3.zero,new Vector3(fieldSize.x,0,fieldSize.y));
             var scale = field.lossyScale;
             float margin = motor.radius+.4f;
             float x = bounds.extents.x-margin/Mathf.Abs(scale.x);

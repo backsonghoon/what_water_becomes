@@ -15,18 +15,30 @@ namespace WhatWaterBecomes
         {
             public float3 p, normal;
             public float4 flow;
+            public float4 face; // signed depth, short-wave elevation and its world gradient
+            public float lake; // visual transition across the receiving bank
         }
 
+        const float FilmOffset = .009f;
         const MeshUpdateFlags Stream = MeshUpdateFlags.DontRecalculateBounds |
             MeshUpdateFlags.DontValidateIndices | MeshUpdateFlags.DontResetBoneBounds;
         readonly Mesh mesh;
         readonly MeshRenderer display;
         readonly Bounds bounds;
         int indexCapacity;
+        const int Window = 384;
+        const float DryTime = 7.5f;
+        NativeArray<float> dampUntil;
+        Texture2D wetness;
+        float nextPrint, lastWet = -DryTime;
+        static readonly int WetWindow = Shader.PropertyToID("_WetWindow");
+        static readonly int WetMap = Shader.PropertyToID("_RunoffWetness");
         readonly VertexAttributeDescriptor[] layout = {
             new VertexAttributeDescriptor(VertexAttribute.Position),
             new VertexAttributeDescriptor(VertexAttribute.Normal),
-            new VertexAttributeDescriptor(VertexAttribute.TexCoord0,VertexAttributeFormat.Float32,4)
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord0,VertexAttributeFormat.Float32,4),
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord1,VertexAttributeFormat.Float32,4),
+            new VertexAttributeDescriptor(VertexAttribute.TexCoord2,VertexAttributeFormat.Float32,1)
         };
         NativeList<Vertex> vertices;
         NativeList<int> indices, shared;
@@ -55,43 +67,56 @@ namespace WhatWaterBecomes
             bounds = area;
         }
 
-        static float Height(in RunoffGrid g,int k,float center)
+        static float Level(in RunoffGrid g,in WaterTerrain lake,int k)
         {
-            float y = g.floor[k]+g.Depth(k);
+            // The last vertex of a draining sheet meets the receiving
+            // waterline. Its volume already belongs to the lake.
+            if (g.address[k]>=0) return g.Top(k);
+            var sample = lake.Read(g.world.MultiplyPoint3x4(g.Point(k)));
+            return math.max(g.floor[k],lake.Level(sample)-g.world.m13);
+        }
+
+        static float Lift(in RunoffGrid g,int k)
+        {
+            int slot = g.address[k];
+            return slot>0 ? g.water[slot-1].strain : 0;
+        }
+
+        static float Height(in RunoffGrid g,in WaterTerrain lake,int k,float center)
+        {
+            if (g.floor[k]==RunoffGrid.Outside) return center;
+            float y = Level(g,lake,k);
             return math.abs(y-center)>1.2f ? center:y;
         }
 
-        static int Corner(in RunoffGrid g,int k,int anchor,ref NativeList<int> cache,ref NativeList<Vertex> points)
+        static int Corner(in RunoffGrid g,in WaterTerrain lake,int k,int anchor,ref NativeList<int> cache,ref NativeList<Vertex> points)
         {
             int slot = g.address[k];
             if (slot>0 && cache[slot-1]!=0) return cache[slot-1]-1;
             var c = slot>0 ? g.water[slot-1] : default;
             float3 p = g.Point(k);
             float depth = (float)c.depth;
-            float top = p.y+depth;
+            float top = Level(g,lake,k);
             float3 normal = math.normalize(new float3(
-                Height(g,k-1,top)-Height(g,k+1,top),2*g.dx,
-                Height(g,k-g.width,top)-Height(g,k+g.width,top)));
+                Height(g,lake,k-1,top)-Height(g,lake,k+1,top),2*g.dx,
+                Height(g,lake,k-g.width,top)-Height(g,lake,k+g.width,top)));
+            // Reconstruct a shared slope at each corner. A face derivative
+            // would break the reflected highlights at every diagonal.
+            float3 gradient = g.world.MultiplyVector(new Vector3(
+                Lift(g,k+1)-Lift(g,k-1),0,Lift(g,k+g.width)-Lift(g,k-g.width)))/(2*g.dx);
+            bool shore = g.address[k-1]<0 || g.address[k+1]<0 ||
+                         g.address[k-g.width]<0 || g.address[k+g.width]<0;
             float3 v = g.world.MultiplyVector(new Vector3(c.Velocity.x,0,c.Velocity.y));
-            // Never interpolate a dry cliff top into a puddle below it.
-            if (slot<=0 && (g.Lip(k,anchor) || g.Lip(anchor,k))) top = g.floor[anchor];
-            // Extend a compressed crest along its momentum, releasing
-            // it again as the spring rises. Resample the supporting triangle
-            // so the stretched nose follows the hill instead of cutting it.
-            float compression = math.clamp(c.strain,-depth*.48f,depth*.8f);
-            if (slot>0 && math.lengthsq(c.Velocity)>.01f)
-            {
-                float2 offset = c.Velocity*(.008f+.008f*math.saturate(-compression*18));
-                offset *= math.min(1,.28f*g.dx*math.rsqrt(math.max(.000001f,math.lengthsq(offset))));
-                if (g.Triangle(p.xz+offset,out var triangle,out var weights) && g.Continuous(triangle))
-                {
-                    p.xz += offset;
-                    top = g.Bed(triangle,weights)+depth;
-                }
-            }
-            p.y = top+compression+.008f;
+            // Every third vertex is a terrain vertex. Do not move the
+            // intervening vertices sideways across a ridge. The two sets
+            // of triangles now coincide exactly, including at patch seams.
+            // Keep the optical skin separate from the conserved column.
+            if (slot<=0 && (g.floor[k]==RunoffGrid.Outside || g.Lip(k,anchor) || g.Lip(anchor,k)))
+                top = g.floor[anchor];
+            p.y = top + FilmOffset;
             int index = points.Length;
-            points.Add(new Vertex { p=p, normal=normal, flow=new float4(v.xz,depth,c.foam) });
+            points.Add(new Vertex { p=p, normal=normal, flow=new float4(v.xz,depth,c.foam),
+                face=new float4(top-g.floor[k],c.strain,gradient.xz), lake=slot<0 ? 1 : shore ? .36f:0 });
             if (slot>0) cache[slot-1] = index+1;
             return index;
         }
@@ -107,7 +132,7 @@ namespace WhatWaterBecomes
         }
 
         [BurstCompile]
-        static void Build(in RunoffGrid g,in float3 focus,ref NativeList<Vertex> points,
+        static void Build(in RunoffGrid g,in WaterTerrain lake,in float3 focus,ref NativeList<Vertex> points,
                           ref NativeList<int> faces,ref NativeList<int> cache)
         {
             points.Clear();
@@ -128,8 +153,8 @@ namespace WhatWaterBecomes
                     int b = a+g.width;
                     if ((a<k && g.Depth(a)>=.001f) || (a+1<k && g.Depth(a+1)>=.001f)
                         || (b<k && g.Depth(b)>=.001f)) continue;
-                    Quad(ref faces,Corner(g,a,k,ref cache,ref points),Corner(g,b,k,ref cache,ref points),
-                         Corner(g,a+1,k,ref cache,ref points),Corner(g,b+1,k,ref cache,ref points));
+                    Quad(ref faces,Corner(g,lake,a,k,ref cache,ref points),Corner(g,lake,b,k,ref cache,ref points),
+                         Corner(g,lake,a+1,k,ref cache,ref points),Corner(g,lake,b+1,k,ref cache,ref points));
                 }
             }
 
@@ -157,20 +182,87 @@ namespace WhatWaterBecomes
                     float3 n = new float3(co,0,-s);
                     int edge = start+(j-1)*2;
                     if (j>0) Quad(ref faces,edge,edge+1,edge+2,edge+3);
-                    points.Add(new Vertex { p=a+n*radius, normal=n, flow=flow });
-                    points.Add(new Vertex { p=b+n*radius*.88f, normal=n, flow=flow });
+                    points.Add(new Vertex { p=a+n*radius, normal=n, flow=flow, face=new float4(flow.z,0,0,0) });
+                    points.Add(new Vertex { p=b+n*radius*.88f, normal=n, flow=flow, face=new float4(flow.z,0,0,0) });
                 }
             }
         }
 
-        public void Draw(ref RunoffGrid grid,Vector3 observer)
+        // Leave a dark, glossy damp path after the film drains. Store
+        // expiry times in course space so walking away cannot erase it.
+        // This is a material property only and never removes fluid.
+        [BurstCompile]
+        static void Tracks(in RunoffGrid g,ref NativeArray<float> expiry,ref NativeArray<byte> texels,
+                           int center,float time)
         {
+            for (int i=0;i<g.water.Length;i++)
+            {
+                var c = g.water[i];
+                float moisture = math.sqrt(math.saturate((float)c.depth/.009f));
+                expiry[c.key] = math.max(expiry[c.key],time+DryTime*moisture);
+            }
+            int2 origin = new int2(center%g.width,center/g.width)-Window/2;
+            for (int z=0;z<Window;z++)
+            for (int x=0;x<Window;x++)
+            {
+                int2 p = origin+new int2(x,z);
+                // A porous bank darkens gradually across the boundary.
+                // Filter time remaining, never the stored water columns.
+                float wet = 0;
+                if ((uint)(p.x-1)<g.width-2 && (uint)(p.y-1)<g.rows-2)
+                {
+                    int k = p.y*g.width+p.x;
+                    for (int j=-1;j<=1;j++)
+                    {
+                        int i = k+j*g.width;
+                        float row = math.max(0,expiry[i-1]-time)+2*math.max(0,expiry[i]-time)
+                                  +math.max(0,expiry[i+1]-time);
+                        wet += j==0 ? 2*row:row;
+                    }
+                }
+                texels[z*Window+x] = (byte)(255*math.saturate(wet/(16*DryTime)));
+            }
+        }
+
+        void WetGround(ref RunoffGrid g,float3 focus)
+        {
+            float now = Time.time;
+            if (g.water.Length>0) lastWet = now;
+            if (now-lastWet>=DryTime)
+            {
+                if (nextPrint>0) Shader.SetGlobalVector(WetWindow,Vector4.zero);
+                nextPrint = 0;
+                return;
+            }
+            if (now<nextPrint) return;
+            nextPrint = now+.05f;
+            if (!wetness)
+            {
+                dampUntil = new NativeArray<float>(g.floor.Length,Allocator.Persistent);
+                wetness = new Texture2D(Window,Window,TextureFormat.R8,false,true) {
+                    name="Damp ground", hideFlags=HideFlags.DontSave, filterMode=FilterMode.Bilinear,
+                    wrapMode=TextureWrapMode.Clamp
+                };
+            }
+            var texels = wetness.GetRawTextureData<byte>();
+            int key = g.Key(focus);
+            Tracks(g,ref dampUntil,ref texels,key,now);
+            wetness.Apply(false,false);
+            var origin = g.Point(key);
+            Shader.SetGlobalTexture(WetMap,wetness);
+            Shader.SetGlobalVector(WetWindow,new Vector4(origin.x-.5f*g.dx,origin.z-.5f*g.dx,1/(g.dx*Window),0));
+        }
+
+        public void Draw(ref RunoffGrid grid,in WaterTerrain lake,Vector3 observer)
+        {
+            float3 focus = grid.local.MultiplyPoint3x4(observer);
+            WetGround(ref grid,focus);
             if (grid.water.Length==0 && grid.falls.Length==0)
             {
                 if (display.enabled) display.enabled = false;
                 return;
             }
-            Build(grid,grid.local.MultiplyPoint3x4(observer),ref vertices,ref indices,ref shared);
+            Build(grid,lake,focus,ref vertices,ref indices,ref shared);
             display.enabled = vertices.Length>0;
             if (!display.enabled) return;
             if (vertices.Length>mesh.vertexCount || indices.Length>indexCapacity)
@@ -193,6 +285,9 @@ namespace WhatWaterBecomes
             if (vertices.IsCreated) vertices.Dispose();
             if (indices.IsCreated) indices.Dispose();
             if (shared.IsCreated) shared.Dispose();
+            Shader.SetGlobalVector(WetWindow,Vector4.zero);
+            if (dampUntil.IsCreated) dampUntil.Dispose();
+            if (wetness) Object.Destroy(wetness);
             if (mesh) Object.Destroy(mesh);
             if (display) Object.Destroy(display.gameObject);
         }

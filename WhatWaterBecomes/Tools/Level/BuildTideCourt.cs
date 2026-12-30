@@ -32,177 +32,190 @@ public sealed class BuildTideCourt
     readonly List<Vector4> detail = new List<Vector4>();
     readonly List<int> faces = new List<int>();
     readonly Sample[] points = new Sample[Width*(HalfZ*2+1)];
-    Transform root, land, banks, stands;
+    Transform root, land;
     Material grid, river, foam;
-    int count, trees, rocks;
+    int count;
 
     static int Id(int x,int z) => (z+HalfZ)*Width+x+HalfX;
     float Range(float a,float b) => Lerp(a,b,(float)dice.NextDouble());
     static float Ease(float a,float b,float t) => SmoothStep(0,1,InverseLerp(a,b,t));
     static float N(float x,float z,float f) => 2*PerlinNoise(x*f+448.8f,z*f+731.07f)-1;
-    static float Bell(float t) => Exp(-t*t);
     static float Basin(float x,float z,float w,float h) =>
         (Sqrt(x*x/(w*w)+z*z/(h*h))-1)*Min(w,h);
-    static float Join(float a,float b,float r)
-    {
-        float h=Max(r-Abs(a-b),0);
-        return Min(a,b)-.25f*h*h/r;
-    }
     static Vector3 V(float x,float z,float h=0) => new Vector3(x,h,z);
     struct Sample
     {
-        public float height,stage,margin,turbulence,trail,shade;
+        public float height,stage,margin,turbulence,shade,width;
         public Vector2 flow;
         public Vector3 normal;
-        public float Depth => margin>0 ? Min(-margin*.11f,stage-height) : stage-height;
+        public float Depth => stage-height;
     }
 
-    // Each branch is measured upstream in metres. Tangents and bed grade
-    // come from the same centreline as the shore, including the tributaries.
-    static float Centre(int branch,float u)
+    // A chain of connected coves with three long side channels. Knots are in
+    // downstream order (east, north, half width). A fixed seed makes the
+    // bends irregular while keeping the course reproducible in the editor.
+    readonly struct Reach
     {
-        if (branch==0)
-            return -2.8f + 19*Bell((u-49)/16)-21*Bell((u-84)/22)+12*Bell((u-126)/18)
-                   +22*Bell((u+41)/14)-14*Bell((u+86)/17)+17*Bell((u+120)/21)
-                   +1.26f*Sin(u*.19f+.3f);
-        if (branch<0)
-            return 3.4f+13*Bell((u-37)/11)-9*Bell((u-65)/14)+20*Bell((u-99)/21)
-                   -7*Bell((u-121)/12)+1.55f*Sin(.22f*u);
-        return -2.9f-11*Bell((u-41)/15)+8*Bell((u-67)/12)-23*Bell((u-101)/18)
-               +8*Bell((u-128)/16)-1.3f*Cos(.31f*u);
-    }
-
-    static float Channel(int branch,float u)
-    {
-        float width=(branch==0 ? 5.1f : 3.85f)+.65f*Sin(.207f*u)+.53f*Cos(.13f*u+branch*2);
-        if (branch==0)
-            return width+2.9f*Bell((u+35)/9)+6*Bell((u+84)/12)+5.7f*Bell((u-70)/10)
-                          +5*Bell((u-112)/15)+2.05f*Bell((u-34)/7);
-        if (branch<0) return width+4.1f*Bell((u-35)/8)+6.7f*Bell((u-93)/15)
-                            +2.15f*Bell((u-47)/8);
-        return width+5.2f*Bell((u-60)/11)+6.4f*Bell((u-115)/12);
-    }
-
-    // Monotone pool/riffle profiles. Spread the head loss over the entire
-    // wetted bed. Closely spaced rises give small, faster ripples between
-    // shallow runs. Every branch meets the same level around the confluence.
-    static float StageAt(int branch,float u)
-    {
-        if (branch==0)
-            return Stage+.013f*Max(0,u-17)+.012f*Min(0,u+18)
-                   +1.24f*Ease(17,25,u)+2.38f*Ease(24,38,u)+2.08f*Ease(41,57,u)
-                   +2.56f*Ease(67,84,u)+1.59f*Ease(84,93,u)+3.5f*Ease(96,119,u)
-                   -1.33f*Ease(-27,-42,u)-2.05f*Ease(-53,-68,u)-.97f*Ease(-72,-87,u);
-        float gentle=Stage+.014f*Max(0,u-24);
-        if (branch<0)
-            return gentle+1.24f*Ease(27,39,u)+2.06f*Ease(41,54,u)+1.5f*Ease(58,74,u);
-        return gentle+1.64f*Ease(26,43,u)+2.46f*Ease(46,61,u)
-                     +1.32f*Ease(65,74,u)+2.68f*Ease(79,98,u);
-    }
-
-    // Wind a narrow traversable path up the rougher dry slopes.
-    static float Trail(float x,float z,out float target)
-    {
-        float best=100,grade=0;
-        void Bench(int side,float u,float across,float edge,float outer,float start,float end,float run)
+        public readonly Vector2 a, delta, tangent;
+        public readonly float inverse, width, change;
+        public Reach(Vector3 p,Vector3 q)
         {
-            float v=u-edge;
-            if (Abs(v)>run+9 || Abs(across-outer)>44) return;
-            float lateral=outer+1.7f*Sin(v*.17f+.42f);
-            float delta=across-lateral;
-            float d=Sqrt(delta*delta+Pow(Max(0,Abs(v)-run),2));
-            float offset=v>=0?end:start;
-            float along=InverseLerp(lateral,offset,across);
-            float join=Lerp(lateral,offset,along);
-            float away=Abs(v)-run+1.28f*Sin(PI*along);
-            d=Join(d,Sqrt((across-join)*(across-join)+away*away),2);
-            if (d>=best) return;
-            best=d;
-            grade=StageAt(side,u);
+            a=new Vector2(p.x,p.y);
+            delta=new Vector2(q.x,q.y)-a;
+            inverse=1/Max(.00001f,delta.sqrMagnitude);
+            tangent=delta.normalized;
+            width=p.z;
+            change=q.z-p.z;
         }
-        Bench(0,z,x,20,23.2f,13.2f,12,12.6f);
-        Bench(0,z,x,83,-47,-14,-16,16.3f);
-        Bench(-1,-x,z,49,24.7f,17,4.2f,15.8f);
-        Bench(1,x,z,72,-22.6f,-6,-15,16.3f);
-        target=grade;
-        return best;
     }
 
-    static Sample Shape(float x,float z)
-    {
-        float a=N(x,z,.039f), b=N(x,z,.116f), c=N(x,z,.32f);
-        float bar=1.72f*a+.65f*b+.22f*c;
-        float main=Abs(x-Centre(0,z))-Channel(0,z);
-        float lake=Basin(x-.5f,z,18.9f,15.8f)+bar+.8f*Sin(.34f*x+.23f*z);
-        main=Join(main,lake,4);
-        int side=x<0 ? -1:1;
-        float across=Abs(z-Centre(side,Abs(x)))-Channel(side,Abs(x));
-        float shore=Join(main,across,3.5f)+.7f*bar;
-        // Keep a shallow bypass around the third jump boulder.
-        shore-=1.84f*Bell((x-18.3f)/3.9f)*Bell((z-1.07f)/3.3f);
-        int reach=main<=across ? 0:side;
-        float u=reach==0 ? z:Abs(x);
-        float half=Channel(reach,u);
-        float bend=(Centre(reach,u+.6f)-Centre(reach,u-.6f))/1.2f;
-        float middle=Abs((reach==0 ? x:z)-Centre(reach,u));
-        float channel=1-Ease(.33f,1.1f,middle/half);
-        Vector2 tangent=reach==0 ? new Vector2(-bend,-1) : new Vector2(-reach,-bend);
-        float level=StageAt(reach,u);
-        // Project the free-surface slope along the curved channel. The
-        // velocity guide and the aeration term share this local grade.
-        float gradient=(StageAt(reach,u+.5f)-StageAt(reach,u-.5f))/tangent.magnitude;
-        float run=Ease(.024f,.242f,gradient);
-        float churn=run*(.24f+.28f*channel)*(.8f+.2f*Sin(.72f*u+1.84f*a));
-        float speed=(1.51f*Clamp(4.3f/half,.48f,1.4f)+.39f*run)*(.56f+.44f*channel);
-        Vector2 flow=tangent.normalized*speed;
-        // A broad slack pool where three streams meet and turn south.
-        float lakeWeight=1-Ease(-3,2.7f,lake);
-        var current=new Vector2(-.39f*Clamp(x/11,-1,1)+.17f*Sin(.3f*z),-.33f-.17f*Sin(.26f*x));
-        flow=Vector2.Lerp(flow,current,lakeWeight);
-        flow+=new Vector2(b,c)*.088f;
+    readonly List<Reach>[] rows=new List<Reach>[2*HalfZ+1];
 
-        // Exposed islands divide the current.
-        shore=Max(shore,-Basin(x-14,z-46,1.87f,4.7f)+.38f*b);
-        shore=Max(shore,-Basin(x+92,z-17,4.3f,2.8f)+.51f*b);
-        shore=Max(shore,-Basin(x+16,z+83,3.3f,4.4f)+.62f*b);
-        float shoal=Clamp01(-shore/1.38f);
-        float depth=(Stage+.021f*a+.014f*b+.012f*c)*SmoothStep(0,1,shoal);
-        depth=Lerp(Stage,depth,Ease(2.8f,7,Sqrt(x*x+z*z)));
+    void Course(params Vector3[] knots)
+    {
+        for (int i=1;i<knots.Length-1;i++)
+        {
+            var p=knots[i];
+            if (p.x*p.x+p.y*p.y<22*22) continue;
+            knots[i]+=new Vector3(Range(-2.4f,2.4f),Range(-2,2),Range(-.55f,.55f));
+        }
+        for (int i=1;i<knots.Length;i++)
+        {
+            Vector3 a=knots[Max(0,i-2)],b=knots[i-1],c=knots[i],d=knots[Min(knots.Length-1,i+1)];
+            int n=Max(4,CeilToInt((c-b).magnitude/3));
+            var p=b;
+            for (int j=1;j<=n;j++)
+            {
+                float t=(float)j/n;
+                var q=b+.5f*t*((c-a)+t*((2*a-5*b+4*c-d)+t*(3*(b-c)+d-a)));
+                q.z=Max(3.35f,q.z);
+                var reach=new Reach(p,q);
+                int lo=Max(0,FloorToInt((Min(p.y,q.y)-60)/Step)+HalfZ);
+                int hi=Min(2*HalfZ,CeilToInt((Max(p.y,q.y)+60)/Step)+HalfZ);
+                for (int z=lo;z<=hi;z++) rows[z].Add(reach);
+                p=q;
+            }
+        }
+    }
+
+    void Channels()
+    {
+        for (int i=0;i<rows.Length;i++) rows[i]=new List<Reach>();
+        Course(new(73,169,5),new(58,146,7),new(66,126,14),new(39,112,5),
+               new(10,125,7),new(-21,113,14),new(-49,94,5),new(-70,101,9),
+               new(-94,89,15),new(-95,65,6),new(-66,51,5),new(-40,66,12),
+               new(-12,65,6),new(10,45,11),new(1,27,5),new(-6,16,6),
+               new(1,2,14),new(-3,-9,10),new(-21,-18,5),new(-18,-35,6),
+               new(13,-45,12),new(44,-33,5),new(64,-21,10),new(88,-32,6),
+               new(96,-57,15),new(68,-76,7),new(36,-71,5),new(8,-88,13),
+               new(-31,-79,6),new(-59,-94,11),new(-73,-118,5),
+               new(-49,-133,13),new(-17,-140,5),new(-2,-168,6));
+        Course(new(55,145,5),new(89,143,4),new(111,110,9),new(87,81,5),
+               new(101,57,12),new(79,30,6),new(58,39,9),new(35,53,4),new(11,45,5));
+        Course(new(-74,55,4),new(-54,30,6),new(-60,10,13),new(-94,-7,5),
+               new(-111,-35,10),new(-87,-56,6),new(-55,-51,9),new(-42,-68,4),new(-59,-94,6));
+        Course(new(88,-66,5),new(112,-92,6),new(91,-123,13),new(56,-124,5),
+               new(34,-103,7),new(7,-88,5));
+    }
+
+    // Flat shelves give the lakes time to settle. A continuous potential
+    // across all arms avoids a height seam where two channels meet.
+    static float StageAt(float z) => Stage+1.24f*Ease(19,34,z)+1.64f*Ease(72,87,z)
+        +2.14f*Ease(97,116,z)+2.82f*Ease(132,158,z)
+        -1.13f*Ease(-18,-33,z)-1.32f*Ease(-52,-73,z)-1.53f*Ease(-99,-118,z)
+        -1.18f*Ease(-136,-157,z);
+
+    // Round a confluence over a few metres while leaving the full depth
+    // of either pool intact when the other shore is farther away.
+    static float Join(float a,float b)
+    {
+        float near=Max(0,3-Abs(a-b));
+        return Min(a,b)-near*near/12;
+    }
+
+    Sample Shape(float x,float z)
+    {
+        float a=N(x,z,.028f), b=N(x,z,.079f), c=N(x,z,.17f);
+        float outer=Ease(23,52,Sqrt(x*x+z*z));
+        var point=new Vector2(x+2.8f*a+.52f*b,z+2.3f*N(x+37,z,.032f));
+        point+=outer*new Vector2(3.2f*N(x+53,z+15,.044f),2.7f*N(x-64,z,.056f));
+        float margin=36, width=4;
+        var direction=Vector2.down;
+        foreach (var r in rows[RoundToInt(z/Step)+HalfZ])
+        {
+            var d=point-r.a;
+            float t=Clamp01(Vector2.Dot(d,r.delta)*r.inverse);
+            float w=r.width+r.change*t;
+            w=Lerp(w,Max(3.08f,w*Lerp(.67f,1.14f,Ease(4,14,w))),outer);
+            float sq=(d-t*r.delta).sqrMagnitude;
+            if (margin+w<=0 || sq>=(margin+w)*(margin+w)) continue;
+            margin=Sqrt(sq)-w;
+            width=w;
+            direction=r.tangent;
+        }
+        // These bays extend to one side of a bend. Keep their current
+        // low, connected through a neck and directed toward the channel.
+        float u=point.x,v=point.y;
+        float bays=Basin(u+9,v-105,17,13);
+        bays=Join(bays,Basin(u-94,v-121,15,14));
+        bays=Join(bays,Basin(u-109,v-108,9.5f,16));
+        bays=Join(bays,Basin(u-14,v-51,14.8f,10.6f));
+        bays=Join(bays,Basin(u+95,v+32,16.6f,11.5f));
+        bays=Join(bays,Basin(u-75,v+55,15.4f,10.5f));
+        bays=Join(bays,Basin(u+20,v+37,9.4f,7.7f));
+        bays=Join(bays,Basin(u+33,v+129,15.3f,11.3f));
+        bays=Join(bays,Basin(u-82,v+114,13.3f,12.8f));
+        float still=Ease(-2,5,margin-bays);
+        width=Lerp(width,15,still);
+        float shore=Join(margin,bays)+1.1f*b+.31f*c;
+        shore+=outer*(1.68f*N(x+19,z,.067f)+.78f*b+.37f*c);
+        // Several broad, low peninsulas and dry shoals split the flow.
+        shore=Max(shore,-Basin(x-8.9f,z-5.6f,2.75f,2.3f)+.49f*b);
+        shore=Max(shore,-Basin(x+92,z-88,4.5f,7.1f)+.64f*b);
+        shore=Max(shore,-Basin(x-94,z+57,6.6f,3.8f)+.76f*b);
+        shore=Max(shore,-Basin(x+58,z-9,4.5f,3.5f)+.58f*b);
+        shore=Max(shore,-Basin(x+47,z+134,5.3f,3.5f)+.47f*b);
+
+        shore=Max(shore,-Basin(u-99,v-120,2.7f,4.2f)+.46f*b);
+        shore=Max(shore,-Basin(u+11,v-110,5.4f,3.7f)+.84f*a);
+        shore=Max(shore,-Basin(u-77,v+60,4.6f,2.7f)+.39f*c);
+        shore=Max(shore,-Basin(u+81,v+42,10.3f,4.1f)+.68f*b);
+        shore=Max(shore,-Basin(u-102,v+47,5.7f,4.8f)+.53f*c);
+        return new Sample { margin=shore,flow=direction,width=width };
+    }
+
+    Sample Profile(float x,float z,Sample channelShape)
+    {
+        float a=N(x,z,.028f), b=N(x,z,.079f), c=N(x,z,.17f);
+        float shore=channelShape.margin;
+        float width=channelShape.width;
+        var direction=channelShape.flow;
+        float level=StageAt(z);
+        float channel=Ease(0,4.1f,-shore);
+        float rapid=Ease(.02f,.15f,StageAt(z+.5f)-StageAt(z-.5f));
+        float speed=Lerp(1.13f,.21f,Ease(4,13,width))*(.56f+.44f*channel);
+        float churn=rapid*(.18f+.28f*channel)*(.8f+.2f*Sin(.72f*z+1.84f*a));
+        var flow=direction*speed+new Vector2(b,c)*.083f;
+        float depth=(Stage+.034f*a+.019f*b+.009f*c)*Ease(0,1.82f,-shore);
+        depth=Lerp(Stage,depth,Ease(2.8f,5,Sqrt(x*x+z*z)));
         float y=level-depth;
-        float trail=100;
+
         if (shore>0)
         {
+            // A low continuous strand, then wide rounded shoulders. Vary
+            // the width of the apron instead of embossing every slope.
             float d=shore;
-            float up=StageAt(0,z);
-            float cross=StageAt(side,Abs(x));
-            float mix=Ease(-Max(1,1.6f*d),Max(1,1.6f*d),main-across);
-            y=Lerp(level,Lerp(up,cross,mix),Ease(1,11,d));
-
-            // Alternating convex hummocks and saddles, including low banks
-            // immediately outside the pool. Reduce the short wavelengths in
-            // the traversable strip so feet do not chatter on the slopes.
-            float folds=Sin(.44f*x+2.3f*a+.19f*z)*Cos(.52f*z-.11f*x+1.48f*b);
-            float roll=N(x+19,z-14,.068f);
-            float hummocks=1.13f*roll+.96f*b+.78f*folds+.21f*c;
-            float path=Bell((d-4.4f-1.25f*a)/2.34f);
-            float crags=1-Abs(N(x+8,z-31,.031f)+.32f*b);
-            float highland=Ease(1.8f,27,d);
-            float relief=8.54f+8.9f*N(x,z,.013f)+7.42f*crags+4.67f*a+1.8f*roll;
-            float low=.24f*Min(d,9)+Ease(0,3.75f,d)*(.7f*a+hummocks)*(1-.69f*path);
-            float ridges=highland*(1-.89f*path)*Max(2.1f,relief)+Max(0,d-28)*.091f;
-            float rough=Ease(5,16,d)*(1.18f*folds+1.72f*b+.77f*N(x+6,z,.072f));
-            float cut=.17f*Ease(3,18,d)*(1-.5f*Ease(26,39,d));
-            y+=(1-cut)*Max(.114f*Min(d,7),low+ridges+rough);
-            float outer=Max(Abs(x)-105,Abs(z)-119);
-            y+=(1-cut)*Ease(0,37,outer)*Ease(2,19,d)*(16.8f+7.3f*a+2.3f*b+8*N(x+8,z,.018f));
-
-            trail=Trail(x,z,out float pathLevel);
-            float above=Min(1.55f,d*.21f);
-            float pathY=pathLevel+above+Ease(0,3,d)*(.28f*a+.18f*b+.14f*folds);
-            y=Lerp(y,pathY,1-Ease(2.3f,8.7f,trail));
-            if (d<1.5f) y=Max(y,level+.11f*Min(d,1));
+            float broad=N(x+46,z-11,.012f);
+            float fold=N(x-12,z+18,.022f);
+            float high=Ease(3.8f+2.3f*fold,34+7*broad,d);
+            float shelf=.114f*Min(d,6)+.067f*Min(d,18)+.46f*Ease(1,8,d)*a;
+            float hills=high*(9.7f+6.8f*broad+3.73f*fold+2.3f*a);
+            float outer=Max(Abs(x)-99,Abs(z)-119);
+            float rim=Ease(-3,49,outer)*Ease(1,37,d)*(14+3.2f*a+4.1f*broad);
+            hills*=1-.23f*Ease(-6,31,outer);
+            y=level+Max(.105f*Min(d,6),shelf+hills+rim);
         }
-        return new Sample { height=y,stage=level,margin=shore,flow=flow,turbulence=churn,trail=trail };
+        return new Sample { height=y,stage=level,margin=shore,flow=flow,turbulence=churn };
     }
 
     public static string Main()
@@ -212,7 +225,7 @@ public sealed class BuildTideCourt
             SceneManager.sceneCount!=1) throw new InvalidOperationException("Open only the saved InGameScene in Edit Mode.");
         var b=new BuildTideCourt();
         b.Build(scene);
-        return $"{b.count} river samples, {b.rocks} rock boxes, {b.trees} tree boxes, {b.used.Count} meshes.";
+        return $"{b.count} lake and stream samples, {b.used.Count} meshes.";
     }
 
     static Transform Child(Transform parent,string name)
@@ -262,26 +275,34 @@ public sealed class BuildTideCourt
         river=FinishMaterial("ShallowBasin","Shallow Basin",noise);
         foam=FinishMaterial("RiverFoam","River Foam");
         var actor=GameObject.Find("JJudy").GetComponent<WaterPlayer>();
-        if (!actor || !ground) throw new Exception("Player and field bounds required");
+        if (!actor) throw new Exception("Player required");
 
-        // The hidden foundation bounds the playable area and provides the
-        // original movement scale. The downhill riverbed extends below zero.
-        ground.transform.SetPositionAndRotation(Vector3.up*(WaterPlayer.FoundationHeight-.5f),root.rotation);
-        var field=ground.GetComponent<MeshFilter>();
-        field.sharedMesh=Resources.GetBuiltinResource<Mesh>("Cube.fbx");
-        ground.GetComponent<MeshRenderer>().enabled=false;
-        land=Child(root,"01 - Watershed");
-        banks=Child(root,"02 - Rock boxes");
-        stands=Child(root,"03 - Tree boxes");
-
+        Channels();
         SampleLand();
-        BuildBlocks();
+        land=Child(root,"01 - Watershed");
+        Meadows();
         BuildLand();
+        // Migrate only the old generated block batches. Leave other scene
+        // objects and the subasset IDs of all reused meshes untouched.
+        if (ground) UnityEngine.Object.DestroyImmediate(ground);
+        foreach (var group in new[] {"02 - Rock boxes","03 - Tree boxes"})
+        {
+            var blocks=root.Find(group);
+            if (!blocks) continue;
+            foreach (var filter in blocks.GetComponentsInChildren<MeshFilter>(true))
+            {
+                var old=filter.sharedMesh;
+                if (old && !used.Contains(old) && AssetDatabase.GetAssetPath(old)==Library)
+                    AssetDatabase.RemoveObjectFromAsset(old);
+            }
+            UnityEngine.Object.DestroyImmediate(blocks.gameObject);
+        }
         Fill(actor);
         var cam=Camera.main;
-        cam.fieldOfView=30;
-        cam.transform.rotation=Quaternion.Euler(45,45,0);
-        cam.transform.position=Vector3.up*2.14f-cam.transform.forward*43.5f;
+        cam.fieldOfView=32;
+        cam.transform.rotation=Quaternion.Euler(37.5f,45,0);
+        cam.transform.position=Vector3.up*.42f-cam.transform.forward*40.5f;
+        RenderSettings.skybox=AssetDatabase.LoadAssetAtPath<Material>(Materials+"OpenSky.mat");
         Physics.SyncTransforms();
         foreach (var m in used) EditorUtility.SetDirty(m);
         AssetDatabase.SaveAssetIfDirty(AssetDatabase.LoadMainAssetAtPath(Library));
@@ -334,68 +355,185 @@ public sealed class BuildTideCourt
         faces.Add(d); faces.Add(b); faces.Add(c);
     }
 
-    // The only vertex colour is a scalar for baked contact shade.
-    static Color32 Light(float value)
-    {
-        byte k=(byte)RoundToInt(Clamp(value,.48f,1)*255);
-        return new Color32(k,k,k,255);
-    }
-
     void SampleLand()
     {
         for (int z=-HalfZ;z<=HalfZ;z++)
         for (int x=-HalfX;x<=HalfX;x++) points[Id(x,z)]=Shape(x*Step,z*Step);
+        SmoothShore();
+        for (int z=-HalfZ;z<=HalfZ;z++)
+        for (int x=-HalfX;x<=HalfX;x++) points[Id(x,z)]=Profile(x*Step,z*Step,points[Id(x,z)]);
         RoundSpurs();
+        // Cut the hollows after ridge smoothing. Otherwise wide filters
+        // can fill the basins or erase their spill saddles altogether.
+        Hollow(39,9,4.27f,3.65f,.19f);
+        Hollow(-62,-22,1.41f,4.2f,-.23f);
+        Hollow(52,82,8.18f,3.45f,.18f);
+        Hollow(-8,-114,-1.82f,4.15f,.25f);
         float Y(int x,int z)=>points[Id(Clamp(x,-HalfX,HalfX),Clamp(z,-HalfZ,HalfZ))].height;
         for (int z=-HalfZ;z<=HalfZ;z++)
         for (int x=-HalfX;x<=HalfX;x++)
             points[Id(x,z)].normal=new Vector3(Y(x-1,z)-Y(x+1,z),2*Step,Y(x,z-1)-Y(x,z+1)).normalized;
     }
 
-    // Two gentle smoothing passes remove single-cell spikes. On the four
-    // long diagonal spurs widen the passes into hiking routes, keeping
-    // the rough high ground in between. The wet bed is never filtered.
-    void RoundSpurs()
+    void Hollow(float cx,float cz,float baseY,float scale,float tilt)
     {
-        var height=new float[points.Length];
-        var rate=new float[points.Length];
-        var trail=new float[points.Length];
-        for (int z=-HalfZ+1;z<HalfZ;z++)
-        for (int x=-HalfX+1;x<HalfX;x++)
+        int span=CeilToInt(2.3f*scale/Step);
+        int i=RoundToInt(cx/Step),j=RoundToInt(cz/Step);
+        for (int z=j-span;z<=j+span;z++)
+        for (int x=i-span;x<=i+span;x++)
         {
-            int k=Id(x,z);
-            float u=x*Step,v=z*Step;
-            float lane=Abs(Abs(u)-.89f*Abs(v)-6.5f*Sin(v*.089f+u*.054f)-4*Cos(u*.155f));
-            float dry=Ease(1.35f,5.75f,points[k].margin);
-            rate[k]=.67f*dry;
-            trail[k]=.78f*dry*(1-Ease(2.7f,14,lane))*Ease(15,39,Abs(u)+Abs(v));
+            float u=(x*Step-cx)/scale,v=(z*Step-cz)/scale;
+            float r=Sqrt(u*u+v*v);
+            r+=(.12f*u*v+.08f*v*Sin(u*3.8f))*(1-Ease(1.2f,2.17f,r));
+            if (r>=2.3f) continue;
+            ref var sample=ref points[Id(x,z)];
+            if (sample.margin<1) continue;
+            float bowl=baseY+Lerp(.25f*r*r,.52f,Ease(1.1f,1.63f,r))
+                +(.66f+tilt*v)*Ease(.33f,1.24f,r);
+            bowl=Max(sample.stage+.15f,bowl);
+            sample.height=Lerp(bowl,sample.height,Ease(1.19f,2.3f,r));
         }
-        for (int pass=0;pass<14;pass++)
+    }
+
+    // Round the pointed seams where the nearest centreline changes.
+    // Filter the shore *before* fitting both sides of the same profile.
+    void SmoothShore()
+    {
+        var margin=new float[points.Length];
+        for (int pass=0;pass<8;pass++)
         {
-            var strength=pass<2 ? rate:trail;
-            for (int k=0;k<points.Length;k++) height[k]=points[k].height;
-            for (int k=Width+1;k<points.Length-Width-1;k++)
+            for (int k=0;k<points.Length;k++) margin[k]=points[k].margin;
+            for (int z=-HalfZ+1;z<HalfZ;z++)
+            for (int x=-HalfX+1;x<HalfX;x++)
             {
-                if (strength[k]==0) continue;
-                float mean=.25f*(height[k+1]+height[k-1]+height[k+Width]+height[k-Width]);
-                points[k].height=Lerp(height[k],mean,strength[k]);
+                int k=Id(x,z);
+                float weight=.77f*Ease(20,39,Step*Sqrt(x*x+z*z));
+                float mean=.25f*(margin[k+1]+margin[k-1]+margin[k+Width]+margin[k-Width]);
+                points[k].margin=Lerp(margin[k],mean,weight);
             }
         }
     }
 
-    // Bake broad contact darkening into existing vertices. The detail
-    // survives beyond the camera shadow distance without any extra draws.
-    void Shade(float x,float z,float radius,float strength)
+    // Smooth the distance-field ridges and tributary joins without
+    // lowering a bank below stage or closing a shallow inlet.
+    void RoundSpurs()
     {
-        int x0=RoundToInt(x/Step),z0=RoundToInt(z/Step),r=CeilToInt(radius/Step);
-        float k=1/(radius*radius);
-        for (int j=Max(-HalfZ,z0-r);j<=Min(HalfZ,z0+r);j++)
-        for (int i=Max(-HalfX,x0-r);i<=Min(HalfX,x0+r);i++)
+        var height=new float[points.Length];
+        var weights=new float[points.Length];
+        for (int z=-HalfZ;z<=HalfZ;z++)
+        for (int x=-HalfX;x<=HalfX;x++)
         {
-            float u=i*Step-x,v=j*Step-z;
-            float w=Max(0,1-(u*u+v*v)*k);
-            ref var sample=ref points[Id(i,j)];
-            sample.shade=Max(sample.shade,strength*w*w);
+            int k=Id(x,z);
+            weights[k]=.85f*Ease(.48f,7,points[k].margin);
+        }
+        for (int pass=0;pass<39;pass++)
+        {
+            for (int k=0;k<points.Length;k++) height[k]=points[k].height;
+            for (int k=0;k<points.Length;k++)
+            {
+                if (weights[k]==0) continue;
+                float l=height[k%Width==0?k:k-1],r=height[k%Width==Width-1?k:k+1];
+                float b=height[k<Width?k:k-Width],t=height[k>=height.Length-Width?k:k+Width];
+                float mean=.25f*(l+r+b+t);
+                // Relax steep outer shoulders on the same pass. The limit
+                // on each edge also keeps the last row from forming a lip.
+                float target=Min(mean,Min(Min(l,r),Min(b,t))+1.02f*Step);
+                points[k].height=Max(points[k].stage+.043f,Lerp(height[k],target,weights[k]));
+            }
+        }
+    }
+
+    // Small non-blocking bank plants are baked by terrain patch. The roots
+    // follow the exact terrain diagonal. Only the tips bend with the breeze.
+    void Meadows()
+    {
+        var grass=FinishMaterial("ShoreGrass","Shore Grass");
+        var fringe=Child(root,"02 - Shore grass");
+        const int nx=64,nz=53;
+        for (int j=-HalfZ;j<HalfZ;j+=nz)
+        for (int i=-HalfX;i<HalfX;i+=nx)
+        {
+            for (int z=j+1;z<j+nz;z+=2)
+            for (int x=i+1;x<i+nx;x+=2)
+            {
+                if (Abs(x)>=HalfX-1 || Abs(z)>=HalfZ-1) continue;
+                var patch=points[Id(x,z)];
+                if (patch.margin<.03f || patch.normal.y<.79f || patch.height-patch.stage>16) continue;
+                bool reed=patch.margin<2.38f;
+                float grove=.5f+.5f*N(x*Step+16,z*Step,.116f);
+                float cover=Ease(.24f,.69f,grove)*(reed ? .89f:.37f);
+                if (Range(0,1)>cover || (!reed && patch.margin<2.87f)) continue;
+                float px=x*Step+Range(-.54f,.54f),pz=z*Step+Range(-.52f,.52f);
+                float scale=Range(.65f,1.42f)*(reed ? 1.01f:.68f);
+                float hue=Range(0,1);
+                Color tip=Color.Lerp(new Color(.25f,.50f,.138f),new Color(.68f,.70f,.173f),hue);
+                Color foot=new Color(.022f,.073f,.041f,0);
+                int blades=reed ? 12:6;
+                bool bloom=!reed && hue>.68f;
+                if (reed) tip=Color.Lerp(tip,new Color(.123f,.381f,.148f),.36f);
+                for (int b=0;b<blades;b++)
+                {
+                    float angle=b*2.4f+px*5.6f+pz;
+                    var dir=V(Cos(angle),Sin(angle));
+                    var along=V(px,pz)+dir*Range(.035f,.39f)*scale;
+                    float u=along.x/Step,v=along.z/Step;
+                    int a=FloorToInt(u),c=FloorToInt(v);
+                    u-=a; v-=c;
+                    int id=Id(a,c), step=1;
+                    if (u+v>1) { id+=Width+1; step=-1; u=1-u; v=1-v; }
+                    float y=points[id].height*(1-u-v)+points[id+step].height*u+points[id+step*Width].height*v;
+                    along.y=y-.058f;
+                    var across=V(dir.z,-dir.x)*Range(.032f,.081f)*scale;
+                    float lean=Range(.13f,.61f)*scale;
+                    float length=Range(.39f,1.02f)*scale;
+                    bool seedHead=(reed && b<2 && hue>.49f) || (bloom && b<3);
+                    if (seedHead)
+                    {
+                        length=scale*(.95f+.12f*b);
+                        lean*=.57f;
+                        across*=.54f;
+                    }
+                    var bend=along+Vector3.up*(.64f*length)+dir*(.32f*lean);
+                    var end=along+Vector3.up*length+dir*lean;
+                    int m=vertices.Count;
+                    vertices.Add(along-across); vertices.Add(along+across);
+                    vertices.Add(bend-.68f*across); vertices.Add(bend+.68f*across);
+                    vertices.Add(end);
+                    var normal=(Vector3.up*.67f-dir).normalized;
+                    for (int t=0;t<5;t++) normals.Add(normal);
+                    var middle=Color.Lerp(foot,tip,.41f);
+                    colors.Add(foot); colors.Add(foot); colors.Add(middle); colors.Add(middle); colors.Add(tip);
+                    Quad(m,m+2,m+3,m+1);
+                    faces.Add(m+2); faces.Add(m+4); faces.Add(m+3);
+                    if (!seedHead) continue;
+                    // Cross the two tapered faces at the stem so that
+                    // the seed remains readable while orbiting the bank.
+                    var seed=reed ? new Color(.80f,.51f,.19f) : new Color(1,.96f,.74f);
+                    var axis=Vector3.up*((reed?.116f:.047f)*scale)+dir*.026f;
+                    for (int side=0;side<2;side++)
+                    {
+                        m=vertices.Count;
+                        var edge=(side==0?across:Vector3.Cross(Vector3.up,across))*(reed?1.68f:2.77f);
+                        vertices.Add(end-.58f*axis);
+                        vertices.Add(end-edge+.5f*axis);
+                        vertices.Add(end+axis*1.88f);
+                        vertices.Add(end+edge+.5f*axis);
+                        for (int t=0;t<4;t++) { normals.Add(Vector3.up); colors.Add(seed); }
+                        Quad(m,m+1,m+2,m+3);
+                    }
+                }
+                // Preintegrate the contact shade of each clump into the
+                // ground to avoid shadow shimmer on the thinnest leaves.
+                for (int dz=-1;dz<=1;dz++)
+                for (int dx=-1;dx<=1;dx++)
+                {
+                    float du=(x+dx)*Step-px,dv=(z+dz)*Step-pz;
+                    ref var sample=ref points[Id(x+dx,z+dz)];
+                    sample.shade=Max(sample.shade,.43f*Exp(-(du*du+dv*dv)/(.51f*scale*scale)));
+                }
+            }
+            string key=$"Sedges {i} {j}";
+            if (vertices.Count>0) Render(Child(fringe,key),Save(key),grass,false);
         }
     }
 
@@ -417,130 +555,16 @@ public sealed class BuildTideCourt
                 vertices.Add(V(x*Step,z*Step,s.height));
                 normals.Add(s.normal);
                 float dip=.25f*(Y(x-3,z)+Y(x+3,z)+Y(x,z-3)+Y(x,z+3))-s.height;
-                colors.Add(Light(.97f-dip*.103f-s.shade));
+                float hollow=.25f*(Y(x-11,z)+Y(x+11,z)+Y(x,z-11)+Y(x,z+11))-s.height;
+                float shade=Clamp(.96f-.15f*dip-.053f*hollow-s.shade,.37f,1);
+                // Red is terrain occlusion. The other two channels measure
+                // distance to shore and elevation relative to local water.
+                colors.Add(new Color(shade,Clamp01(.25f+s.margin/32),Clamp01((s.height-s.stage)/20),1));
                 if (x<i+nx && z<j+nz) Quad(k,k+nx+1,k+nx+2,k+1);
             }
             var mesh=Save(key,true);
             Render(item,mesh,grid);
             Collider(item,mesh);
-        }
-    }
-
-    Sample At(float x,float z) => points[Id(RoundToInt(x/Step),RoundToInt(z/Step))];
-    float YAt(float x,float z)
-    {
-        float dx=Clamp(x/Step,-HalfX,HalfX-.001f),dz=Clamp(z/Step,-HalfZ,HalfZ-.001f);
-        int i=FloorToInt(dx),j=FloorToInt(dz);
-        dx-=i; dz-=j;
-        int k=Id(i,j);
-        float a=points[k+1].height,b=points[k+Width].height;
-        return dx+dz<1 ? points[k].height*(1-dx-dz)+a*dx+b*dz :
-            points[k+Width+1].height*(dx+dz-1)+a*(1-dz)+b*(1-dx);
-    }
-
-    // Block out the rocks and trees with single axis-aligned cuboids. A
-    // batch has one renderer and its collider uses the exact same mesh.
-    readonly List<Rect> footprints=new List<Rect>();
-
-    static Rect Footprint(float x,float z,float rx,float rz) =>
-        Rect.MinMaxRect(x-rx,z-rz,x+rx,z+rz);
-
-    void Box(float x,float z,float rx,float rz,float baseY,float top,bool tree=false)
-    {
-        if (tree) trees++; else rocks++;
-        footprints.Add(Footprint(x,z,rx,rz));
-        Shade(x,z,1.32f*Max(rx,rz)+.78f,.38f);
-        Vector3 center=V(x,z,(baseY+top)*.5f);
-        Vector3 right=Vector3.right*rx, forward=Vector3.forward*rz;
-        Vector3 up=Vector3.up*((top-baseY)*.5f);
-        void Face(Vector3 p,Vector3 u,Vector3 v)
-        {
-            int k=vertices.Count;
-            Vector3 normal=Vector3.Cross(u,v).normalized;
-            vertices.Add(p-u-v); vertices.Add(p+u-v);
-            vertices.Add(p+u+v); vertices.Add(p-u+v);
-            for (int j=k;j<k+4;j++)
-            {
-                normals.Add(normal);
-                colors.Add(Light(vertices[j].y<top-.01f ? .68f:1));
-            }
-            Quad(k,k+1,k+2,k+3);
-        }
-        Face(center+up,forward,right);
-        Face(center-up,right,forward);
-        Face(center+right,up,forward);
-        Face(center-right,forward,up);
-        Face(center+forward,right,up);
-        Face(center-forward,up,right);
-    }
-
-    void SaveBlocks(Transform group,string key)
-    {
-        if (vertices.Count==0) return;
-        var item=Child(group,key);
-        var mesh=Save(key,true);
-        Render(item,mesh,grid);
-        Collider(item,mesh);
-    }
-
-    void Scatter(float x,float z,bool tree)
-    {
-        if (Abs(x)<26 && Abs(z)<16) return;
-        var sample=At(x,z);
-        float rx=tree ? Range(.72f,1.17f) : Range(.84f,2.58f);
-        float rz=tree ? rx : rx*Range(.65f,1.31f);
-        float radius=Max(rx,rz);
-        // Reserve the entire shoreline, the low walking strip and the
-        // hillside paths. No thin trunks or hidden trunk colliders.
-        if (sample.margin<(tree ? 7.1f:5.65f)+radius || sample.trail<3+radius ||
-            sample.normal.y<(tree ? .71f:.57f)) return;
-        float gap=tree ? 3.1f:1.92f;
-        Rect room=Footprint(x,z,rx+gap,rz+gap);
-        foreach (var occupied in footprints) if (room.Overlaps(occupied)) return;
-        float high=sample.height,low=sample.height;
-        for (int i=-1;i<=1;i++)
-        for (int j=-1;j<=1;j++)
-        {
-            float u=x+i*rx,v=z+j*rz;
-            if (At(u,v).margin<4.25f) return;
-            float h=YAt(u,v);
-            low=Min(low,h); high=Max(high,h);
-        }
-        if (high-low>(tree ? 2.25f:3.5f)) return;
-        float crown=tree ? Range(3.41f,6.1f) : Range(.54f,1.72f);
-        Box(x,z,rx,rz,low-.74f,high+crown,tree);
-    }
-
-    void BuildBlocks()
-    {
-        // Supply an uninterrupted dash face and four jump targets. Each
-        // top is flat, with no lip or decorative mesh above the collider.
-        Box(-11.10f,.10f,2.60f,4.10f,-1,4.35f);
-        SaveBlocks(banks,"Dash wall");
-        Box(5.70f,.10f,2.06f,2.33f,-1,.91f);
-        Box(11.37f,.42f,2.08f,2.61f,-1,1.73f);
-        Box(16.90f,-.10f,2.17f,2.57f,-1,1.24f);
-        Box(22.70f,-.91f,2.65f,2.96f,-1,2.36f);
-        SaveBlocks(banks,"Jump crossing");
-
-        // Keep the first pool readable from the chase camera. Low steps on
-        // the banks leave the north/south flow and both side channels open.
-        Box(-12.9f,10.4f,2.6f,2.05f,-.91f,2.29f);
-        Box(-9.45f,8.9f,1.19f,1.29f,-.94f,.86f);
-        Box(10.71f,9.73f,2.75f,2.06f,-1,2.06f);
-        Box(8.41f,6.37f,1.38f,1.28f,-1,.77f);
-        Box(-10.22f,-10.9f,1.97f,1.81f,-1,1.26f);
-        Box(10.13f,-11.9f,2.26f,1.89f,-1,1.42f);
-        SaveBlocks(banks,"Pool banks");
-
-        for (int type=0;type<2;type++)
-        for (int j=-1;j<=1;j++)
-        for (int i=-1;i<=1;i++)
-        {
-            bool tree=type!=0;
-            for (int k=0;k<(tree ? 235:138);k++)
-                Scatter(i*92+Range(-46,46),j*102+Range(-51,51),tree);
-            SaveBlocks(tree ? stands:banks,(tree ? "Tree":"Rock")+$" boxes {i} {j}");
         }
     }
 
@@ -575,6 +599,7 @@ public sealed class BuildTideCourt
             Tri(i+1,i+Width,i+Width+1);
         }
         count=vertices.Count;
+        if (count>ushort.MaxValue) throw new InvalidOperationException("Too many water nodes for WaterTerrain.");
         var surface=Child(root,"Shallows");
         surface.localPosition=Vector3.zero;
         surface.localRotation=Quaternion.identity;
@@ -588,8 +613,7 @@ public sealed class BuildTideCourt
         water.spacing=Step;
         water.foamMaterial=foam;
         water.creek=AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/Game/Audio/ValleyCreek.wav");
-        water.terrain=root.GetComponentsInChildren<MeshCollider>().Where(m=>m.transform.IsChildOf(land)
-                || m.transform.IsChildOf(banks) || m.transform.IsChildOf(stands)).ToArray();
+        water.terrain=land.GetComponentsInChildren<MeshCollider>();
         using var reference=new SerializedObject(player);
         reference.FindProperty("basin").objectReferenceValue=sheet;
         reference.ApplyModifiedPropertiesWithoutUndo();

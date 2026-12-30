@@ -28,8 +28,26 @@ namespace WhatWaterBecomes
         public NativeList<Fall> falls;
         public NativeArray<double> inflow;
         public NativeArray<float2> momentum;
-        public double strongest;
-        public int entry;
+        public NativeArray<double> lakeDepth;
+        NativeList<Bank> banks;
+        public double returnedToLand;
+
+        struct Bank
+        {
+            public int node, dry;
+            public float stage;
+            public float2 direction;
+        }
+        // Coalesce small transfers at the same inlet, independently for
+        // each receiving column, including simultaneous distant streams.
+        public NativeList<Arrival> arrivals;
+        NativeArray<int> pending;
+
+        public struct Arrival
+        {
+            public int key;
+            public float strength;
+        }
 
         public struct Column
         {
@@ -39,7 +57,7 @@ namespace WhatWaterBecomes
             public float4 speed; // outgoing face velocities in -x,+x,-z,+z order
             public float2 push, momentum;
             public float received, pressure;
-            public float foam, strain, rate;
+            public float foam, strain, rate, travel;
             public float2 Velocity => speed.yw-speed.xz;
         }
 
@@ -79,6 +97,7 @@ namespace WhatWaterBecomes
             address = new NativeArray<int>(floor.Length,Allocator.Persistent);
             water = new NativeList<Column>(4096,Allocator.Persistent);
             falls = new NativeList<Fall>(128,Allocator.Persistent);
+            arrivals = new NativeList<Arrival>(64,Allocator.Persistent);
             Clear(ref floor);
         }
 
@@ -127,6 +146,7 @@ namespace WhatWaterBecomes
         [BurstCompile]
         public static void Connect(ref RunoffGrid grid, in WaterTerrain bed, in NativeArray<int> drains)
         {
+            grid.pending = new NativeArray<int>(drains.Length,Allocator.Persistent);
             for (int k=0;k<grid.floor.Length;k++)
             {
                 if (grid.floor[k]==Outside) continue;
@@ -136,12 +156,62 @@ namespace WhatWaterBecomes
                 int sink = drains[s.node];
                 if (sink>0) grid.address[k] = -sink;
             }
+            grid.banks = new NativeList<Bank>(8192,Allocator.Persistent);
+            for (int k=0;k<grid.address.Length;k++)
+            {
+                if (grid.address[k]>=0) continue;
+                int4 near = k+new int4(-1,1,-grid.width,grid.width);
+                for (int i=0;i<4;i++)
+                {
+                    int j = near[i];
+                    if (grid.address[j]!=0 || grid.floor[j]==Outside) continue;
+                    var p = grid.Point(k);
+                    var sample = bed.Read(grid.world.MultiplyPoint3x4(p));
+                    grid.banks.Add(new Bank {
+                        node=-grid.address[k]-1, dry=j, stage=(float)sample.stage-grid.world.m13,
+                        direction=(grid.Point(j)-p).xz/grid.dx
+                    });
+                }
+            }
         }
 
         public float Depth(int k)
         {
             int slot = address[k];
             return slot>0 ? (float)water[slot-1].depth : 0;
+        }
+
+        // Extend a still pool just far enough to intersect the adjacent
+        // bank at its true waterline. A negative signed depth is a clipping
+        // coordinate only. It never enters the volume or pressure solve.
+        float DryEdge(int k)
+        {
+            float y = floor[k];
+            if (address[k]<0 || y==Outside) return y;
+            float sum = 0, weight = 0;
+            for (int j=0;j<6;j++)
+            {
+                int delta = j<2 ? 1 : j<4 ? width : width-1;
+                int n = k+((j&1)==0 ? delta : -delta);
+                if ((uint)n>=address.Length || address[n]<=0) continue;
+                var c = water[address[n]-1];
+                if (c.depth<.001) continue;
+                float still = math.saturate(1-.32f*math.lengthsq(c.Velocity));
+                float w = (float)c.depth*still;
+                sum += w*math.clamp(floor[n]+(float)c.depth-y,-.32f,0);
+                weight += w;
+            }
+            return y+sum/math.max(weight,.015f);
+        }
+
+        // Use the same damped compression in collision and geometry.
+        // The stored depth remains the volume per horizontal area.
+        public float Top(int k)
+        {
+            if (Depth(k)<.001f) return DryEdge(k);
+            var c = water[address[k]-1];
+            float depth = (float)c.depth;
+            return floor[k]+depth+math.clamp(c.strain,-depth*.48f,depth*.8f);
         }
 
         // Include the height when choosing a side of an edge. Rounding the
@@ -196,17 +266,18 @@ namespace WhatWaterBecomes
         public bool Continuous(int3 k) => !Split(k.x,k.y) && !Split(k.x,k.z) && !Split(k.y,k.z);
         public float Bed(int3 k,float3 w) => math.dot(w,new float3(floor[k.x],floor[k.y],floor[k.z]));
 
-        public bool Surface(float3 p,RaycastHit[] hits,out float level)
+        public bool Surface(float3 p,RaycastHit[] hits,out float level,bool fromAbove=false)
         {
             level = 0;
             if (water.Length==0 || !Triangle(p.xz,out var k,out var w)) return false;
             float3 depths = new float3(Depth(k.x),Depth(k.y),Depth(k.z));
             if (math.cmax(depths)<.006f) return false;
             float y, h;
+            if (math.cmax(new float3(floor[k.x],floor[k.y],floor[k.z]))==Outside) return false;
             if (Continuous(k))
             {
                 y = Bed(k,w);
-                h = math.dot(w,depths);
+                h = math.dot(w,new float3(Top(k.x),Top(k.y),Top(k.z)))-y;
             }
             else
             {
@@ -223,10 +294,10 @@ namespace WhatWaterBecomes
                 if (y==-Outside) return false;
                 int site = Nearest(new float3(p.x,y,p.z));
                 if (math.abs(floor[site]-y)>.42f) return false;
-                h = Depth(site);
+                h = Top(site)-floor[site];
             }
             level = y+h;
-            return h>=.006f && p.y>=y-.115f && p.y<=level+.016f;
+            return h>=.006f && (fromAbove || (p.y>=y-.115f && p.y<=level+.016f));
         }
 
         // Model the submerged part of the lower body as a loss of available
@@ -253,6 +324,12 @@ namespace WhatWaterBecomes
             }
         }
 
+        public void ClearArrivals()
+        {
+            for (int i=0;i<arrivals.Length;i++) pending[-address[arrivals[i].key]-1]=0;
+            arrivals.Clear();
+        }
+
         void Receive(int k,double volume,float2 velocity,float air)
         {
             int slot = address[k];
@@ -260,11 +337,15 @@ namespace WhatWaterBecomes
             {
                 inflow[-slot-1] += volume;
                 momentum[-slot-1] += velocity*(float)volume;
-                if (volume>strongest)
+                int index = pending[-slot-1];
+                if (index==0)
                 {
-                    entry = k;
-                    strongest = volume;
+                    arrivals.Add(new Arrival { key=k });
+                    pending[-slot-1] = index = arrivals.Length;
                 }
+                var a = arrivals[index-1];
+                a.strength += (float)volume*(2.1f+math.min(5,math.length(velocity))*1.13f);
+                arrivals[index-1] = a;
                 return;
             }
             if (slot==0)
@@ -292,20 +373,20 @@ namespace WhatWaterBecomes
             float3 p = grid.local.MultiplyPoint3x4(position);
             float3 v = grid.local.MultiplyVector(velocity);
             // Close the outer edge of the playable height field. Jets can
-            // clear the lip and hit the hidden foundation past the last tile.
+            // clear the lip and land outside the last terrain tile.
             p.x = math.clamp(p.x,(grid.x0+3)*grid.dx,(grid.x0+grid.width-4)*grid.dx);
             p.z = math.clamp(p.z,(grid.z0+3)*grid.dx,(grid.z0+grid.rows-4)*grid.dx);
             int center = grid.Key(p);
-            if (!wall && grid.Depth(center)<=0) center = grid.Nearest(p);
+            if (!wall && grid.address[center]==0) center = grid.Nearest(p);
             if (grid.floor[center]==Outside) return;
             float head = p.y-grid.floor[center]-grid.Depth(center);
-            if (head>.42f)
+            if (grid.address[center]>=0 && head>.42f)
             {
                 grid.falls.Add(new Fall { key=center, start=p, volume=volume, velocity=v.xz,
                     duration=math.sqrt(2*head/Gravity) });
                 return;
             }
-            if (grid.address[center]<0 || radius<grid.dx)
+            if (radius<grid.dx)
             {
                 grid.Receive(center,volume,v.xz,1);
                 return;
@@ -318,6 +399,13 @@ namespace WhatWaterBecomes
             {
                 int k = center+z*grid.width+x;
                 float3 d = grid.Point(k)-p;
+                // At the waterline use a horizontal footprint. A high
+                // swell must not concentrate the whole jet at one vertex.
+                if (grid.address[center]<0)
+                {
+                    if (grid.address[k]>=0) continue;
+                    d.y = 0;
+                }
                 float w = math.max(0,1-math.lengthsq(d)/(radius*radius));
                 if (w<=0) continue;
                 w *= w;
@@ -343,15 +431,22 @@ namespace WhatWaterBecomes
             float4 outgoing = 0;
             float4 share = 0;
             int drainTo = -1;
-            float best = 0;
+            float best = 0, curvature = 0;
             int4 keys = k+new int4(-1,1,-width,width);
             for (int j=0;j<4;j++)
             {
                 int to = keys[j];
                 int slot = address[to];
-                float step = floor[to]-floor[k];
-                if (step>=h || floor[to]==Outside) continue;
+                // Back pressure from the adjacent lake holds the front
+                // until the surface drops and the slope drains back.
+                float tail = slot<0 ? math.max(0,(float)lakeDepth[-slot-1]-.014f) : 0;
+                float step = floor[to]+tail-floor[k];
                 var n = slot>0 ? water[slot-1] : default;
+                // Only pass short waves through the submerged part of a
+                // common face. The signed curvature cancels across it.
+                float shared = math.min(h-math.max(0,step),(float)n.depth+math.min(0,step));
+                curvature += math.clamp(shared,0,.43f)*(n.strain-c.strain);
+                if (step>=h || floor[to]==Outside) continue;
                 float head = h-(float)n.depth-step+c.pressure-n.pressure;
                 // Gravity projected along the slope, in game units. Limit
                 // the pressure term in very deep holes, not the stored mass.
@@ -376,17 +471,24 @@ namespace WhatWaterBecomes
             }
             float sum = math.csum(share);
             float factor = math.min(1,.94f/math.max(sum,.000001f));
-            // Drain the last moving film in one transfer instead of leaving
-            // a trail of infinitesimal, permanently active columns.
-            // Below a millimetre and a half, coalesce into one downslope
-            // neighbour. Splitting again here produces exponentially many
-            // sub-pixel streams without transporting appreciable volume.
+            // A submillimetre trickle travels as a whole. Accumulate its
+            // travelled distance first. Moving one cell on every tick
+            // regardless of speed leaves a false wet streak far ahead.
             if (h<.0015f)
             {
                 share = 0;
-                if (drainTo>=0) share[drainTo] = 1;
+                if (drainTo>=0)
+                {
+                    c.travel += outgoing[drainTo]*(Step/dx);
+                    if (c.travel>=1)
+                    {
+                        share[drainTo] = 1;
+                        c.travel = 0;
+                    }
+                }
                 factor = 1;
             }
+            else c.travel = 0;
             double remaining = c.depth;
             for (int j=0;j<4;j++)
             {
@@ -396,7 +498,10 @@ namespace WhatWaterBecomes
                 remaining -= amount;
                 float drop = floor[k]-floor[to]-Depth(to);
                 float2 dir = new float2(j==0?-1:j==1?1:0,j==2?-1:j==3?1:0);
-                float2 flow = dir*outgoing[j];
+                // Crossing an x face also carries the z component of
+                // momentum, and vice versa. Retain diagonal flow on a slope.
+                float2 tangent = c.Velocity-dir*math.dot(c.Velocity,dir);
+                float2 flow = dir*outgoing[j]+tangent*.84f;
                 if (drop>.08f && Lip(k,to))
                 {
                     var start = Point(k);
@@ -410,6 +515,7 @@ namespace WhatWaterBecomes
             // through earlier neighbours. Do not keep a ref across it.
             c.change -= c.depth-remaining;
             c.next = outgoing;
+            c.rate += Step*Gravity*curvature/(dx*dx);
             water[i] = c;
         }
 
@@ -433,8 +539,13 @@ namespace WhatWaterBecomes
                 new float4(-impulse.x,impulse.x,-impulse.y,impulse.y),0,MaxSpeed);
             // The vertical mode lags changes of depth and rebounds at impact.
             float squeeze = math.clamp((float)c.change,-.08f,.08f);
-            c.rate += -16*squeeze-Step*(320*c.strain+13*c.rate);
-            c.strain = math.clamp(c.strain+Step*c.rate,-.08f,.095f);
+            float pool = math.smoothstep(.012f,.085f,(float)next);
+            float spring = math.lerp(195,24,pool);
+            float drag = math.lerp(12,3.4f,pool);
+            c.rate += -11*squeeze-Step*(spring*c.strain+drag*c.rate);
+            c.rate = math.clamp(c.rate,-2.2f,2.2f);
+            float limit = math.min(.091f,(float)next*.46f);
+            c.strain = math.clamp(c.strain+Step*c.rate,-limit,limit);
             c.foam = math.saturate(c.foam*.972f+math.abs(squeeze)*1.35f);
             c.depth = next;
             c.change = 0;
@@ -442,6 +553,28 @@ namespace WhatWaterBecomes
             c.received = c.pressure = 0;
             c.next = 0;
             water[i] = c;
+        }
+
+        // Broad-crested spill across a wet/dry face. Transfer only real
+        // surplus, leaving the underlying spring and its resting shoreline
+        // untouched. A single coarse column can serve several fine faces.
+        void Overtop()
+        {
+            double area = 9*dx*dx;
+            for (int i=0;i<banks.Length;i++)
+            {
+                var edge = banks[i];
+                double rise = lakeDepth[edge.node];
+                if (rise<=.032) continue;
+                float rim = math.max(edge.stage+.032f,floor[edge.dry]+Depth(edge.dry));
+                float head = (float)rise+edge.stage-rim;
+                if (head<=.001f) continue;
+                float speed = math.sqrt(Gravity*head);
+                double volume = math.min(.55f*head*speed*dx*Step,(rise-.032)*area);
+                lakeDepth[edge.node] -= volume/area;
+                returnedToLand += volume;
+                Receive(edge.dry,volume,edge.direction*speed,.24f);
+            }
         }
 
         [BurstCompile]
@@ -458,6 +591,7 @@ namespace WhatWaterBecomes
                     grid.falls.RemoveAtSwapBack(i);
                 }
             }
+            grid.Overtop();
             grid.Displace();
             int count = grid.water.Length;
             for (int i=0;i<count;i++) grid.Transport(i);
@@ -466,6 +600,9 @@ namespace WhatWaterBecomes
 
         public void Dispose()
         {
+            if (banks.IsCreated) banks.Dispose();
+            if (pending.IsCreated) pending.Dispose();
+            if (arrivals.IsCreated) arrivals.Dispose();
             if (falls.IsCreated) falls.Dispose();
             if (water.IsCreated) water.Dispose();
             if (address.IsCreated) address.Dispose();

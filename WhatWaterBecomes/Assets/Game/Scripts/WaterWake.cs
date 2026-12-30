@@ -17,7 +17,7 @@ namespace WhatWaterBecomes
         const float Gravity = ValleyRiver.Gravity, Depth = WaterTerrain.Depth;
         const float Courant2 = Gravity*Depth*Step*Step/(Cell*Cell);
         static readonly float Speed = Mathf.Sqrt(Gravity*Depth);
-        static readonly float Loss = Mathf.Exp(-.91f*Step);
+        static readonly float Loss = Mathf.Exp(-.48f*Step);
         static readonly float FoamLoss = Mathf.Exp(-1.96f*Step);
 
         sealed class Surface
@@ -166,10 +166,44 @@ namespace WhatWaterBecomes
                     }
             }
 
+            // A compact pressure pulse launches a displaced rim and an
+            // opposing trough. The volume itself enters RiverFlow exactly
+            // once. Integrate pressure over arriving mass, not frame count.
+            [BurstCompile]
+            public static void Impact(ref Grid grid,in Vector3 p,float radius,float strength)
+            {
+                int cx = Mathf.RoundToInt(p.x/Cell), cz = Mathf.RoundToInt(p.z/Cell);
+                // Differentiate a radial displacement, r² exp(-q²/2).
+                // Its divergence has a raised outer rim and a compensating
+                // trough. The time derivative launches the pair outwards
+                // rather than constantly pushing down the point of entry.
+                float band = .19f+.12f*radius;
+                float front = radius+.21f;
+                int span = Mathf.CeilToInt((front+3.75f*band)/Cell);
+                for (int z=cz-span;z<=cz+span;z++)
+                for (int x=cx-span;x<=cx+span;x++)
+                {
+                    float dx = x*Cell-p.x, dz = z*Cell-p.z;
+                    float r = math.sqrt(dx*dx+dz*dz);
+                    float q = (r-front)/band;
+                    if (q>3.75f) continue;
+                    float w = strength*math.exp(-.5f*q*q);
+                    float ridge = q*r/band-2;
+                    float speed = (q*ridge-r/band)*(Speed/band);
+                    grid.Inject(x,z,p.y,.014f*w*ridge,.014f*w*speed,.079f*w);
+                }
+            }
+
+            public float Height(int x,int z)
+            {
+                if (x<left || x>right || z<bottom || z>top) return 0;
+                return now[At(x,z)].x;
+            }
+
             void Inject(int x,int z,float level,float height,float speed,float air)
             {
                 var cell = terrain.Read(x,z);
-                if (cell.mm==0 || Mathf.Abs(level-terrain.Level(cell))>.25f) return;
+                if (cell.mm==0 || Mathf.Abs(level-terrain.Level(cell))>.72f) return;
                 int i = At(x,z);
                 float weight = math.saturate(cell.Column*9);
                 float3 old = now[i];
@@ -265,8 +299,8 @@ namespace WhatWaterBecomes
                         // Sleep the submillimetre tail after it has lost
                         // both its height and its remaining momentum.
                         float energy = math.abs(next.x)+math.abs(next.y)*2.4f;
-                        if (energy<.0021f) next.xy *= .957f;
-                        bool weak = energy<.00053f && next.z<.004f;
+                        if (energy<.0012f) next.xy *= .96f;
+                        bool weak = energy<.00027f && next.z<.004f;
                         now[k] = weak ? default:next;
                         if (!weak) live.active.Include(x);
                     }
@@ -357,11 +391,72 @@ namespace WhatWaterBecomes
             return free;
         }
 
-        public void Pour(Vector3 p,Vector3 normal,Vector3 velocity,double volume,float radius) =>
-            runoff?.Pour(p,normal,velocity,volume,radius);
+        public void Pour(Vector3 p,Vector3 normal,Vector3 velocity,double volume,float radius)
+        {
+            if (volume<=0 || runoff==null) return;
+            if (Lake(p,out var level))
+            {
+                // Landing at the free surface must not first fall to the
+                // bed, even if the new column is over the old bank height.
+                p.y = level;
+                normal = Vector3.up;
+            }
+            runoff.Pour(p,normal,velocity,volume,radius);
+        }
+
+        public void Inlet(Vector3 p,float strength)
+        {
+            var column = Terrain.Read(p);
+            if (column.mm==0) return;
+            p.y = Terrain.Level(column);
+            Grid.Impact(ref Waterline(p).grid,p,.63f,strength);
+        }
+
+        float Crest(Vector3 point,float depth)
+        {
+            if (!Active) return 0;
+            // Bilinear interpolation matches the surface texture, also
+            // across a fine-cell boundary swept by a fast incoming jet.
+            float u = point.x/Cell, v = point.z/Cell;
+            int x = Mathf.FloorToInt(u), z = Mathf.FloorToInt(v);
+            u -= x;
+            v -= z;
+            float h = 0;
+            foreach (var patch in surfaces)
+            {
+                ref var grid = ref patch.grid;
+                h += math.lerp(math.lerp(grid.Height(x,z),grid.Height(x+1,z),u),
+                               math.lerp(grid.Height(x,z+1),grid.Height(x+1,z+1),u),v);
+            }
+            float k = h<0 ? 6.49f : 3.33f;
+            return Mathf.Max(.004f-depth,h/Mathf.Sqrt(1+k*k*h*h)*Mathf.SmoothStep(0,1,(depth-.016f)/.084f));
+        }
+
+        public bool Lake(Vector3 point,out float level)
+        {
+            var s = Terrain.Read(point);
+            level = Terrain.Level(s);
+            if (s.mm==0) return false;
+            float bottom = (float)s.stage-s.Column;
+            level += Crest(point,level-bottom);
+            return point.y>=bottom-.115f && point.y<=level+.016f;
+        }
+
+        // Height query for falling particles and the leading edge of the
+        // jet. No dependency on the camera window or current render mesh.
+        public bool SurfaceAt(Vector3 point,out float level)
+        {
+            level = 0;
+            if (river==null) return false;
+            var s = Terrain.Read(point);
+            if (s.mm==0) return runoff.Surface(point,out level,true);
+            level = Terrain.Level(s);
+            level += Crest(point,level-(float)s.stage+s.Column);
+            return true;
+        }
 
         public bool WaterLevel(Vector3 point,out float level) =>
-            Terrain.Surface(point,out level) || (runoff!=null && runoff.Surface(point,out level));
+            Lake(point,out level) || (runoff!=null && runoff.Surface(point,out level));
 
         public bool InPool(Vector3 point) => WaterLevel(point,out _);
 
@@ -373,7 +468,7 @@ namespace WhatWaterBecomes
 
         public void StepIn(Vector3 sole,Vector3 stride,int side)
         {
-            if (!Terrain.Surface(sole,out float level))
+            if (!Lake(sole,out float level))
             {
                 if (runoff!=null && runoff.Surface(sole,out _))
                     runoff.Press(spray,sole,stride,.52f,.48f,true);
@@ -395,7 +490,8 @@ namespace WhatWaterBecomes
                 float size = spray.Range(.033f,.079f);
                 float lift = spray.Range(3.2f,6.6f)-size*17;
                 var kick = dir*spray.Range(2,4.2f)+Vector3.up*lift+forward*.48f;
-                spray.WakeBead(sole+release,kick*force,level,size,release);
+                double amount = river.Lift(Terrain.Read(sole).node,size);
+                spray.WakeBead(sole+release,kick*force,level,size,release,amount);
             }
         }
 
@@ -403,7 +499,7 @@ namespace WhatWaterBecomes
         // one source of foam. Neither input nor the rig can paint a decal.
         public void Impulse(Vector3 point,float force,Vector3 normal=default)
         {
-            if (!Terrain.Surface(point,out float level))
+            if (!Lake(point,out float level))
             {
                 if (runoff!=null && runoff.Surface(point,out _))
                     runoff.Press(spray,point,normal,Mathf.Clamp(force,.2f,1.35f),1.04f,true);
@@ -426,7 +522,21 @@ namespace WhatWaterBecomes
                 float surge = 1+.13f*Mathf.Sin(3*a+phase)+.11f*Mathf.Cos(7*a-phase);
                 float strength = .052f*force*(.46f+.54f*alignment)*surge;
                 float reach = Terrain.Spread(point,dir,radius+.25f*(surge-1),.05f);
-                if (reach>.14f) surface.grid.Displace(point+dir*reach,dir,strength,.195f);
+                if (reach<=.14f) continue;
+                var rim = point+dir*reach;
+                surface.grid.Displace(rim,dir,strength,.195f);
+                // A breaking crest throws a few mass-carrying drops. The
+                // smaller white spray is optical and never supplies water.
+                if (!spray || (i&1)!=0 || force<.32f) continue;
+                var cell = Terrain.Read(rim);
+                if (cell.mm==0) continue;
+                float size = (.059f+.034f*force)*(.84f+.16f*surge);
+                double amount = river.Lift(cell.node,size);
+                if (amount<=0) continue;
+                float ground = Terrain.Level(cell);
+                rim.y = Mathf.Max(ground,level)+.051f;
+                var speed = dir*((1.65f+force*2.7f)*surge)+Vector3.up*((2+force*3.1f)*surge);
+                spray.WakeBead(rim,speed,ground,size,rim-point,amount);
             }
         }
 
@@ -438,7 +548,7 @@ namespace WhatWaterBecomes
 
         public void Return(Vector3 point,float radius,float speed)
         {
-            if (!Terrain.Surface(point,out float level))
+            if (!Lake(point,out float level))
             {
                 if (runoff!=null && radius>.08f && runoff.Surface(point,out _))
                     runoff.Press(null,point,Vector3.zero,Mathf.Min(.32f,radius*speed*.2f),.38f,false);
@@ -488,7 +598,7 @@ namespace WhatWaterBecomes
                 // between two rendered frames, especially on a low bank.
                 if (back>.15f && s.mm>0 && Mathf.Abs((float)s.stage-at.y)<back+.23f)
                     at.y = (float)s.stage-s.Column;
-                if (!Terrain.Surface(at,out float level))
+                if (!Lake(at,out float level))
                 {
                     // Apply pressure over the swept path even on a dash
                     // that starts and ends outside a narrow rivulet.
@@ -532,8 +642,9 @@ namespace WhatWaterBecomes
                     {
                         var kick = side*spray.Range(.81f,2.45f)+forward*spray.Range(-.39f,.98f);
                         kick.y = spray.Range(1.62f,3.26f)+1.23f*rush;
-                        spray.WakeBead(source+Vector3.up*.061f,kick,level,
-                                       spray.Range(.025f,.063f),source-at);
+                        float size = spray.Range(.025f,.063f);
+                        double amount = k==0 ? river.Lift(Terrain.Read(source).node,size) : 0;
+                        spray.WakeBead(source+Vector3.up*.061f,kick,level,size,source-at,amount);
                     }
                 }
                 if (nextFleck<=0) nextFleck = spray.Range(.071f,.16f)*(1+.73f*rush);

@@ -151,8 +151,8 @@ namespace WhatWaterBecomes
         {
             if (rippleDelay>0 && (lastRipple-point).sqrMagnitude<3.5f) return;
             lastRipple = point;
-            rippleDelay = .18f;
-            spray.Wake.Impulse(point,fresh?.84f:.51f,fresh?default:tangent.normalized);
+            rippleDelay = .49f;
+            spray.Wake.Impulse(point,fresh?1.08f:.35f,fresh?default:tangent.normalized);
         }
 
         public bool TrySpinSplash(Vector3 at,float radius,float age)
@@ -183,22 +183,23 @@ namespace WhatWaterBecomes
             {
                 // Only the ripple needs a pool. On solid ground the spray
                 // opens at the actual impact, tangent to the hillside.
-                if (spray.Wake.Terrain.Surface(surface,out float level))
+                if (spray.Wake.Lake(surface,out float level))
                 {
                     surface.y = level;
                     normal = Vector3.up;
                     Ripple(surface,tangent,fresh);
                 }
                 else if (normal.y>.7f && spray.Wake.WaterLevel(surface,out var pool)
-                         && pool>surface.y+.065f)
+                         && (jet.WetHit || pool>surface.y+.065f))
                 {
                     // The runoff solver already takes the jet's momentum.
-                    // Seat the crown at the rising surface of a deep pool.
+                    // A swept water hit already sits on the free surface.
                     surface.y = pool;
                     normal = Vector3.up;
                 }
                 else dry = true;
                 floor = surface.y;
+                if (!dry) { contact.point=surface; contact.normal=normal; }
             }
             else
             {

@@ -78,7 +78,7 @@ namespace WhatWaterBecomes
             public Vector3 origin, velocity, neck;
             public float age, life, radius, stretch;
             public float air, mistScale;
-            public double volume; // only a detached jet core or displaced runoff
+            public double volume; // detached jet core, runoff or displaced lake water
             public float fall; // half the launch gravity for ballistic spray
             public bool settle, released, swept, skip;
             public Flight flight;
@@ -165,7 +165,7 @@ namespace WhatWaterBecomes
         int sprayRun;
         float burstCarry, burstSlip, burstScale;
 
-        public static WaterSplash Create(MeshRenderer emitter, Bounds field, WaterPlayer player=null)
+        public static WaterSplash Create(MeshRenderer emitter, WaterPlayer player=null)
         {
             // Keep the spray at the scene root so it can drain independently
             // of the character. The river advances on its own clock.
@@ -189,7 +189,7 @@ namespace WhatWaterBecomes
             system.display.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             system.properties = new MaterialPropertyBlock();
             system.properties.SetFloat("_Spray",1);
-            system.fieldY = field.max.y;
+            system.fieldY = player ? WaterPlayer.FoundationHeight : 0;
             system.fineSpray = new FineSpray(system,system.sprayMaterial,3*MaxDrops+system.fragments.Length+2*MaxRuns);
             system.sweeps.Create(system);
             system.geometry.Create(system);
@@ -368,9 +368,7 @@ namespace WhatWaterBecomes
             var end = origin+Offset(velocity,life);
             // Stop at the free surface rather than letting every water bead
             // hit the riverbed first. Recheck the projected cell at impact.
-            var column = Wake.Terrain.Read(end);
-            float level = Wake.Terrain.Level(column);
-            if (column.mm>0 && column.stage<=floor+.26f && origin.y>level+.002f)
+            if (Wake.SurfaceAt(end,out float level) && level>=floor-.03f && origin.y>level+.002f)
                 return Mathf.Abs(level-floor)<.016f ? life : TimeToFloor(origin.y-level,velocity);
             if (FirstSurface(end+Vector3.up*.13f,Vector3.down,110,out var hit) &&
                 hit.normal.y>.7f && hit.point.y<floor-.05f)
@@ -526,7 +524,7 @@ namespace WhatWaterBecomes
             if (!hit.collider)
             {
                 Vector3 at = d.origin+Offset(d.velocity,d.life,d.fall);
-                if (Wake.Terrain.Surface(at,out float level))
+                if (Wake.WaterLevel(at,out float level))
                 {
                     at.y = level;
                     hit.point = at;
@@ -620,7 +618,7 @@ namespace WhatWaterBecomes
                 this.center = center;
                 this.terrain = terrain;
                 var cell = terrain.Read(center);
-                depth = cell.Column+terrain.Added(cell);
+                depth = Mathf.Max(0,cell.Column+terrain.Level(cell)-(float)cell.stage);
             }
 
             public const int Samples = 36;
@@ -999,7 +997,7 @@ namespace WhatWaterBecomes
         {
             if (draining) return;
             // A foot pushes off the bed, but the spray starts at the surface.
-            if (!Wake.Terrain.Surface(ground,out float level))
+            if (!Wake.Lake(ground,out float level))
             {
                 Wake.Scatter(ground,velocity,.78f,random.Next(12,21));
                 return;
@@ -1050,7 +1048,7 @@ namespace WhatWaterBecomes
         {
             if (draining) return;
             float scale = bounce.SprayScale;
-            if (!Wake.Terrain.Surface(floorPoint,out float level))
+            if (!Wake.Lake(floorPoint,out float level))
             {
                 Wake.Scatter(floorPoint,carried,scale,random.Next(18,31));
                 return;
@@ -1605,9 +1603,9 @@ namespace WhatWaterBecomes
         }
 
         // Sample once at birth. Pressure favours heavier pieces, but each
-        // sheet and bead has its own size, from the old size up to double.
+        // sheet and bead has its own size. Leave the breaking rim visible.
         internal float ImpactScale(float pressure) =>
-            1+Mathf.SmoothStep(0,1,Range(0,1)+.16f*pressure);
+            .82f+.73f*Mathf.SmoothStep(0,1,Range(0,1)+.16f*pressure);
 
         internal void ImpactJet(in JetSurface.Plume p, bool fresh, int fans)
         {
@@ -1672,7 +1670,7 @@ namespace WhatWaterBecomes
             Wet(wall,hit);
             var foot = hit.center+hit.normal*.78f;
             foot.y = hit.floor;
-            bool wet = Wake.Terrain.Surface(foot,out float waterline);
+            bool wet = Wake.Lake(foot,out float waterline);
             if (wet) hit.floor = waterline;
             var film = new WallFilm {
                 hit = hit, across = Vector3.Cross(Vector3.up,hit.normal),

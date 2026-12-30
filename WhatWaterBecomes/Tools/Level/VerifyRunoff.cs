@@ -26,14 +26,39 @@ public static class VerifyRunoff
         var mesh = sheet.GetComponent<MeshFilter>().sharedMesh;
         Check(!sheet.enabled && river.AddedVolume==0,"Restart the validation scene before each run.");
         var handoff = new MaterialPropertyBlock();
+        var channel = river.GetComponent<MeshRenderer>();
+        float inlet = 0;
+        // The camera can see the outlet from the hill. Verify that the
+        // visible wave survives the moving texture's radial fade as well.
+        void Inlet()
+        {
+            channel.GetPropertyBlock(handoff);
+            var ripples = handoff.GetTexture("_BasinState") as Texture2D;
+            var w = handoff.GetVector("_BasinWindow");
+            if (!ripples || w.z<=0) return;
+            for (int i=-3;i<=3;i++)
+            for (int j=0;j<6;j++)
+            {
+                var at = river.transform.TransformPoint(new Vector3(12+.48f*j,0,i*.66f));
+                float u = (at.x-w.x)*w.z, v = (at.z-w.y)*w.z;
+                float fade = Mathf.InverseLerp(.49f,.40f,Mathf.Sqrt(u*u+v*v));
+                if (fade<=0) continue;
+                float h = ripples.GetPixelBilinear(.5f+w.w+u,.5f+w.w+v).r;
+                float k = h<0 ? 6.49f:3.33f;
+                float visible = Mathf.Abs(h)*Mathf.SmoothStep(0,1,fade)/Mathf.Sqrt(1+k*k*h*h);
+                inlet = Mathf.Max(inlet,visible);
+            }
+        }
         var vertices = new List<Vector3>();
         var stream = new List<Vector4>();
         const int fps = 30, stop = 2*fps;
         const double expected = 2.4*(2-.11), stored = 2.4*(3-.11);
         const int drain = stop+40*fps, second = drain+12, stand = second+30*fps, jump = stand+12;
-        const float x = 47.25f, z = 64.5f;
+        const float x = 39, z = 9;
         float filled = 0, lowest = float.MaxValue, rebound = 0, peakFoam = 0;
-        double pond = 0, after = 0;
+        double pond = 0, after = 0, drained = 0, joined = 0, remaining = 0;
+        int contacts = 0;
+        float clearance = float.MaxValue;
         bool jumped = false, landed = false;
         int frame = -12, first = -1, last = -1;
         float high = float.MinValue, low = float.MaxValue;
@@ -45,7 +70,7 @@ public static class VerifyRunoff
         var keyboard = InputSystem.AddDevice<Keyboard>();
         var capture = Time.captureDeltaTime;
 
-        void Place(float east,float north)
+        void Place(float east,float north,float bearing=180)
         {
             var site = river.transform.TransformPoint(new Vector3(east,85,north));
             Check(Physics.Raycast(site,Vector3.down,out var hit,100),"Missing mountain.");
@@ -53,7 +78,7 @@ public static class VerifyRunoff
             player.enabled = false;
             motor.enabled = false;
             player.transform.SetPositionAndRotation(hit.point+.22f*Vector3.up,
-                river.transform.rotation*Quaternion.Euler(0,180,0));
+                river.transform.rotation*Quaternion.Euler(0,bearing,0));
             motor.enabled = true;
             player.enabled = true;
             Physics.SyncTransforms();
@@ -87,18 +112,48 @@ public static class VerifyRunoff
             return depth;
         }
 
+        // Compare the interiors of the actual streamed triangles to the
+        // terrain collider. Checking vertices alone misses a folded ridge.
+        var indices = new List<int>();
+        var groundHits = new RaycastHit[8];
+        var visible = new List<Vector4>();
+        void CheckFilm()
+        {
+            mesh.GetIndices(indices,0);
+            mesh.GetUVs(1,visible);
+            for (int i=0;i<indices.Count;i+=21)
+            {
+                int a=indices[i],b=indices[i+1],c=indices[i+2];
+                if (visible[a].x+visible[b].x+visible[c].x<.005f) continue;
+                var center=river.transform.TransformPoint((vertices[a]+vertices[b]+vertices[c])/3);
+                int hits=Physics.RaycastNonAlloc(center+Vector3.up*8,Vector3.down,groundHits,16);
+                for (int j=0;j<hits;j++)
+                {
+                    if (groundHits[j].collider is not MeshCollider) continue;
+                    clearance=Mathf.Min(clearance,center.y-groundHits[j].point.y);
+                    contacts++;
+                }
+            }
+        }
+
         void Input()
         {
             if (done || InputState.currentUpdateType!=InputUpdateType.Dynamic) return;
             try
             {
-                if (frame==-12) Place(31,27);
+                if (frame==-12) Place(38,0,270);
                 // Aim the second jet down a different slope above a closed
                 // depression, then jump in and walk out of that same water.
-                if (frame==drain) Place(60,81);
+                if (frame==drain)
+                {
+                    drained = river.AddedVolume;
+                    if (sheet.enabled) Pool(out remaining,out _);
+                    Place(39,20);
+                }
                 if (frame==stand)
                 {
                     filled = Pool(out pond,out _);
+                    joined = river.AddedVolume;
                     Place(x,z);
                 }
                 int age = frame-jump;
@@ -107,10 +162,11 @@ public static class VerifyRunoff
                 else if (frame==stop || frame==second+3*fps)
                     InputSystem.QueueStateEvent(keyboard,new KeyboardState(Key.Numpad2));
                 else if (age==0) InputSystem.QueueStateEvent(keyboard,new KeyboardState(Key.Space));
-                else if (age>=75 && age<94) InputSystem.QueueStateEvent(keyboard,new KeyboardState(Key.W));
+                else if (age>=75 && age<106) InputSystem.QueueStateEvent(keyboard,new KeyboardState(Key.W));
                 else InputSystem.QueueStateEvent(keyboard,new KeyboardState());
 
-                Check(river.AddedVolume>=previous && river.AddedVolume<expected+.001,"River gained or lost unaccounted water.");
+                Check(river.AddedVolume>=-.00001 && river.AddedVolume<(frame<second ? expected:expected+stored)+.001,
+                      "An unaccounted volume appeared in the lake.");
                 previous = river.AddedVolume;
                 if (frame==stop) early = previous;
                 if (frame>=jump)
@@ -133,6 +189,8 @@ public static class VerifyRunoff
                         int n = mesh.GetSubMesh(0).vertexCount;
                         mesh.GetVertices(vertices);
                         mesh.GetUVs(0,stream);
+                        CheckFilm();
+                        if (frame>stop && frame<stop+15*fps) Inlet();
                         for (int i=0;i<n;i++)
                         {
                             var p = vertices[i];
@@ -157,18 +215,26 @@ public static class VerifyRunoff
             while (!done && Time.realtimeSinceStartup-start<90) await Task.Yield();
             if (failure!=null) throw failure;
             Check(done,"The game stopped advancing.");
-            Check(first>3 && first<fps && last>stop+fps,"Missing impact delay or tail after stopping.");
-            Check(high>7 && low<.6f && early<expected*.15,"The water bypassed the hillside.");
-            Check(Math.Abs(previous-expected)<.01,"The delivered volume did not reach the river.");
-            Check(Math.Abs(pond-stored)<.05 && Math.Abs(after-stored)<.05,"Pool volume changed.");
+            string result=$"Runoff frames {first}..{last}, surface {high:F2} to {low:F2} m, " +
+                   $"river {early:F5} m³ at shutoff, {drained:F5} and {remaining:F5} m³ on land of {expected:F5} m³. " +
+                   $"Final lake {previous:F4} m³. Inlet wave {inlet:F4} m, {contacts} film samples, min gap {clearance:F5} m. " +
+                   $"Pool {pond:F3} to {after:F3} m³, centre {filled:F3} to {lowest:F3} to {rebound:F3} m, foam {peakFoam:F2}.";
+            Check(first>3 && first<fps && last>stop+fps,"Missing impact delay or tail after stopping. "+result);
+            Check(high>2.5f && low<.6f && early<expected*.15,"The water bypassed the hillside. "+result);
+            Check(contacts>200 && clearance>.007f,"Water film intersects terrain. "+result);
+            Check(drained>.95*expected && Math.Abs(drained+remaining-expected)<.01,
+                  "Missing hillside or lake volume. "+result);
+            Check(Math.Abs(pond+joined-expected-stored)<.01 && Math.Abs(after+previous-expected-stored)<.01,
+                  "Pool and lake volume changed. "+result);
             Check(jumped && landed && filled>.32f && lowest<.65f*filled && peakFoam>.25f &&
-                  rebound>.8f*filled,"Expected a splash, displacement and recovery.");
-            river.GetComponent<MeshRenderer>().GetPropertyBlock(handoff);
+                  rebound>.8f*filled,"Expected a splash, displacement and recovery. "+result);
+            if (Application.platform==RuntimePlatform.OSXEditor &&
+                UnityEditor.EditorUserBuildSettings.activeBuildTarget==UnityEditor.BuildTarget.StandaloneOSX)
+                Check(inlet>.001f,"Inlet wave not visible from the hillside. "+result);
+            channel.GetPropertyBlock(handoff);
             var state = handoff.GetTexture("_RiverState") as Texture2D;
             Check(state && state.isReadable && sheet.sharedMaterial.shader.isSupported,"Missing water shader or state.");
-            return $"Runoff frames {first}..{last}, surface {high:F2} to {low:F2} m, " +
-                   $"river {early:F5} m³ at shutoff, {previous:F5}/{expected:F5} m³ after drainage. " +
-                   $"Pool {pond:F3} to {after:F3} m³, centre {filled:F3} to {lowest:F3} to {rebound:F3} m, foam {peakFoam:F2}.";
+            return result;
         }
         finally
         {

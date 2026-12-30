@@ -40,6 +40,7 @@ namespace WhatWaterBecomes
         Vector3 anchor;
         Quaternion dropRotation = Quaternion.identity;
         Vector3 cameraTarget, cameraVelocity, initialOffset, pitchAxis;
+        Vector3 lookAhead, lookVelocity;
         Quaternion initialRotation;
         Vector2 orbit, goalOrbit, orbitSpeed, pitchLimits, lastPointer;
         float targetHeight, initialSize, terrainHeight, eyeLift, liftSpeed;
@@ -95,7 +96,7 @@ namespace WhatWaterBecomes
             // A brief disable can leave live spray draining in the scene.
             // Reuse it without replaying release events from the current pose.
             if (spray) spray.Resume();
-            else spray = WaterSplash.Create(water,player ? player.FieldBounds : default,player);
+            else spray = WaterSplash.Create(water,player);
             if (player) contact = new WaterContact(characterBody,bounce);
             // A thin meniscus stretched between the two moving poles of the bow.
             var child = new GameObject("Water filament");
@@ -190,7 +191,7 @@ namespace WhatWaterBecomes
             ResetView();
             orbit = goalOrbit;
             zoom = goalZoom;
-            cameraVelocity = Vector3.zero;
+            cameraVelocity = lookAhead = lookVelocity = Vector3.zero;
             orbitSpeed = Vector2.zero;
             zoomSpeed = eyeLift = liftSpeed = 0;
         }
@@ -709,6 +710,13 @@ namespace WhatWaterBecomes
             // Carry vertical velocity through changes of support. At close
             // zoom allow less horizontal lag so a dash stays in the frame.
             float scale = Mathf.Min(1,zoom);
+            // Frame both ends of a sustained arc. Gate this by body
+            // heading, not the spinning nozzle, to avoid a circling camera.
+            bool pouring = player && spray && spray.JetStream.Firing && !spin.Turning;
+            var shift = pouring ? player.transform.forward*(3.65f*scale) : Vector3.zero;
+            lookAhead = Vector3.SmoothDamp(lookAhead,shift,ref lookVelocity,
+                                           pouring ? .29f:.48f,11,dt);
+            target += lookAhead;
             float panTime = .076f*scale;
             cameraTarget.x = Mathf.SmoothDamp(cameraTarget.x,target.x,ref cameraVelocity.x,panTime,Mathf.Infinity,dt);
             cameraTarget.z = Mathf.SmoothDamp(cameraTarget.z,target.z,ref cameraVelocity.z,panTime,Mathf.Infinity,dt);

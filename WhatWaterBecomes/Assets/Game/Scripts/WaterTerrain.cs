@@ -19,7 +19,8 @@ namespace WhatWaterBecomes
         public struct Sample
         {
             public half stage;
-            public ushort node;
+            public ushort node, b, c;
+            public byte wb, wc;
             public byte mm;
             public byte shore;
             public float Column => mm*.001f;
@@ -107,8 +108,17 @@ namespace WhatWaterBecomes
                             map.tiles[key] = slot+1;
                             map.cells.Resize(slot+Size*Size,NativeArrayOptions.ClearMemory);
                         }
+                        // Keep the largest coefficient implicit. Querying a
+                        // moving waterline now interpolates the same face as
+                        // the renderer instead of jumping by one coarse cell.
+                        int first=ia, second=ib, third=ic;
+                        float wb=p, wc=q;
+                        if (p>r && p>q) { first=ib; second=ia; wb=r; }
+                        else if (q>r) { first=ic; third=ia; wc=r; }
                         map.cells[slot+offset] = new Sample { stage=(half)y,
-                            node=(ushort)(p>r && p>q?ib:q>r?ic:ia), mm=Millimetres(d) };
+                            node=(ushort)first, b=(ushort)second, c=(ushort)third,
+                            wb=(byte)math.round(math.saturate(wb)*255),
+                            wc=(byte)math.round(math.saturate(wc)*255), mm=Millimetres(d) };
                     }
                     else
                     {
@@ -179,8 +189,12 @@ namespace WhatWaterBecomes
 
         // Keep the immutable bed and wet mask separate from the delivered
         // volume. All copies of the terrain see the same live stage.
-        public float Added(Sample s) => s.mm==0 ? 0 : rise[s.node];
-        public float Level(Sample s) => (float)s.stage+Added(s);
+        public float Level(Sample s)
+        {
+            if (s.mm==0) return s.stage;
+            float a=rise[s.node];
+            return (float)s.stage+a+((rise[s.b]-a)*s.wb+(rise[s.c]-a)*s.wc)*(1f/255);
+        }
 
         public bool Surface(Vector3 p, out float level)
         {

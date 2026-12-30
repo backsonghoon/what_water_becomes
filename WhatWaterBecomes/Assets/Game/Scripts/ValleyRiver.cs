@@ -20,9 +20,12 @@ namespace WhatWaterBecomes
         WaterWake wake;
         Runoff runoff;
 
-        // Water delivered to the channel since the start of this scene (m³).
-        public double AddedVolume => flow?.AddedVolume ?? 0;
+        // Net change of stored lake volume (m³). Below zero while a jump
+        // carries a little of the original lake into the air or onto land.
+        public double AddedVolume => flow==null ? 0 : flow.AddedVolume-runoff.ReturnedToLand;
         RiverFoam foam;
+        LakeSurface surface;
+        public Mesh Channel { get; private set; }
         AudioSource stream;
         float streamVolume, interval;
         WaterPlayer focus;
@@ -33,6 +36,7 @@ namespace WhatWaterBecomes
         {
             if (flow!=null) return;
             var mesh = GetComponent<MeshFilter>().sharedMesh;
+            Channel = mesh;
             var v = mesh.vertices;
             var data = new System.Collections.Generic.List<Vector4>(mesh.vertexCount);
             mesh.GetUVs(0,data);
@@ -43,6 +47,7 @@ namespace WhatWaterBecomes
             runoff = new Runoff(this,ground);
             wake = new WaterWake(bed,flow,GetComponent<MeshRenderer>(),runoff);
             if (foamMaterial) foam = new RiverFoam(this,bed,flow,v);
+            surface = new LakeSurface(this,v,uv);
             if (creek)
             {
                 stream = gameObject.AddComponent<AudioSource>();
@@ -62,6 +67,19 @@ namespace WhatWaterBecomes
             return wake;
         }
 
+        // Sample at the foot (world space). Report the same moving free
+        // surface and horizontal current used by wakes and the wet material.
+        public bool SampleWater(Vector3 foot,out float level,out Vector3 current)
+        {
+            level = 0;
+            current = Vector3.zero;
+            if (wake==null) return false;
+            if (!wake.Lake(foot,out level)) return runoff.Sample(foot,out level,out current);
+            var v = flow.current[bed.Read(foot).node];
+            current = new Vector3(v.x,0,v.y);
+            return true;
+        }
+
         void LateUpdate()
         {
             float dt = Mathf.Min(.1f,Time.deltaTime);
@@ -69,7 +87,8 @@ namespace WhatWaterBecomes
             var center = focus ? focus.transform.position : transform.position;
             wake.Contact(focus,dt);
             runoff.Advance(dt,center,wake);
-            flow.Advance(dt);
+            flow.Advance(dt,focus);
+            surface.Follow(center);
             foam?.Advance(dt,center);
             if (stream) Listen(center,dt);
             wake.Advance(dt,center);
@@ -104,6 +123,7 @@ namespace WhatWaterBecomes
         void OnDestroy()
         {
             if (stream) Destroy(stream);
+            surface?.Dispose();
             foam?.Dispose();
             wake?.Dispose();
             runoff?.Dispose();

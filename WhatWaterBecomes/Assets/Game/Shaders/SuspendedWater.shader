@@ -597,9 +597,12 @@ Shader "What Water Becomes/Suspended Water"
                 return float3(.087,.296,.39);
                 #else
                 float3 background = SampleSceneColor(uv+delta);
-                // Temper the orange cast of sunlit gravel in small droplets.
-                float warm = saturate(.23+1.86*(background.r-background.b));
-                return lerp(background,background*float3(.43,.86,1.13)+float3(.001,.031,.078),warm);
+                // The opaque copy only contains the sunlit bed. Include
+                // blue-green in-scattering before the clear lens transmits
+                // it, strongest where the ochre bank would tint the spray.
+                float warm = saturate(.64+1.68*(background.r-background.b));
+                float3 light = background*float3(.15,.71,1.02)+float3(.002,.094,.203);
+                return lerp(background,light,warm);
                 #endif
             }
 
@@ -760,7 +763,7 @@ Shader "What Water Becomes/Suspended Water"
                 float lower = saturate(.49-n.y);
                 float horizon = smoothstep(-.24,.15,transmitted.y);
                 float3 sky = lerp(lightField(transmitted),WaterRim,.41*horizon);
-                float3 c = lerp(clear,sky,saturate(1.-_Clarity+.21*horizon));
+                float3 c = lerp(clear,sky,saturate(1.-_Clarity+.31*horizon));
                 float3 sun = skySun();
                 float flash = saturate(dot(ray,sun));
                 float focus = saturate(dot(transmitted,sun));
@@ -770,8 +773,8 @@ Shader "What Water Becomes/Suspended Water"
                 float arc = bell((nv-.58+.12*n.y)*13.);
                 float band = bell((transmitted.y+.026)*10.);
                 float key = saturate(dot(n,normalize(v+float3(-.32,.54,.13))));
-                c += WaterRim*(.27*arc+.23*band)*lower;
-                c += WaterGlint*(.013+.093*arc+1.24*pow(key,163.)+.51*pow(1-nv,4));
+                c += WaterRim*(.31*arc+.33*band)*lower;
+                c += WaterGlint*(.019+.13*arc+1.42*pow(key,122.)+.68*pow(1-nv,4));
                 c += WaterGlint*_MainLightColor.rgb*(3.56*pow(flash,92.)+.12*pow(flash,12.)+1.12*pow(focus,28.));
                 // A mist bead covers only a few pixels at the play camera.
                 c += WaterGlint*(.20+.11*nv)*(1.-smoothstep(.007,.021,radius));
@@ -898,9 +901,9 @@ Shader "What Water Becomes/Suspended Water"
                         float3 c = sprayLight(n,v,clear,curtain ? .93 : 1.67);
                         float filament = (1-cap)*bell(3.7*sin(17*p.y+.63*detail.x+.79*sin(.97*s)));
                         float light = pow(saturate(detail.b+.32*filament),2);
-                        c *= float3(.61,.93,1.11);
-                        c += WaterRim*(.029+.17*rim+.15*light+.053*filament);
-                        c = whiteWater(c,detail,air+.16*rim+.14*light,.34+.52*air);
+                        c *= float3(.28,.83,1.06);
+                        c += float3(.29,.82,1)*(.038+.15*rim+.15*light+.067*filament);
+                        c = whiteWater(c,detail,air+.16*rim+.14*light,.26+.42*air);
                         if (curtain)
                         {
                             c = lerp(c,WaterGlint*(.63+.5*detail.a),.32*air*air);
@@ -911,7 +914,7 @@ Shader "What Water Becomes/Suspended Water"
                             // Faster aerated streaks overtake the surface
                             // highlights all the way to the splash.
                             float inner = .47*(i.label.x-1.29*_JetTravel);
-                            float pressure = (1-cap)*(.45+.65*air);
+                            float pressure = (1-cap)*(.31+.56*air);
                             c = outletWater(c,section,inner,pressure,detail.xy);
                             c *= lerp(float3(.16,.27,.41),1.,smoothstep(-.59,.07,i.label.x));
                         }
@@ -1151,7 +1154,13 @@ Shader "What Water Becomes/Suspended Water"
                 // Limit broad milky reflections head-on while retaining the
                 // sky and caustics around the silhouette and breaking waves.
                 float window = smoothstep(.125,.61,nv)*(1-.51*saturate(surf.y+surf.x));
-                c = lerp(c,transmitted,clarity*window*lerp(.72,.86,hit.coverage));
+                c = lerp(c,transmitted,clarity*window*lerp(.65,.82,hit.coverage));
+                if (_Character.w<1.5)
+                {
+                    float path = saturate(.34*liquid+.23);
+                    c = lerp(c,c*float3(.28,.86,1.1)+float3(.002,.059,.143),path);
+                    c += WaterRim*bell((nv-.41+.035*current)*18.)*(.05+.16*edge);
+                }
                 // A thin dark band just inside the grazing highlight separates
                 // the water from a bright background.
                 float contour = bell((nv-.19)*10);

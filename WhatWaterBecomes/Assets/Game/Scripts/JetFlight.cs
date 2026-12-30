@@ -30,7 +30,7 @@ namespace WhatWaterBecomes
             public double volume;
             public int stream;
             public Vector2 bias;
-            public bool torn, swept, burst;
+            public bool torn, swept, burst, water;
             public RaycastHit hit;
 
             public Vector3 Velocity(float s) => Horizontal*(heading+Vector3.up*(1-2*curve*s));
@@ -66,6 +66,7 @@ namespace WhatWaterBecomes
         public int Count { get; private set; }
         public float TileSize { get; private set; }
         public RaycastHit Hit { get; private set; }
+        public bool WetHit { get; private set; }
         public Vector3 Incoming { get; private set; }
         public float ImpactCrest { get; private set; }
         int head, count, stream;
@@ -314,9 +315,52 @@ namespace WhatWaterBecomes
             Frame();
         }
 
+        // The solid sweep remains valid for the life of a parcel. Water,
+        // however, can rise or recede after launch. Trace only the part of
+        // the descending arc actually travelled this frame, stopping at
+        // the first of the moving surface, breakup and solid contact.
+        void MeetWater(ref Parcel p,float s,float advance)
+        {
+            if (p.curve<=0) return;
+            float end = Mathf.Min(Mathf.Min(s,p.end),p.tear);
+            float start = Mathf.Max(s-advance,.5f/p.curve);
+            if (end<=start) return;
+            float low = start;
+            int steps = Mathf.CeilToInt((end-start)/.16f);
+            for (int j=1;j<=steps;j++)
+            {
+                float high = Mathf.Lerp(start,end,(float)j/steps);
+                var at = p.Point(high);
+                if (!spray.Wake.SurfaceAt(at,out float y) || at.y-ContactRadius>y)
+                {
+                    low = high;
+                    continue;
+                }
+                for (int k=0;k<5;k++)
+                {
+                    float t = .5f*(low+high);
+                    var mid = p.Point(t);
+                    if (spray.Wake.SurfaceAt(mid,out float surface) && mid.y-ContactRadius<=surface)
+                    {
+                        high = t;
+                        at = mid;
+                        y = surface;
+                    }
+                    else low = t;
+                }
+                p.end = high;
+                at.y = y;
+                p.hit.point = at;
+                p.hit.normal = Vector3.up;
+                p.water = true;
+                return;
+            }
+        }
+
         void Sample(Vector3 mouth, Vector3 heading, float advance)
         {
             Hit = default;
+            WetHit = false;
             var aim = (heading+Vector3.up)*.70710678f;
             // Seat the open seam well inside the bowl, even while both
             // body meshes contract during a change of form. The water
@@ -343,6 +387,7 @@ namespace WhatWaterBecomes
             {
                 ref var p = ref history[(head+History-i)%History];
                 float s = remainder+i*spacing;
+                if (p.volume>0) MeetWater(ref p,s,advance);
                 bool ended = s>=p.end;
                 bool split = gap || p.stream!=last;
                 if (p.peel>0 && s>=p.peel && !p.swept)
@@ -371,15 +416,16 @@ namespace WhatWaterBecomes
                 {
                     if (p.volume>0)
                     {
-                        var landing = p.hit.collider ? p.hit.point : p.Point(p.end);
+                        var landing = p.water || p.hit.collider ? p.hit.point : p.Point(p.end);
                         spray.Wake.Pour(landing,p.hit.normal,p.Velocity(p.end),p.volume,ContactRadius);
                         p.volume = 0;
                     }
                     // Impacts belong to the water arriving now,
                     // never to a ray from the current head pose.
-                    if ((!split || s-p.end<advance) && !Hit.collider && p.hit.collider)
+                    if ((!split || s-p.end<advance) && !WetHit && !Hit.collider && (p.water || p.hit.collider))
                     {
                         Hit = p.hit;
+                        WetHit = p.water;
                         Incoming = p.Velocity(p.end).normalized;
                         ImpactCrest = p.crest;
                     }
@@ -398,12 +444,12 @@ namespace WhatWaterBecomes
                 };
                 // Leave a progressively smaller core as the outer films spread.
                 row.radius *= 1-.23f*Mathf.SmoothStep(0,1,s/(.74f*range));
-                if (p.hit.collider && p.end-s<ContactRadius)
+                if ((p.water || p.hit.collider) && p.end-s<ContactRadius)
                     row.radius = Mathf.Max(row.radius,ContactRadius-.22f*(p.end-s));
                 row.radius *= Mathf.SmoothStep(.45f,1,(p.tear-s)/.86f);
                 // Only clip the approaching tip against the local plane.
                 // A distant high platform must not lift the rest of the arc.
-                if (p.hit.collider && p.end-s<2*Radius)
+                if ((p.water || p.hit.collider) && p.end-s<2*Radius)
                 {
                     var n = p.hit.normal;
                     row.plane = new Vector4(n.x,n.y,n.z,Vector3.Dot(n,p.hit.point)+.018f);
@@ -539,6 +585,7 @@ namespace WhatWaterBecomes
             }
             Count = head = count = stream = 0;
             Hit = default;
+            WetHit = false;
         }
     }
 }

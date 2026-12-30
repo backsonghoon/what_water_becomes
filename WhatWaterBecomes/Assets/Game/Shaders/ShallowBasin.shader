@@ -19,13 +19,18 @@ Shader "What Water Becomes/Shallow Basin"
             // The body and spray have already written depth. Tint submerged
             // toes through the water and keep every emerging drop in front.
             ZWrite Off
+            // Pull grazing films towards the eye by a single depth unit.
+            // The physical separation is provided by the terrain mesh.
+            Offset 0, -1
             Blend SrcAlpha OneMinusSrcAlpha
             HLSLPROGRAM
             #pragma target 3.5
             #pragma vertex SurfaceVertex
             #pragma fragment SurfaceFragment
             #pragma multi_compile _ _MAIN_LIGHT_SHADOWS _MAIN_LIGHT_SHADOWS_CASCADE _MAIN_LIGHT_SHADOWS_SCREEN
+            #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #include "ValleyLight.hlsl"
+            #include "CourseContact.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareOpaqueTexture.hlsl"
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/DeclareDepthTexture.hlsl"
 
@@ -46,6 +51,7 @@ Shader "What Water Becomes/Shallow Basin"
                 float3 world : TEXCOORD0;
                 float4 stream : TEXCOORD1; // velocity XZ, depth, foam
                 float2 grade : TEXCOORD2;
+                float4 sheet : TEXCOORD3; // elevation, gradient, lake overlap
             };
 
             // Limit the visible crest and trough, leaving the simulated
@@ -64,7 +70,7 @@ Shader "What Water Becomes/Shallow Basin"
 
             float fieldMask(float2 offset)
             {
-                return 1-smoothstep(.39,.49,max(abs(offset.x),abs(offset.y)));
+                return 1-smoothstep(.40,.49,length(offset));
             }
 
             float4 sampleBasin(float2 p)
@@ -80,8 +86,13 @@ Shader "What Water Becomes/Shallow Basin"
                 return float4(value.x,slope,saturate(value.y))*fieldMask(offset);
             }
 
+            float4 column(uint id)
+            {
+                return LOAD_TEXTURE2D(_RiverState,int2(id&255u,id>>8u));
+            }
+
             Point SurfaceVertex(float3 position : POSITION,float3 normal : NORMAL,
-                                float4 bed : TEXCOORD0,uint id : SV_VertexID)
+                                float4 bed : TEXCOORD0,float4 weights : TEXCOORD1,float join : TEXCOORD2)
             {
                 Point o;
                 o.world = TransformObjectToWorld(position);
@@ -89,37 +100,51 @@ Shader "What Water Becomes/Shallow Basin"
                 // are both height fields. Add their gradients in world space.
                 float3 baseNormal = TransformObjectToWorldNormal(normal);
                 o.grade = baseNormal.xz/max(.25,baseNormal.y);
+                o.sheet = 0;
                 if (_Runoff>.5)
                 {
-                    o.stream = bed;
+                    // The thin film ends at the intersection of the
+                    // moving water plane with each bank triangle.
+                    o.stream = float4(bed.xy,weights.x,bed.w);
+                    o.sheet = float4(weights.yzw,join);
                     o.clip = TransformWorldToHClip(o.world);
                     return o;
                 }
                 float4 state;
-                if (_HasFlow>.5) state = LOAD_TEXTURE2D(_RiverState,int2(id&255u,id>>8u));
+                if (_HasFlow>.5)
+                {
+                    // LakeSurface keeps the exact barycentric coordinates
+                    // of each new vertex in its coarse simulation face.
+                    state = column((uint)bed.x);
+                    if (any(weights.xy>0))
+                        state += weights.x*(column((uint)bed.y)-state)+weights.y*(column((uint)bed.w)-state);
+                }
                 else state = float4(TransformObjectToWorldDir(float3(bed.x,0,bed.y),false).xz,0,bed.w);
                 float2 offset = (o.world.xz-_BasinWindow.xy)*_BasinWindow.z;
                 float crest = _BasinWindow.z==0 ? 0 :
                     stateAt(offset+.5+_BasinWindow.w).x*fieldMask(offset);
-                float mask = smoothstep(.016,.1,bed.z);
-                o.world.y += mask*(state.z+.65*crest);
-                o.stream = float4(state.xy,bed.z+state.z,state.w);
+                float depth = bed.z+state.z;
+                float wave = max(min(0,.004-depth),smoothstep(.016,.1,depth)*crest);
+                o.world.y += state.z+wave;
+                o.stream = float4(state.xy,depth+wave,state.w);
                 o.clip = TransformWorldToHClip(o.world);
                 return o;
             }
 
             float eyeDepth(float2 uv)
             {
-                return LinearEyeDepth(SampleSceneDepth(uv),_ZBufferParams);
+                float z = SampleSceneDepth(uv);
+                return IsPerspectiveProjection() ? LinearEyeDepth(z,_ZBufferParams) : LinearDepthToEyeDepth(z);
             }
 
-            // Banks and blocks are visible in the same depth
+            // Banks and shoals are visible in the same depth
             // image as the bed. Trace a short ray in screen space, refining
             // the first crossing. Off-screen rays return to the sky smoothly.
             half3 reflection(float3 p, float3 r, half3 sky)
             {
                 half3 result = sky;
                 #if !defined(SHADER_API_MOBILE)
+                if (!IsPerspectiveProjection()) return sky;
                 float3 start = TransformWorldToView(p);
                 float3 dir = TransformWorldToViewDir(r);
                 float2 projection = float2(UNITY_MATRIX_P._m00,UNITY_MATRIX_P._m11*_ProjectionParams.x)*.5;
@@ -183,6 +208,12 @@ Shader "What Water Becomes/Shallow Basin"
                 float2 uv = GetNormalizedScreenSpaceUV(i.clip);
                 float bank = smoothstep(.016,.072,depth);
                 float4 wave = sampleBasin(p)*bank;
+                if (film>.5)
+                {
+                    // Shared corner gradients keep shallow rings smooth
+                    // across both halves of each terrain quad.
+                    wave = float4(i.sheet.x,clamp(i.sheet.yz,-.65,.65),0)*bank;
+                }
                 float t = _Time.y;
                 float2 drift = p-.33*wave.yz;
                 float4 a = advect(drift,flow,.115,2.36,.01);
@@ -191,20 +222,35 @@ Shader "What Water Becomes/Shallow Basin"
                 float2 swell = sin(float2(dot(p,float2(1.44,.73))-.85*t,dot(p,float2(-.7,1.69))+.72*t));
                 float steep = length(wave.yz);
                 float white = i.stream.w;
-                float2 ripple = .013*swell+(.066+.11*wave.w+.1*white+.026*speed)*fine;
-                float2 slope = i.grade+ripple-wave.yz;
+                // Wind ripples cross the solved flow. Their amplitude
+                // falls off on the last millimetres of the strand.
+                float2 wind = float2(.067,-.038);
+                float2 facets = SAMPLE_TEXTURE2D(_WaterDetail,sampler_WaterDetail,
+                                                  .078*p+wind*t*.27).xy-.5;
+                float2 ripple = (.012*swell+.029*facets+(.031+.037*wave.w+.056*white+.019*speed)*fine)
+                               *lerp(.42,1,bank);
+                // A mound of newly delivered water changes the refraction
+                // and reflection even after the fine ripples have passed.
+                float3 face = cross(ddy(i.world),ddx(i.world));
+                float2 grade = face.xz*sign(face.y)/max(abs(face.y),1e-7);
+                float2 slope = lerp(i.grade,clamp(grade,-2,2),.48*(1-film))
+                             +ripple-lerp(.76,.23,film)*wave.yz;
                 float3 n = normalize(float3(slope.x,1,slope.y));
                 float nv = saturate(dot(n,v));
                 float3 r = reflect(-v,n);
                 float shore = 1-smoothstep(.016,.081,depth);
                 half lit = canopyShadow(i.world);
-                float caustic = max(0,a.b+.48*b.b-.37);
+                float2 lens = .071*(b.xy-.5)+.032*swell-.19*wave.yz;
+                float caustic = SAMPLE_TEXTURE2D(_WaterDetail,sampler_WaterDetail,
+                                 p*.051+lens+.008*t).b;
+                caustic = pow(saturate(.93*caustic+.42*a.b),1.8);
                 float air = saturate(wave.w*1.25+max(0,wave.x)*2.37+steep*.32);
-                float focus = saturate(.22+.86*steep+2*wave.x);
+                float focus = saturate(.22+.92*steep+2*wave.x);
                 float4 view = TransformWorldToHClip(i.world);
 
                 #if !defined(SHADER_API_MOBILE)
-                float gap = eyeDepth(uv)-view.w;
+                float viewDepth = IsPerspectiveProjection() ? view.w : -TransformWorldToView(i.world).z;
+                float gap = eyeDepth(uv)-viewDepth;
                 shore = max(shore,1-smoothstep(.012,.132,gap));
                 float3 bent = refract(-v,n,.7502);
                 float3 flat = refract(-v,float3(0,1,0),.7502);
@@ -212,11 +258,18 @@ Shader "What Water Becomes/Shallow Basin"
                 float2 offset = TransformWorldToViewDir(shift).xy*float2(UNITY_MATRIX_P._m00,
                                   UNITY_MATRIX_P._m11*_ProjectionParams.x)*(.5*depth/view.w);
                 float2 refracted = uv+offset*(1-shore);
-                if (eyeDepth(refracted)<view.w) refracted = uv;
+                if (eyeDepth(refracted)<viewDepth) refracted = uv;
                 half3 bed = SampleSceneColor(refracted);
-                bed *= exp(-depth*float3(5.84,2.33,1.64)/max(.45,nv));
-                bed += half3(.014,.235,.255)*(.22+depth*1.31);
-                bed += (.09+bed)*half3(.34,.94,1.04)*caustic*focus*lit;
+                float path = min(depth,max(.001,gap)) / max(.36,nv);
+                float3 transmission = exp(-path*float3(16.3,5.82,4.81));
+                float3 scatter = lerp(float3(.009,.318,.287),float3(.004,.086,.157),
+                                      smoothstep(.14,.51,path+.065*(a.x-.5)));
+                bed = bed*transmission + scatter*(1-transmission);
+                bed += (.15+bed)*half3(.52,1.13,1.21)*caustic*focus*lit;
+                // Small surface shadows and transmitted light on the lee
+                // side make swell direction readable against bright sand.
+                float rimLight = saturate(dot(-wave.yz,skySun().xz)*1.7+wave.x*1.35);
+                bed += half3(.062,.38,.335)*rimLight*lit;
                 #else
                 // No camera opaque/depth copy in the mobile pipeline.
                 half3 bed = half3(.048,.329,.344)*(.65+.37*lit+.47*caustic);
@@ -224,41 +277,57 @@ Shader "What Water Becomes/Shallow Basin"
 
                 // A thin moving film picks up the sky tint of JJudy's spray.
                 // Preserve the terrain grain and the ripples of the current.
-                bed = lerp(bed,bed*half3(.36,.81,.95)+half3(.035,.246,.36),
-                           film*(.56+.27*saturate(speed)));
+                float sheet = smoothstep(.005,.095,depth);
+                float tint = film*(1-smoothstep(.05,.83,i.sheet.w));
+                bed = lerp(bed,bed*half3(.25,.85,.97)+half3(.014,.185,.291),
+                           tint*(.35+.29*sheet+.14*saturate(speed)));
                 half3 sky = airLight(r);
-                float clouds = .53+.23*sin(6.1*r.x+3.6*r.z+.065*t)
-                                    +.24*sin(9.8*r.z-2.6*r.x-.091*t);
-                sky += WaterGlint*.18*smoothstep(.29,.87,clouds);
+                float3 haze = cloudCoord(r)+float3(.018*t,0,.013*t);
+                float clouds = cloudBase(r,haze);
+                sky = lerp(sky,half3(1.08,1.01,.86),.74*smoothstep(.39,.575,clouds));
                 half3 mirror = reflection(i.world,r,sky);
                 float fresnel = .021+.979*pow(1-nv,5);
-                half3 color = lerp(bed,mirror,saturate(.115+fresnel+.08*steep));
+                half3 color = lerp(bed,mirror,saturate(.089+fresnel+.18*steep+.082*tint));
                 color *= .67+.33*lit;
+                float2 delta = p-_CoursePlayer.xz;
+                float height = max(0,_CoursePlayer.y-i.world.y);
+                float shadow = exp2(-dot(delta,delta)*.87/(1+height*.36))/(1+.85*height);
+                color *= 1-.47*shadow*saturate(_CoursePlayer.w*2);
                 float sun = saturate(dot(r,skySun()));
-                color += lit*_MainLightColor.rgb*(pow(sun,320)*2.15+pow(sun,39)*.15);
+                float rough = saturate(.46*white+.31*wave.w+.18*speed);
+                color += lit*_MainLightColor.rgb*(pow(sun,lerp(524,108,rough))*2.07+pow(sun,39)*.15);
 
                 // The same tint and crest response for footfalls, jumps,
                 // returning droplets, rapids and the spreading dash wake.
                 float glint = bell((r.y-.19+.043*a.x)*19)*.48+bell((r.y-.45+.042*b.y)*24)*.18;
                 float lightSlope = dot(wave.yz,float2(.83,.56));
-                float front = saturate(1.9*steep+3*abs(wave.x));
-                color *= 1-.54*front;
-                color += WaterGlint*(glint*(.049+steep)+.121*air+.21*front
-                                    +.21*saturate(3*lightSlope)+.17*saturate(7*wave.x));
+                float front = saturate(6.6*steep+8.2*abs(wave.x));
+                float crest = smoothstep(.003,.039,wave.x+.016*steep);
+                float trough = smoothstep(.002,.031,-wave.x);
+                color *= 1-.47*front-.27*trough;
+                // Thin moving glints ride the exposed face. Preserve
+                // deep transmission in the space between two fronts.
+                color += half3(.18,.79,1)*crest*(.153+.107*a.a);
+                color += WaterGlint*(glint*(.04+steep)+.047*air+.055*front
+                                    +.32*saturate(8*lightSlope)+.115*saturate(10*wave.x));
                 float froth = saturate(air+.89*white);
                 float bubbles = smoothstep(.82-froth*.46,1.05-froth*.47,.83*a.a+.57*b.a);
-                float foam = froth*(.18+.82*bubbles);
+                float foam = froth*(.105+.81*bubbles);
                 float lace = smoothstep(.69,.92,b.g*.59+a.a*.55);
                 foam += lace*(.26*shore+.29*saturate(speed-.29))+.04*shore;
                 color = lerp(color,WaterGlint*(.86+.21*a.b),saturate(foam));
                 color += WaterRim*shore*(.067+.09*b.a);
-                color += film*WaterRim*(.075+.09*saturate(speed*.43))*
+                color += tint*WaterRim*(.075+.09*saturate(speed*.43))*
                          smoothstep(.22,.93,a.b+.53*b.a);
-                float alpha = .82+.25*froth+.19*steep+.2*fresnel-.22*shore;
+                float fringe = bell((depth-.036-.016*(a.r+b.g-1)-.007*swell.x)*62);
+                color += (1-film)*fringe*WaterGlint*(.06+.26*smoothstep(.43,.83,a.a+.29*b.a));
+                float alpha = .923+.25*froth+.19*steep+.2*fresnel-.19*shore;
+                alpha = lerp(alpha,saturate(.59+.4*sheet+.22*froth+.19*steep),film);
                 #if defined(SHADER_API_MOBILE)
                 alpha -= .21;
                 #endif
-                return half4(valleyHaze(color,i.world),saturate(alpha+.18*film)*smoothstep(
+                alpha *= 1-smoothstep(.35,1,i.sheet.w);
+                return half4(valleyHaze(color,i.world),saturate(alpha)*smoothstep(
                     lerp(.006,.0015,film),lerp(.032,.014,film),depth));
             }
             ENDHLSL

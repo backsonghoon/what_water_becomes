@@ -38,6 +38,7 @@ Material:
     m_Ints: []
     m_Floats:
     - _HasFlow: 0
+    - _Runoff: 0
     m_Colors:
     - _BasinSize: {r: 128.8, g: 144.8, b: 0.17, a: 22}
     - _BasinWindow: {r: 0, g: 0, b: 0, a: 0}

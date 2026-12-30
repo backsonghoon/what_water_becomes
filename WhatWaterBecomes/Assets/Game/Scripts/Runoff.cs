@@ -11,6 +11,7 @@ namespace WhatWaterBecomes
         readonly RaycastHit[] hits = new RaycastHit[8];
         float elapsed, sprayDistance, rippleDelay, splashDelay;
         bool immersed;
+        public double ReturnedToLand => grid.returnedToLand;
 
         public Runoff(ValleyRiver owner,RunoffGrid ground)
         {
@@ -33,11 +34,25 @@ namespace WhatWaterBecomes
             RunoffGrid.Deposit(ref grid,p,velocity,volume,Mathf.Min(.68f,radius),wall);
         }
 
-        public bool Surface(Vector3 point,out float level)
+        public bool Surface(Vector3 point,out float level,bool fromAbove=false)
         {
             float3 p = grid.local.MultiplyPoint3x4(point);
-            if (!grid.Surface(p,hits,out level)) return false;
+            if (!grid.Surface(p,hits,out level,fromAbove)) return false;
             level += point.y-p.y;
+            return true;
+        }
+
+        public bool Sample(Vector3 foot,out float level,out Vector3 velocity)
+        {
+            velocity = Vector3.zero;
+            if (!Surface(foot,out level)) return false;
+            int k = grid.Key(grid.local.MultiplyPoint3x4(foot));
+            int slot = grid.address[k];
+            if (slot>0)
+            {
+                float2 v = grid.water[slot-1].Velocity;
+                velocity = grid.world.MultiplyVector(new Vector3(v.x,0,v.y));
+            }
             return true;
         }
 
@@ -125,19 +140,24 @@ namespace WhatWaterBecomes
             while (elapsed>=RunoffGrid.Step)
             {
                 elapsed -= RunoffGrid.Step;
-                if (grid.water.Length>0 || grid.falls.Length>0) RunoffGrid.Advance(ref grid);
+                RunoffGrid.Advance(ref grid);
             }
-            // Merge neighbouring rivulets into a single local ripple. The
-            // coarse solver still receives every packet and its momentum.
             rippleDelay -= dt;
-            if (grid.strongest>.0001 && rippleDelay<=0)
+            if (rippleDelay<=0 && grid.arrivals.Length>0)
             {
-                var at = grid.world.MultiplyPoint3x4(grid.Point(grid.entry));
-                wake.Return(at,.24f,Mathf.Min(8,1.4f+320*(float)grid.strongest));
-                rippleDelay = .095f;
+                for (int i=0;i<grid.arrivals.Length;i++)
+                {
+                    var a = grid.arrivals[i];
+                    if (a.strength<.001f) continue;
+                    var at = grid.world.MultiplyPoint3x4(grid.Point(a.key));
+                    wake.Inlet(at,Mathf.Min(1.32f,a.strength));
+                }
+                grid.ClearArrivals();
+                // Let a front clear the impact footprint before the
+                // next one catches it. Mass transfer runs on every step.
+                rippleDelay = .53f;
             }
-            grid.strongest = 0;
-            surface.Draw(ref grid,observer);
+            surface.Draw(ref grid,wake.Terrain,observer);
         }
 
         public void Dispose()

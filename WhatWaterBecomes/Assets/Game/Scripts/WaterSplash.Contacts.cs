@@ -47,12 +47,12 @@ namespace WhatWaterBecomes
         {
             // The lip, hand or strand may cross a wall before detachment.
             public Vector3 releaseOffset;
-            public float clearUntil;
+            public float clearUntil, waterUntil;
 
             public Flight(Vector3 offset)
             {
                 releaseOffset = offset;
-                clearUntil = 0;
+                clearUntil = waterUntil = 0;
             }
 
             public float Horizon(float age, float life, float fall=0) =>
@@ -286,6 +286,48 @@ namespace WhatWaterBecomes
             }
         }
 
+        // A cached clear chord is only a promise about static colliders.
+        // The water underneath it can change before the droplet arrives.
+        bool Rejoin(ref Drop d,float until)
+        {
+            if (d.volume<=0 || until<=d.flight.waterUntil) return false;
+            float start = d.flight.waterUntil;
+            d.flight.waterUntil = until;
+            float horizontal = new Vector2(d.velocity.x,d.velocity.z).magnitude;
+            int steps = Mathf.Max(1,Mathf.CeilToInt((until-start)*horizontal/.17f));
+            float low = start;
+            for (int i=1;i<=steps;i++)
+            {
+                float time = Mathf.Lerp(start,until,(float)i/steps);
+                var point = d.origin+Offset(d.velocity,time,d.fall);
+                if (Velocity(d.velocity,time,d.fall).y>=0 || !Wake.SurfaceAt(point,out float y) || point.y>y)
+                {
+                    low = time;
+                    continue;
+                }
+                for (int j=0;j<5;j++)
+                {
+                    float mid = .5f*(low+time);
+                    var at = d.origin+Offset(d.velocity,mid,d.fall);
+                    if (Wake.SurfaceAt(at,out float line) && at.y<=line)
+                    {
+                        time = mid;
+                        point = at;
+                        y = line;
+                    }
+                    else low = mid;
+                }
+                point.y = y;
+                Wake.Pour(point,Vector3.up,Velocity(d.velocity,time,d.fall),d.volume,d.radius);
+                d.volume = 0;
+                d.life = time;
+                if (d.settle) TouchDown(d);
+                d.life = 0;
+                return true;
+            }
+            return false;
+        }
+
         void ResolveContacts()
         {
             geometry.PrepareFlight(this,ref sweeps);
@@ -330,7 +372,7 @@ namespace WhatWaterBecomes
             for (int i=0; i<dropCount; i++)
             {
                 var d = drops[i];
-                if (d.life<=0) continue;
+                if (d.life<=0 || Rejoin(ref d,Mathf.Min(d.age,d.life))) continue;
                 if (d.age<d.life) drops[n++] = d;
                 else
                 {
@@ -430,6 +472,7 @@ namespace WhatWaterBecomes
                 return;
             }
             if (Ahead(segment,hit,d.origin+Offset(d.velocity,d.age,d.fall),d.age,ref d.flight)) return;
+            if (Rejoin(ref d,time)) return;
             if (d.volume>0)
             {
                 Wake.Pour(hit.point,hit.normal,Velocity(d.velocity,time,d.fall),d.volume,d.radius);
