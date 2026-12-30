@@ -74,17 +74,24 @@ Shader "What Water Becomes/Prototype Floor"
                 half3 base = _BaseColor.rgb*(.092+tile*2.15);
                 float bank = (i.ground.g-.25)*32;
                 float wet = 1-smoothstep(-.25,.66,bank);
+                float damp = 0;
                 float2 st = (i.grid/_BaseMap_ST.xy-_WetWindow.xy)*_WetWindow.z+.5;
                 if (_WetWindow.z>0 && all(abs(st-.5)<.49))
-                    wet = max(wet,smoothstep(.038,.97,SAMPLE_TEXTURE2D(_RunoffWetness,sampler_RunoffWetness,st).r));
+                    damp = smoothstep(.038,.97,SAMPLE_TEXTURE2D(_RunoffWetness,sampler_RunoffWetness,st).r);
+                // Preserve the bank. New wet marks only darken the underlying grid.
+                damp = max(0,damp-wet);
                 base *= lerp(half3(1,1,1),half3(.48,.65,.79),wet);
+                base *= 1-.37*damp;
                 half3 color = valleySun(base*i.ground.r,i.world,n,.15);
                 float3 eye = GetWorldSpaceNormalizeViewDir(i.world);
                 float3 sky = reflect(-eye,n);
                 float fresnel = pow(1-saturate(dot(n,eye)),4);
                 float shine = pow(saturate(dot(normalize(eye+skySun()),n)),116);
-                color = lerp(color,airLight(sky),wet*(.045+.31*fresnel));
-                color += _MainLightColor.rgb*shine*.35*wet*canopyShadow(i.world);
+                half3 reflected = airLight(sky);
+                float reflection = .045+.31*fresnel;
+                color = lerp(color,reflected,wet*reflection);
+                color = lerp(color,Luminance(reflected),damp*reflection);
+                color += (_MainLightColor.rgb*wet+Luminance(_MainLightColor.rgb)*damp)*shine*.35*canopyShadow(i.world);
                 float2 d = i.world.xz-_CoursePlayer.xz;
                 float r2 = dot(d,d);
                 float height = max(0,_CoursePlayer.y-i.world.y)+max(0,_CoursePlayer.w-1)*1.1;

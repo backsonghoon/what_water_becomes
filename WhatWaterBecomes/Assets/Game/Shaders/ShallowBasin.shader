@@ -202,6 +202,8 @@ Shader "What Water Becomes/Shallow Basin"
                 half lit = canopyShadow(i.world);
                 float caustic = pow(saturate(.81*b.b+.42*a.b),1.8);
                 float air = saturate(wave.w*1.25+max(0,wave.x)*2.37+steep*.32);
+                float front = saturate(6.6*steep+8.2*abs(wave.x));
+                float disturbed = saturate(film+front+wave.w);
                 float focus = saturate(.22+.92*steep+2*wave.x);
                 #if defined(WWB_SCENE_COLOR)
                 // The simulated water column sets attenuation and refraction.
@@ -212,36 +214,44 @@ Shader "What Water Becomes/Shallow Basin"
                     float2(UNITY_MATRIX_P._m00,UNITY_MATRIX_P._m11*_ProjectionParams.x);
                 offset *= .18*min(.38,path)*(1-shore)/max(.25,TransformWorldToHClip(i.world).w);
                 half3 bed = SampleSceneColor(saturate(uv+clamp(offset,-.004,.004)));
-                float3 transmission = exp(-path*float3(16.3,5.82,4.81));
-                float3 scatter = lerp(float3(.009,.318,.287),float3(.004,.086,.157),
-                                      smoothstep(.14,.51,path+.065*(a.x-.5)));
-                bed = bed*transmission + scatter*(1-transmission);
-                bed += (.15+bed)*half3(.52,1.13,1.21)*caustic*focus*lit;
-                // Small surface shadows and transmitted light on the lee
-                // side make swell direction readable against the grid.
                 float rimLight = saturate(dot(-wave.yz,skySun().xz)*1.7+wave.x*1.35);
-                bed += half3(.062,.38,.335)*rimLight*lit;
+                // Runoff and pools come from the player. Transmit the terrain
+                // itself, including its grid, without the river's depth colour.
+                UNITY_BRANCH if (film>.5)
+                {
+                    bed *= waterTransmission(path);
+                    bed += (.15+bed)*.36*caustic*focus*lit;
+                }
+                else
+                {
+                    float3 transmission = exp(-path*float3(16.3,5.82,4.81));
+                    float3 scatter = lerp(float3(.009,.318,.287),float3(.004,.086,.157),
+                                          smoothstep(.14,.51,path+.065*(a.x-.5)));
+                    bed = bed*transmission + scatter*(1-transmission);
+                    half3 causticLight = lerp(half3(.52,1.13,1.21),1.,disturbed);
+                    bed += (.15+bed)*causticLight*caustic*focus*lit;
+                }
+                bed += .29*rimLight*lit;
                 #else
-                // Tint the actual framebuffer through alpha blending.
-                half3 bed = half3(.048,.329,.344)*(.65+.37*lit+.47*caustic);
+                // Without a scene copy the terrain shows through the blend.
+                half3 bed = lerp(half3(.048,.329,.344),.18,film)*(.65+.37*lit+.47*caustic);
                 #endif
 
-                // The same grid as the banks remains visible through the
-                // transparent water, including on platforms without scene color.
-                half tile = SAMPLE_TEXTURE2D(_WaterDetail,sampler_WaterDetail,i.grid).r;
-                bed *= .88+1.87*min(.23,tile);
-                bed += half3(.25,.47,.59)*max(0,tile-.12);
-                // A thin moving film picks up the sky tint of JJudy's spray.
+                if (film<.5)
+                {
+                    half tile = SAMPLE_TEXTURE2D(_WaterDetail,sampler_WaterDetail,i.grid).r;
+                    bed *= .88+1.87*min(.23,tile);
+                    bed += half3(.25,.47,.59)*max(0,tile-.12);
+                }
                 float sheet = smoothstep(.005,.095,depth);
-                float tint = film*(1-smoothstep(.05,.83,i.sheet.w));
-                bed = lerp(bed,bed*half3(.25,.85,.97)+half3(.014,.185,.291),
-                           tint*(.35+.29*sheet+.14*saturate(speed)));
+                float exposed = film*(1-smoothstep(.05,.83,i.sheet.w));
                 // Reflect the same low-frequency cloud cover as the banks.
                 // A single projected layer is enough to reveal the wave slope.
                 half cover = 1-cloudShadow(float3(r.x,0,r.z)*190);
                 half3 mirror = lerp(airLight(r),half3(1.08,1.01,.86),cover*1.75);
                 float fresnel = .021+.979*pow(1-nv,5);
-                half3 color = lerp(bed,mirror,saturate(.089+fresnel+.18*steep+.082*tint));
+                mirror = lerp(mirror,Luminance(mirror),disturbed);
+                half3 color = lerp(bed,mirror,saturate(.089+fresnel+.18*steep+.082*exposed));
                 color *= .67+.33*lit;
                 float2 delta = p-_CoursePlayer.xz;
                 float height = max(0,_CoursePlayer.y-i.world.y);
@@ -249,39 +259,44 @@ Shader "What Water Becomes/Shallow Basin"
                 color *= 1-.47*shadow*saturate(_CoursePlayer.w*2);
                 float sun = saturate(dot(r,skySun()));
                 float rough = saturate(.46*white+.31*wave.w+.18*speed);
-                color += lit*_MainLightColor.rgb*(pow(sun,lerp(524,108,rough))*2.07+pow(sun,39)*.15);
+                half3 sunlight = lerp(_MainLightColor.rgb,Luminance(_MainLightColor.rgb),disturbed);
+                color += lit*sunlight*(pow(sun,lerp(524,108,rough))*2.07+pow(sun,39)*.15);
 
-                // The same tint and crest response for footfalls, jumps,
-                // returning droplets, rapids and the spreading dash wake.
+                // Footfalls and impacts disturb the river, but introduce no dye.
                 float glint = bell((r.y-.19+.043*a.x)*19)*.48+bell((r.y-.45+.042*b.y)*24)*.18;
                 float lightSlope = dot(wave.yz,float2(.83,.56));
-                float front = saturate(6.6*steep+8.2*abs(wave.x));
                 float crest = smoothstep(.003,.039,wave.x+.016*steep);
                 float trough = smoothstep(.002,.031,-wave.x);
                 color *= 1-.47*front-.27*trough;
                 // Thin moving glints ride the exposed face. Preserve
                 // deep transmission in the space between two fronts.
-                color += half3(.18,.79,1)*crest*(.153+.107*a.a);
-                color += WaterGlint*(glint*(.04+steep)+.047*air+.055*front
+                half3 highlight = lerp(WaterGlint,1.,disturbed);
+                half3 rim = lerp(WaterRim,.84,disturbed);
+                color += .68*crest*(.153+.107*a.a);
+                color += highlight*(glint*(.04+steep)+.047*air+.055*front
                                     +.32*saturate(8*lightSlope)+.115*saturate(10*wave.x));
                 float froth = saturate(air+.89*white);
                 float bubbles = smoothstep(.82-froth*.46,1.05-froth*.47,.83*a.a+.57*b.a);
                 float foam = froth*(.105+.81*bubbles);
                 float lace = smoothstep(.69,.92,b.g*.59+a.a*.55);
                 foam += lace*(.26*shore+.29*saturate(speed-.29))+.04*shore;
-                color = lerp(color,WaterGlint*(.86+.21*a.b),saturate(foam));
-                color += WaterRim*shore*(.067+.09*b.a);
-                color += tint*WaterRim*(.075+.09*saturate(speed*.43))*
+                color = lerp(color,highlight*(.86+.21*a.b),saturate(foam));
+                color += rim*shore*(.067+.09*b.a);
+                color += exposed*rim*(.075+.09*saturate(speed*.43))*
                          smoothstep(.22,.93,a.b+.53*b.a);
                 float fringe = bell((depth-.036-.016*(a.r+b.g-1)-.007*swell.x)*62);
-                color += (1-film)*fringe*WaterGlint*(.06+.26*smoothstep(.43,.83,a.a+.29*b.a));
+                color += (1-film)*fringe*highlight*(.06+.26*smoothstep(.43,.83,a.a+.29*b.a));
                 float alpha = .923+.25*froth+.19*steep+.2*fresnel-.19*shore;
-                alpha = lerp(alpha,saturate(.59+.4*sheet+.22*froth+.19*steep),film);
+                float filmAlpha = .12+.12*sheet+.2*foam+.23*steep+.46*fresnel;
                 #if !defined(WWB_SCENE_COLOR)
                 alpha -= .21;
+                filmAlpha *= .7;
                 #endif
+                alpha = lerp(alpha,saturate(filmAlpha),film);
                 alpha *= 1-smoothstep(.35,1,i.sheet.w);
-                return half4(valleyHaze(color,i.world),saturate(alpha)*smoothstep(
+                // The terrain behind a film already includes aerial perspective.
+                color = lerp(valleyHaze(color,i.world),color,film);
+                return half4(color,saturate(alpha)*smoothstep(
                     lerp(.006,.0015,film),lerp(.032,.014,film),depth));
             }
             ENDHLSL

@@ -28,6 +28,6 @@ half3 WetSurface(float3 world, float3 n, half3 color)
         wet *= 1-smoothstep(.32,.92,abs(dot(delta.xz,contact.xy)));
         coating = max(coating,wet*(1-smoothstep(.24,1.65,age)));
     }
-    return lerp(color,.80*waterTransmission(color,1.45),coating);
+    return color*lerp(1.,.80*waterTransmission(1.45),coating);
 }
 #endif

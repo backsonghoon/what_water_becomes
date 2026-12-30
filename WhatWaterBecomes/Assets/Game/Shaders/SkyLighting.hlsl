@@ -1,6 +1,7 @@
 #ifndef OPEN_SKY_INCLUDED
 #define OPEN_SKY_INCLUDED
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Core.hlsl"
+#include "Packages/com.unity.render-pipelines.core/ShaderLibrary/Color.hlsl"
 
 float hash21(float2 p)
 {
@@ -75,11 +76,11 @@ float3 skyBackdrop(float3 d)
     return cloudColor(d,n,n-l-.017);
 }
 
-float3 lightField(float3 d)
+// The sky itself stays coloured. Clear water uses only its brightness
+// for highlights, so the refracted scene is the only source of colour.
+float waterReflection(float3 d)
 {
-    float light = smoothstep(-.075,.336,d.y);
-    // Contrast from the deep blue, shaded side of the water and the illuminated sky.
-    return airLight(d)*lerp(float3(.012,.033,.065),float3(1.2,1.48,1.77),light);
+    return Luminance(airLight(d))*lerp(.032,1.44,smoothstep(-.075,.336,d.y));
 }
 
 // The mobile and Web pipelines do not copy opaque colour. Keep both
@@ -88,24 +89,13 @@ float3 lightField(float3 d)
     #define WWB_SCENE_COLOR
 #endif
 
-// Optical coefficients of the unshaped water drop. The wake, fragments
-// and coating on a wall share its medium. Only the path length varies.
-static const float3 WaterScatter = float3(.0006,.0045,.008);
+// Equal attenuation for every wavelength, including wet contact marks.
+float waterTransmission(float path)
+{
+    return exp(-.02*path);
+}
+
+// The existing river has its own lighting, separate from emitted water.
 static const float3 WaterGlint = float3(.84,.949,1.);
 static const float3 WaterRim = float3(.54,.90,1.);
-
-float3 waterAbsorption(float path)
-{
-    return exp(-float3(.20,.10,.059)*path);
-}
-
-float3 waterTransmission(float3 behind, float path)
-{
-    return behind*exp(-path*float3(.085,.027,.008)) + WaterScatter*path;
-}
-
-float3 waterSky(float3 outgoing)
-{
-    return lerp(lightField(outgoing),airLight(outgoing),.34);
-}
 #endif

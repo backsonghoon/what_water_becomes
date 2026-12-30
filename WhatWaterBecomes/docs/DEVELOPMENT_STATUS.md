@@ -1,5 +1,25 @@
 # 개발 상태
 
+## 2026-12-30 쭈디와 동작으로 생기는 물의 투명도
+
+- [SuspendedWater](../Assets/Game/Shaders/SuspendedWater.shader)와 [공통 물 재질](../Assets/Game/Materials/SuspendedWater.mat)의 `_Clarity`를 1로 맞췄다. 몸, 변신, 입에서 나오는 물줄기, 착지와 충돌 때 퍼지는 물막, 물방울 및 물안개에서 파란색을 더하던 처리를 제거했다. [SkyLighting](../Assets/Game/Shaders/SkyLighting.hlsl)과 함께 물을 통과하는 배경색은 유지하고 반사광·거품·윤곽에는 밝기만 사용한다. 눈과 입의 명암도 유지한다.
+- PC에서는 굴절된 위치의 배경을 읽고, 배경 텍스처 복사가 없는 모바일·웹 경로에서는 현재 화면에 직접 투명하게 합성한다. 두 경로 모두 표면의 기포를 표시한다. 물방울 내부 기포를 통과하는 광선 계산은 굴절에 쓸 배경 복사본이 있을 때만 한다.
+- [ShallowBasin](../Assets/Game/Shaders/ShallowBasin.shader)은 분사로 생긴 물막과 웅덩이(`_Runoff`) 아래의 격자를 그대로 비추고 파문과 거품의 빛을 무채색으로 처리한다. [PrototypeFloor](../Assets/Game/Shaders/PrototypeFloor.shader)와 [CourseContact](../Assets/Game/Shaders/CourseContact.hlsl)는 새로 젖은 지면과 벽에 색을 더하지 않는다. 기존 하천의 깊이에 따른 색과 물가, 하늘의 색은 유지했다. 씬, 캐릭터 동작, 물의 양과 이동 계산은 변경하지 않았다.
+
+### 투명도 검증
+
+- Mac Unity 6000.7.0f1, URP 17.7.0, Metal에서 [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 임시 복제 씬으로 검사했다. 직교 카메라로 검사할 물만 384×384로 렌더링했다. 회색 배경에서 선형 RGB 중 최댓값과 최솟값 차이가 0.004를 넘는 몸체 픽셀은 변경 전 32,503개 중 32,500개, 변경 후 32,498개 중 0개였다. 주황색과 파란색 배경을 교체했을 때 배경의 적·청 채널 변화량이 몸체에 반영된 비율의 중앙값은 35.2%에서 95.2%로 올랐다. 이 수치는 화면에서 측정한 값이며 재질의 알파 설정값과는 다르다.
+- Unity Pipeline의 `script run`으로 1,459프레임 동안 대기, 걷기, 점프·착지, 지상·공중 대시와 제동, 회전, 분사, 웅덩이 진입과 점프, 형태 0~9와 복귀를 검사했다. 벽에 부딪힌 물방울과 물막, 젖은 자국이 생겼다가 마르는 과정도 별도 검사했다. 벽의 `_WetCount`는 1에서 0으로 돌아왔다.
+- 순차 렌더링 간에 물줄기 일부 픽셀의 밝기가 달라져, 한 화면 안에서 배경의 적·청 채널 차이로 투과율을 구하고 녹색 채널도 같은 비율로 변하는지 검증했다. 최종 32비트 부동소수점 채널 검사 53개 표본에서 총 1,360,541픽셀을 측정했다. 회색 배경의 RGB 간 차이는 0이고, 유색 배경에서 같은 프레임의 채널 순서가 뒤집힌 픽셀은 0개였다. 녹색 채널의 예측 오차는 최대 약 0.000001이었다. 배경을 복사하지 않는 경로는 Mac에서 해당 셰이더 분기를 강제로 선택해 검사했다. 모바일 기기, WebGL 및 배포 빌드는 실행하지 않았다.
+- 작업 전 오류 0건과 Profiler 기록 중단 경고 1건이 있었다. 초기 재생 전환 중 Pipeline 통신 오류와 Profiler 경고가 있었고, 메모리에서만 만든 시험 셰이더에서 컴파일러 연결 중단과 함수 인수 오류가 발생했다. 도메인 재로드 후 다시 연결하고 시험 코드와 배경 복사가 없는 경로를 정리한 뒤 재검사했다. 최종 `script recompile_status`는 `up_to_date`, `ShaderUtil` 검사에서 게임 셰이더 8개 모두 지원되며 진단 메시지는 없었다. `console status`와 `console get --level warn`으로 마지막 재생 및 복원 후 오류·경고 0건을 확인했다.
+- 검사에 쓴 복제 씬과 메타, 임시 파일을 정리했다. 원본 씬만 편집 모드로 열려 있고 미저장 변경이 없다. 자동 틱은 작업 전과 같이 껐다.
+
+### Unity CLI와 Pipeline 참조 문서
+
+CLI의 `common-workflows.md`, `integration-advanced.md`, `diagnostics-maintenance.md`, `playmode-verification-loop.md`와 프로젝트에 설치된 Pipeline의 `connectivity.md`, `editor-lifecycle-and-observability.md`, `scenes.md`, `assets-and-files.md`, `materials.md`, `scripts.md`, `runtime.md`, `build-and-compilation.md`, `wait.md`를 참조했다.
+
+작업 직전 기준은 변경 없는 `f424353c`다. 되돌릴 때는 SourceTree에서 이 커밋과 작업 트리를 비교해 위에 링크한 여섯 에셋과 이 문서에서 이번에 바뀐 부분만 복원한다.
+
 ## 2026-12-30 프로토타입 격자 산골 계곡
 
 [InGameScene](../Assets/Game/Scenes/InGameScene.unity)을 열고 재생한다. 초기 카메라 기준으로 **W+A** 방향의 첫 여울을 거슬러 올라가면 상류로 이어진다. 시작점 오른쪽의 작은 골은 코스 좌표 (39, 9)에 있다. (39, 20)에서 골 쪽으로 **2**를 켜고 3초 뒤 끄면 물이 고인다. 더 올라가면 (53, 38) 부근에 높이 약 21m의 평지가 있다. 좌표는 `Tide Court`의 로컬 X, Z이며 **D**가 +X, **W**가 +Z이다.

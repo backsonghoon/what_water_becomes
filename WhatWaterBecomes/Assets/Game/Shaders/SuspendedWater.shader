@@ -2,7 +2,7 @@ Shader "What Water Becomes/Suspended Water"
 {
     Properties
     {
-        _Clarity("Water clarity", Range(0,1)) = .98
+        _Clarity("Water clarity", Range(0,1)) = 1
         _AirPockets("Trapped air", Range(0,1)) = .92
         [NoScaleOffset] _WaterDetail("Water detail (RG slope, B focus, A foam)",2D) = "gray" {}
         _FoamStrength("Breaking foam", Range(0,2)) = .78
@@ -532,10 +532,10 @@ Shader "What Water Becomes/Suspended Water"
         {
             Name "Liquid"
             Tags { "LightMode"="UniversalForwardOnly" }
-            // Resolve transmission from the opaque scene once at the nearest
-            // water surface. Keep depth for overlapping limbs, face and eyes.
+            // Keep the nearest surface and the face stencil. Where no opaque
+            // copy is available the framebuffer supplies the transmitted light.
             ZWrite On
-            Blend Off
+            Blend One OneMinusSrcAlpha
             // The depth-tested inset marks its own visible pixels. Detached
             // water skips just those pixels, never a rectangle over the player.
             Stencil
@@ -569,9 +569,29 @@ Shader "What Water Becomes/Suspended Water"
                 return a + .44*b + .17*c;
             }
 
-            // Tiny air inclusions, confined to the shaded interior. The coordinate
-            // field travels with the expanding surface.
-            float3 bubbles(float3 baseColor, float2 coord, float density)
+            // Optical response = (neutral light, fraction of background).
+            // Compose with the actual background only once, after all folds,
+            // air, foam and highlights have contributed to the same response.
+            static const float2 ClearWater = float2(0,1);
+            static const float2 Glint = float2(1,0);
+            static const float2 Rim = float2(.84,0);
+
+            half4 resolveWater(float2 response, float2 uv, float3 displacement)
+            {
+                float transmission = saturate(response.y);
+                #if defined(WWB_SCENE_COLOR)
+                float2 slope = TransformWorldToViewDir(displacement,false).xy;
+                float2 delta = .5*slope*float2(UNITY_MATRIX_P._m00,UNITY_MATRIX_P._m11*_ProjectionParams.x);
+                float2 border = min(uv,1-uv);
+                delta *= smoothstep(0,.055,min(border.x,border.y));
+                return half4(response.x + transmission*SampleSceneColor(uv+delta),1);
+                #else
+                return half4(response.xxx,1-transmission);
+                #endif
+            }
+
+            // Tiny air inclusions follow the expanding surface.
+            float2 bubbles(float2 baseColor, float2 coord, float density)
             {
                 float2 tile = floor(coord);
                 float seed = hash21(tile);
@@ -582,30 +602,8 @@ Shader "What Water Becomes/Suspended Water"
                 float mask = (1-smoothstep(r-span,r+span,dist)) * smoothstep(.63,.97,hash21(tile+13));
                 float inner = smoothstep(.48*r-span,.78*r+span,dist);
                 float sparkle = bell(length(d+float2(.35,-.39)*r)/(.27*r+span));
-                float3 bead = baseColor*.35 + float3(.61,.92,1)*(inner*max(0.,-d.y/r)*1.6 + sparkle*3);
+                float2 bead = baseColor*.35 + Glint*(inner*max(0.,-d.y/r)*1.6 + sparkle*3);
                 return lerp(baseColor,bead,mask*density);
-            }
-
-            // Project a world-space displacement in the same units as the
-            // scene. Fade it at the viewport boundary instead of smearing the
-            // last texel when the player zooms in.
-            float3 behindWater(float2 uv, float3 displacement)
-            {
-                #if !defined(WWB_SCENE_COLOR)
-                return float3(.087,.296,.39);
-                #else
-                float2 slope = TransformWorldToViewDir(displacement,false).xy;
-                float2 delta = .5*slope*float2(UNITY_MATRIX_P._m00,UNITY_MATRIX_P._m11*_ProjectionParams.x);
-                float2 border = min(uv,1-uv);
-                delta *= smoothstep(0,.055,min(border.x,border.y));
-                float3 background = SampleSceneColor(uv+delta);
-                // The opaque copy only contains the sunlit bed. Include
-                // blue-green in-scattering before the clear lens transmits
-                // it, strongest where the ochre bank would tint the spray.
-                float warm = saturate(.64+1.68*(background.r-background.b));
-                float3 light = background*float3(.15,.71,1.02)+float3(.002,.094,.203);
-                return lerp(background,light,warm);
-                #endif
             }
 
             // Trace the first water-air interface along the refracted ray.
@@ -658,8 +656,8 @@ Shader "What Water Becomes/Suspended Water"
 
             // Approximate the light collected along a refracted chord.
             // The sun, surface normal and both rays are in world space.
-            float3 sunScatter(float3 n, float3 v, float3 transmitted,
-                              float3 exitN, float3 absorb, float depth, float3 ripple,
+            float sunScatter(float3 n, float3 v, float3 transmitted,
+                              float3 exitN, float absorb, float depth, float3 ripple,
                               float tir, float rim)
             {
                 float3 L = skySun();
@@ -683,7 +681,7 @@ Shader "What Water Becomes/Suspended Water"
                            + .55*bell((fold-.42-.031*ripple.z)*21.);
                 float gain = (.29+.71*face)*(.52+.48*saturate(.55+ripple.y*.55));
                 float path = 1.-exp(-1.32*depth);
-                float3 haze = float3(.80,.94,1.) * path *
+                float haze = path *
                     (.009 + .044*face + .032*back + .105*face*face);
                 // When the refracted light grazes the far surface, a second
                 // narrow caustic forms under moving folds and at the rim.
@@ -694,23 +692,22 @@ Shader "What Water Becomes/Suspended Water"
                                 rim*bell((grazing-.22+.12*ripple.y)*10.);
                 float sparkle = arc*strands*(.64+4.6*rim+3.7*face);
                 caustics += sparkle + .68*arc*face;
-                float3 light = haze + absorb*(caustics + band*gain*(.41+rim));
-                return _MainLightColor.rgb * (glint + light);
+                float light = haze + absorb*(caustics + band*gain*(.41+rim));
+                return Luminance(_MainLightColor.rgb)*(glint + light);
             }
 
             // Individual beads have their own curved exit surface. Use the
             // local normal rather than the direction from the central body.
-            float3 sprayLight(float3 n, float3 v, float3 behind, float path)
+            float2 sprayLight(float3 n, float3 v, float path)
             {
                 float nv = saturate(dot(n,v));
                 float3 r = reflect(-v,n);
                 float3 enter = refract(-v,n,1./1.333);
                 float3 exitN = reflect(n,enter);
                 float3 transmitted = refract(enter,-exitN,1.333);
-                float3 through = waterSky(transmitted)*waterAbsorption(path)+WaterScatter*path;
-                float3 light = lerp(through,waterTransmission(behind,path),_Clarity);
+                float2 light = lerp(Glint*waterReflection(transmitted),ClearWater,_Clarity)*waterTransmission(path);
                 float fresnel = .021+.979*pow(1-nv,5);
-                light = lerp(light,lightField(r),saturate(fresnel+.095*(1-nv)));
+                light = lerp(light,Glint*waterReflection(r),saturate(fresnel+.095*(1-nv)));
                 float3 sun = skySun();
                 float flash = saturate(dot(r,sun));
                 float focus = saturate(dot(transmitted,sun));
@@ -718,8 +715,8 @@ Shader "What Water Becomes/Suspended Water"
                 // the large drop, even at sub-pixel fragment thicknesses.
                 light *= 1.-.60*bell((nv-.19)*10.);
                 float rim = .55*bell((nv-.62)*12.)+bell((nv-.11)*16.);
-                light += WaterRim*(.008+.19*rim+.046*pow(saturate(dot(n,sun)),4));
-                light += _MainLightColor.rgb*WaterGlint*(8.*pow(flash,82)+.38*pow(flash,15)
+                light += Rim*(.008+.19*rim+.046*pow(saturate(dot(n,sun)),4));
+                light += Luminance(_MainLightColor.rgb)*Glint*(8.*pow(flash,82)+.38*pow(flash,15)
                                                        +1.72*pow(focus,22)+.24*bell((nv-.12)*15.));
                 return light;
             }
@@ -739,14 +736,14 @@ Shader "What Water Becomes/Suspended Water"
 
             // Entrained air controls how much of the fine branching pattern
             // survives. The same crest breaks into wisps as its energy decays.
-            float3 whiteWater(float3 c, float4 detail, float air, float focus)
+            float2 whiteWater(float2 c, float4 detail, float air, float focus)
             {
                 float density = saturate(air);
                 float coverage = smoothstep(.73-.49*density,1.01-.46*density,detail.a);
                 float white = saturate(_FoamStrength*density*(.065+1.06*coverage));
-                float3 scattered = WaterGlint*(.56+.49*detail.a+.11*detail.b);
+                float2 scattered = Glint*(.56+.49*detail.a+.11*detail.b);
                 float light = _FocusStrength*focus*(detail.b-.14);
-                c += (c+.09)*WaterRim*light;
+                c += (c+Glint*.09)*(.84*light);
                 return lerp(c,scattered,white);
             }
 
@@ -760,27 +757,27 @@ Shader "What Water Becomes/Suspended Water"
                 float3 enter = refract(-v,n,1./1.333);
                 float3 exitN = reflect(n,enter);
                 float3 transmitted = refract(enter,-exitN,1.333);
-                float3 behind = behindWater(uv,projection*(2.75*radius)*(transmitted+v));
-                float3 clear = waterTransmission(behind,2.*radius*nv);
+                float3 shift = projection*(2.75*radius)*(transmitted+v);
+                float2 clear = ClearWater*waterTransmission(2.*radius*nv);
                 float lower = saturate(.49-n.y);
                 float horizon = smoothstep(-.24,.15,transmitted.y);
-                float3 sky = lerp(lightField(transmitted),WaterRim,.41*horizon);
-                float3 c = lerp(clear,sky,saturate(1.-_Clarity+.31*horizon));
+                float2 sky = lerp(Glint*waterReflection(transmitted),Rim,.41*horizon);
+                float2 c = lerp(clear,sky,saturate(1.-_Clarity+.16*horizon));
                 float3 sun = skySun();
                 float flash = saturate(dot(ray,sun));
                 float focus = saturate(dot(transmitted,sun));
                 float fresnel = .021+.979*pow(1-nv,5);
-                c = lerp(c,lightField(ray),fresnel);
+                c = lerp(c,Glint*waterReflection(ray),fresnel);
                 c *= 1.-.59*bell((nv-.22)*10.);
                 float arc = bell((nv-.58+.12*n.y)*13.);
                 float band = bell((transmitted.y+.026)*10.);
                 float key = saturate(dot(n,normalize(v+float3(-.32,.54,.13))));
-                c += WaterRim*(.31*arc+.33*band)*lower;
-                c += WaterGlint*(.019+.13*arc+1.42*pow(key,122.)+.68*pow(1-nv,4));
-                c += WaterGlint*_MainLightColor.rgb*(3.56*pow(flash,92.)+.12*pow(flash,12.)+1.12*pow(focus,28.));
+                c += Rim*(.31*arc+.33*band)*lower;
+                c += Glint*(.019+.13*arc+1.42*pow(key,122.)+.68*pow(1-nv,4));
+                c += Glint*Luminance(_MainLightColor.rgb)*(3.56*pow(flash,92.)+.12*pow(flash,12.)+1.12*pow(focus,28.));
                 // A mist bead covers only a few pixels at the play camera.
-                c += WaterGlint*(.20+.11*nv)*(1.-smoothstep(.007,.021,radius));
-                return half4(c,1);
+                c += Glint*(.20+.11*nv)*(1.-smoothstep(.007,.021,radius));
+                return resolveWater(c,uv,shift);
             }
 
             half4 fineFragment(WaterPoint i)
@@ -789,20 +786,19 @@ Shader "What Water Becomes/Suspended Water"
                 clip(h2);
                 float3 v = normalize(cross(i.local,i.normal));
                 float3 n = normalize(i.normal*i.label.x+i.local*i.label.y+i.pos*sqrt(saturate(h2)));
-                // Tiny beads need one reflection highlight. Keep full refraction
-                // on the large droplets where it is visible.
+                // Sub-pixel beads transmit the framebuffer without a scene tap.
                 float edge = 1-saturate(dot(n,v));
                 float flash = saturate(dot(reflect(-v,n),skySun()));
-                half3 tint = lerp(WaterRim*.62,WaterGlint,.24+.7*edge*edge);
-                half4 c = half4(tint+WaterGlint*(1.8*pow(flash,32)),1);
-                c.rgb = lerp(c.rgb,WaterGlint*(.73+.37*h2),saturate(i.surf.z*_FoamStrength));
-                return c;
+                float foam = saturate(i.surf.z*_FoamStrength);
+                float opacity = lerp(.11+.61*edge*edge,1.,foam);
+                float light = lerp(.78,.73+.37*h2,foam)*opacity+1.8*pow(flash,32);
+                return half4(light.xxx,opacity);
             }
 
             // Long ropes of aerated water run just inside the clear skin.
             // Sample across the section on a different axis from the surface,
             // so the fine trails move through the wider refracted highlights.
-            float3 outletWater(float3 c, float2 section, float s, float pressure, float2 slope)
+            float2 outletWater(float2 c, float2 section, float s, float pressure, float2 slope)
             {
                 float lane = section.y-.37*section.x;
                 float surge = sin(3.7*s+3.2*lane+1.3*sin(1.9*s-5.1*section.x));
@@ -811,7 +807,7 @@ Shader "What Water Becomes/Suspended Water"
                 float air = smoothstep(.24,.82,mist.a+.26*surge+.19*mist.b);
                 float streak = bell(3.1*sin(21*lane+2.8*section.x+.85*surge+.57*slope.y));
                 float density = .035+.63*air+.32*streak*(.64+.36*surge);
-                return lerp(c,WaterGlint*(.64+.48*mist.a+.18*mist.b),saturate(pressure*density*_FoamStrength));
+                return lerp(c,Glint*(.64+.48*mist.a+.18*mist.b),saturate(pressure*density*_FoamStrength));
             }
 
             // The front bends the floor grid through a shallow lens. The
@@ -831,19 +827,19 @@ Shader "What Water Becomes/Suspended Water"
                 float3 flat = refract(-v,float3(0,1,0),.75);
                 float3 bent = refract(-v,n,.75);
                 float3 shift = bent/max(.25,-bent.y)-flat/max(.25,-flat.y);
-                float3 clear = behindWater(uv,projection*shift*.21*strength);
                 float3 ray = reflect(-v,n);
                 float gleam = bell(10.*(ray.y-.16))+.64*bell(15.*(ray.y-.53));
-                float3 water = lerp(clear,lightField(ray),.14*swell);
-                water += WaterRim*(.09*gleam+.14*swell+.035*detail.b);
+                float2 water = lerp(ClearWater,Glint*waterReflection(ray),.14*swell);
+                water += Rim*(.09*gleam+.14*swell+.035*detail.b);
                 float air = crest*smoothstep(.12,1.13,froth);
                 water = whiteWater(water,detail,.67*air,.37*swell);
-                water += WaterGlint*(.16*air+.19*air*air)*_FoamStrength;
-                return half4(lerp(clear,water,strength*(.19+.31*swell+.24*crest)),1);
+                water += Glint*(.16*air+.19*air*air)*_FoamStrength;
+                float coverage = strength*(.19+.31*swell+.24*crest);
+                return resolveWater(lerp(ClearWater,water,coverage),uv,projection*shift*.21*strength);
             }
 
             // Foamy films on the free jet and the reflected wall fan share
-            // the same thin, broken rim. Keep the valleys blue.
+            // the same thin, broken rim.
             half4 sprayFilm(WaterPoint i, float3 n, float3 v, float2 uv, float projection)
             {
                 float energy = i.surf.x;
@@ -860,15 +856,15 @@ Shader "What Water Becomes/Suspended Water"
                 coverage -= 1.3*(1.-smoothstep(.01,.27,energy));
                 clip(coverage);
                 float rim = 1.-smoothstep(.02,.24,coverage);
-                float3 clear = behindWater(uv,-projection*.17*energy*n);
+                float3 shift = -projection*.17*energy*n;
                 n = normalize(n+.21*float3(detail.x,detail.y,-detail.x*.62));
-                float3 c = sprayLight(n,v,clear,.74);
+                float2 c = sprayLight(n,v,.74);
                 float edge = 1.-saturate(dot(n,v));
                 float oxygen = saturate(.07+.64*air+.37*edge+.48*tip+.75*root);
-                c = lerp(c,float3(.091,.29,.62),.28+.16*fingers);
                 c = whiteWater(c,detail,oxygen,.76);
-                c = lerp(c,WaterGlint*(.77+.42*detail.a),saturate(.71*oxygen*oxygen+.51*rim));
-                return half4(lerp(clear,c,saturate(1.7*energy)*smoothstep(0,.09,coverage)),1);
+                c = lerp(c,Glint*(.77+.42*detail.a),saturate(.71*oxygen*oxygen+.51*rim));
+                float blend = saturate(1.7*energy)*smoothstep(0,.09,coverage)*(.38+.46*rim);
+                return resolveWater(lerp(ClearWater,c,blend),uv,shift);
             }
 
             half4 WaterFragment(WaterPoint i) : SV_Target
@@ -904,17 +900,16 @@ Shader "What Water Becomes/Suspended Water"
                         float slope = .051+.11*air;
                         float3 n = normalize(smoothN+slope*float3(detail.x,detail.y,-detail.x*.62));
                         float rim = 1-saturate(dot(smoothN,v));
-                        float3 clear = behindWater(uv,-projection*(curtain ? .13 : .31)*n);
-                        float3 c = sprayLight(n,v,clear,curtain ? .93 : 1.67);
+                        float3 shift = -projection*(curtain ? .13 : .31)*n;
+                        float2 c = sprayLight(n,v,curtain ? .93 : 1.67);
                         float filament = (1-cap)*bell(3.7*sin(17*p.y+.63*detail.x+.79*sin(.97*s)));
                         float light = pow(saturate(detail.b+.32*filament),2);
-                        c *= float3(.28,.83,1.06);
-                        c += float3(.29,.82,1)*(.038+.15*rim+.15*light+.067*filament);
+                        c += Rim*(.012+.15*rim+.15*light+.067*filament);
                         c = whiteWater(c,detail,air+.16*rim+.14*light,.26+.42*air);
                         if (curtain)
                         {
-                            c = lerp(c,WaterGlint*(.63+.5*detail.a),.32*air*air);
-                            c = lerp(clear,c,saturate(i.surf.x*2.1));
+                            c = lerp(c,Glint*(.63+.5*detail.a),.32*air*air);
+                            c = lerp(ClearWater,c,saturate(i.surf.x*2.1));
                         }
                         else
                         {
@@ -923,9 +918,11 @@ Shader "What Water Becomes/Suspended Water"
                             float inner = .47*(i.label.x-1.29*_JetTravel);
                             float pressure = (1-cap)*(.31+.56*air);
                             c = outletWater(c,section,inner,pressure,detail.xy);
-                            c *= lerp(float3(.16,.27,.41),1.,smoothstep(-.59,.07,i.label.x));
+                            c *= lerp(.26,1.,smoothstep(-.59,.07,i.label.x));
                         }
-                        return half4(c,1);
+                        // The streaks break into foam at the rim. Keep the core clear.
+                        c = lerp(ClearWater,c,.34+.48*rim*rim);
+                        return resolveWater(c,uv,shift);
                     }
                     if (_Spray>1.5)
                     {
@@ -950,21 +947,20 @@ Shader "What Water Becomes/Suspended Water"
                         float3 flat = refract(-v,float3(0,1,0),1./1.333);
                         float3 shift = bent/max(.25,-bent.y)-flat/max(.25,-flat.y);
                         float bedDepth = max(0,.27+h);
-                        float3 clear = behindWater(uv,projection*shift*bedDepth*strength);
                         float nv = saturate(dot(n,v));
                         float3 ray = reflect(-v,n);
                         float fresnel = .021+.979*pow(1-nv,5);
-                        float3 pool = waterTransmission(clear,bedDepth);
-                        float3 c = lerp(pool,lightField(ray),.035+.82*fresnel);
+                        float2 pool = ClearWater*waterTransmission(bedDepth);
+                        float2 c = lerp(pool,Glint*waterReflection(ray),.035+.82*fresnel);
                         float sun = saturate(dot(ray,skySun()));
-                        c += _MainLightColor.rgb*(3.4*pow(sun,172)+.21*pow(sun,27));
+                        c += Glint*Luminance(_MainLightColor.rgb)*(3.4*pow(sun,172)+.21*pow(sun,27));
                         float glint = bell((ray.y-.09)*21.)+.58*bell((ray.y-.29+.047*detail.y)*32.);
-                        c += WaterGlint*(.012+.38*glint+.061*crest*(.32+detail.a));
+                        c += Glint*(.012+.38*glint+.061*crest*(.32+detail.a));
                         // Focus transmitted light on the bed, not on top of
                         // the white cap. Suppress it where a trough runs dry.
                         float focus = saturate(bedDepth*4.)*(.27+.61*steep+.38*crest);
                         c = whiteWater(c,detail,air,focus);
-                        return half4(lerp(clear,c,strength),1);
+                        return resolveWater(lerp(ClearWater,c,strength),uv,projection*shift*bedDepth*strength);
                     }
                     if (i.label.x>3.5)
                     {
@@ -974,16 +970,16 @@ Shader "What Water Becomes/Suspended Water"
                         float3 n = normalize(smoothN+.18*float3(detail.x,detail.y,-detail.x*.73));
                         float strength = i.label.y;
                         float rim = smoothstep(3.61,4.13,i.label.x+.063*detail.y);
-                        float3 clear = behindWater(uv,-projection*.18*n*strength);
-                        float3 c = sprayLight(n,v,clear,.36+.88*strength);
+                        float2 c = sprayLight(n,v,.36+.88*strength);
                         c = whiteWater(c,detail,rim*(.73+.58*strength),.92*strength);
-                        return half4(lerp(clear,c,saturate(1.65*strength)*(.54+.46*rim)),1);
+                        float coverage = saturate(1.65*strength)*(.54+.46*rim);
+                        return resolveWater(lerp(ClearWater,c,coverage),uv,-projection*.18*n*strength);
                     }
                     if (i.label.x>2.5)
                     {
-                        float3 clear = behindWater(uv,-projection*(.036*i.label.y)*smoothN);
                         float glint = bell((dot(smoothN,v)-.63)*6);
-                        return half4(waterTransmission(clear,.13*i.label.y)+WaterGlint*(.045+.31*glint)*i.label.y,1);
+                        float2 c = ClearWater*waterTransmission(.13*i.label.y)+Glint*(.045+.31*glint)*i.label.y;
+                        return resolveWater(c,uv,-projection*(.036*i.label.y)*smoothN);
                     }
                     if (i.label.x>.5)
                     {
@@ -994,20 +990,19 @@ Shader "What Water Becomes/Suspended Water"
                         float4 detail = waterDetail(.36*p,_Clock);
                         float3 folds = capillary(i.pos,_Clock);
                         float3 n = normalize(smoothN+.086*folds+.087*float3(detail.x,detail.y,-detail.x*.73));
-                        float3 clear = behindWater(uv,-projection*.093*n);
-                        float3 c = sprayLight(n,v,clear,.93);
+                        float2 c = sprayLight(n,v,.93);
                         float rim = 1.-saturate(dot(smoothN,v));
                         float edgeFlash = bell((dot(n,v)-.41+.055*detail.x)*11);
-                        c += WaterGlint*(.014+.14*edgeFlash+.12*rim*rim);
+                        c += Glint*(.014+.14*edgeFlash+.12*rim*rim);
                         float air = .87*i.label.y*(.54+.46*rim+.21*detail.y);
                         if (i.label.x>1.5)
                         {
                             float rimBand = smoothstep(.69,.988,i.label.y+.065*detail.x);
                             float pulse = saturate((i.label.x-2)*2.78);
-                            c = lerp(c,waterTransmission(clear,1.31),.26*(1-rimBand));
+                            c = lerp(c,ClearWater*waterTransmission(1.31),.26*(1-rimBand));
                             air = rimBand*(.82+.42*rim+.21*detail.y)+pulse*(.18+.41*rimBand);
                         }
-                        return half4(whiteWater(c,detail,air,.18+.59*i.label.y),1);
+                        return resolveWater(whiteWater(c,detail,air,.18+.59*i.label.y),uv,-projection*.093*n);
                     }
                     return dropLight(smoothN,v,uv,i.label.y,projection);
                 }
@@ -1092,10 +1087,13 @@ Shader "What Water Becomes/Suspended Water"
                 float clarity = _Clarity*(1-.42*tir);
                 // The dash and jump both borrow the free drop mesh.
                 bool showBubbles = _Character.w<.5 && _PlayerJump<.5 && _DashForm==0;
+                Pocket hit = (Pocket)0;
+                #if defined(WWB_SCENE_COLOR)
+                // The ray through an air pocket displaces the opaque sample.
+                // The framebuffer path retains the travelling surface bubbles.
                 float interior = (1-_Phase)*(1-_Cascade);
                 float pockets = _AirPockets*interior*(1-smoothstep(.08,.5,_Contraction));
                 float pixel = max(.001,length(fwidth(i.pos)));
-                Pocket hit = (Pocket)0;
                 if (showBubbles && pockets>.001 && _Filament<.5)
                 {
                     hit = trappedAir(p,TransformWorldToObjectDir(ray),thickness,pixel);
@@ -1107,18 +1105,13 @@ Shader "What Water Becomes/Suspended Water"
                         shift += (inAir-ray)*hit.path*hit.coverage*.46;
                     }
                 }
-                float3 scene = behindWater(uv,projection*shift);
-                float3 through = waterSky(outgoing);
-                float3 reflection = lightField(refl);
-
-                // Deforming the silhouette changes the ray displacement,
-                // not the material. Use the free drop's optical path for
-                // every form and for the handoff to the recovering skin.
+                #endif
+                float2 reflection = Glint*waterReflection(refl);
                 float depth = lengthInWater;
-                float3 absorb = waterAbsorption(depth);
-                float3 c = through*absorb + WaterScatter*depth;
+                float absorb = waterTransmission(depth);
+                float2 c = Glint*waterReflection(outgoing)*absorb;
                 float liquid = max(0,depth-hit.coverage*hit.path);
-                float3 transmitted = waterTransmission(scene,liquid);
+                float2 transmitted = ClearWater*waterTransmission(liquid);
                 if (hit.coverage>0)
                 {
                     // Beyond the critical angle an air pocket mirrors the
@@ -1127,9 +1120,9 @@ Shader "What Water Becomes/Suspended Water"
                     float mirror = 1-smoothstep(.63,.69,cosI);
                     float3 reflected = reflect(ray,hit.normal);
                     float gleam = pow(saturate(dot(reflected,skySun())),42);
-                    float3 silver = lightField(reflected)*.61+float3(.003,.017,.036);
-                    float3 cavity = lerp(scene*float3(.89,1.,1.06),silver,mirror);
-                    cavity += float3(.68,.94,1.)*(2.1*gleam+.49*bell((cosI-.665)*28));
+                    float2 silver = Glint*(waterReflection(reflected)*.61+.015);
+                    float2 cavity = lerp(ClearWater,silver,mirror);
+                    cavity += Glint*(2.1*gleam+.49*bell((cosI-.665)*28));
                     transmitted = lerp(transmitted,cavity,hit.coverage);
                 }
                 c = lerp(c,transmitted,clarity);
@@ -1139,7 +1132,7 @@ Shader "What Water Becomes/Suspended Water"
                 c *= 1.-.20*lip*surge;
                 float edge = 1-saturate(dot(smoothN,v));
                 float fresnel = .021+.979*pow(1-nv,5);
-                c += lightField(bounce)*float3(.04,.07,.085)*(edge+.09);
+                c += Glint*waterReflection(bounce)*.065*(edge+.09);
                 c = lerp(c,reflection,saturate(fresnel + edge*.095));
 
                 // Grazing paths focus on curved folds near the meniscus.
@@ -1153,26 +1146,22 @@ Shader "What Water Becomes/Suspended Water"
                 float lace = smoothstep(.21,1.08,w.x*.65+w.y*.39-w.z*.31+.54*ripple);
                 breaking += churn*(.043+.29*lace+.11*edge);
                 breaking += .18*saturate(surf.x)*lace*(1.0+edge);
-                c += WaterGlint*(.39*breaking);
+                c += Glint*(.39*breaking);
                 float meniscus = bell((nv-.32+.055*current)*38);
-                c += WaterRim*(caustic*(.16 + .28*edge) + meniscus*.28 + .09*pow(edge,3));
+                c += Rim*(caustic*(.16 + .28*edge) + meniscus*.28 + .09*pow(edge,3));
                 c += reflection * (.045+.16*edge) * saturate(.6+current);
-                c += sunScatter(n,v,outgoing,exitNormal,absorb,depth,w,tir,edge)*(1-.68*clarity);
+                c += Glint*sunScatter(n,v,outgoing,exitNormal,absorb,depth,w,tir,edge)*(1-.68*clarity);
                 // Limit broad milky reflections head-on while retaining the
                 // sky and caustics around the silhouette and breaking waves.
                 float window = smoothstep(.125,.61,nv)*(1-.51*saturate(surf.y+surf.x));
-                c = lerp(c,transmitted,clarity*window*lerp(.65,.82,hit.coverage));
+                c = lerp(c,transmitted,clarity*window*lerp(.72,.86,hit.coverage));
                 if (_Character.w<1.5)
-                {
-                    float path = saturate(.34*liquid+.23);
-                    c = lerp(c,c*float3(.28,.86,1.1)+float3(.002,.059,.143),path);
-                    c += WaterRim*bell((nv-.41+.035*current)*18.)*(.05+.16*edge);
-                }
+                    c += Rim*bell((nv-.41+.035*current)*18.)*(.05+.16*edge);
                 // A thin dark band just inside the grazing highlight separates
                 // the water from a bright background.
                 float contour = bell((nv-.19)*10);
                 c *= 1.-.65*contour;
-                c += WaterGlint*.36*bell((nv-.09)*23);
+                c += Glint*.36*bell((nv-.09)*23);
                 if (_DashForm>0 && _Character.w<.5)
                 {
                     // Leave the nose glassy. Fine lines of entrained air
@@ -1180,7 +1169,7 @@ Shader "What Water Becomes/Suspended Water"
                     float tail = smoothstep(-.78,1.15,-p.z);
                     float glint = bell(12*(nv-.47+.13*w.y+.06*w.x));
                     float silver = smoothstep(.39,1.28,.53*w.y+.31*w.z+.67*lace);
-                    c += WaterGlint*_DashForm*(.062*edge+tail*(.104*silver+.22*glint+.061*edge));
+                    c += Glint*_DashForm*(.062*edge+tail*(.104*silver+.22*glint+.061*edge));
                     // Longitudinal flow, confined to the stretched tail.
                     float2 jetUV = float2(p.x+.68*p.y,.32*(p.z+6.2*_Clock));
                     float4 detail = waterDetail(.71*jetUV,_Clock);
@@ -1199,14 +1188,14 @@ Shader "What Water Becomes/Suspended Water"
                     // during takeoff, rebound or a hit against a wall.
                     float streaks = bell(8.7*(nv-.54+.17*w.y+.066*w.x));
                     float energy = .15+.12*_Current.z+.18*_Slosh.z+.14*abs(_LiquidMotion.y)+.29*_JetLoad.x;
-                    c += WaterGlint*streaks*(.19+lace)*energy*.41;
+                    c += Glint*streaks*(.19+lace)*energy*.41;
                     if (_Spin.z>0)
                     {
                         float2 radial = p.xz*rsqrt(.04+dot(p.xz,p.xz));
                         float helix = 7.4*p.y-9*_Clock+.11*w.y;
                         float roll = dot(radial,float2(cos(helix),sin(helix)));
                         float thread = smoothstep(.73,.99,roll+.07*lace);
-                        c += WaterGlint*_Spin.z*(.21*thread+.11*edge+.07*streaks);
+                        c += Glint*_Spin.z*(.21*thread+.11*edge+.07*streaks);
                     }
                     // A slower current carries tiny air pockets up through
                     // the belly. Keep these off the face and the outer edge.
@@ -1214,11 +1203,11 @@ Shader "What Water Becomes/Suspended Water"
                     float2 drift = float2(dot(p.xz,float2(.81,.59)),p.y);
                     drift += float2(.12*sin(4.*p.y+1.9*_Clock),-.35*_Clock-.055*_LiquidMotion.x);
                     float lightBand = bell(2.35*sin(3.7*drift.y+1.6*drift.x+.46*w.z));
-                    c += WaterGlint*.012*clearCore*(.39+lightBand)*(.55+energy);
+                    c += Glint*.012*clearCore*(.39+lightBand)*(.55+energy);
                     c = bubbles(c,4.1*drift+.085*w.xz,clearCore*(.19+.66*energy)*expression);
                 }
                 float spine = bell(i.label.x * 39) * smoothstep(.29,.4,i.label.y)*_Spine;
-                c += WaterRim*spine*(.57+.26*current);
+                c += Rim*spine*(.57+.26*current);
                 if (showBubbles)
                 {
                     float2 waterUV = float2(p.x,i.label.y*lerp(3.22,7.45,_Phase)) + .033*w.xy;
@@ -1238,15 +1227,15 @@ Shader "What Water Becomes/Suspended Water"
                     float crest = saturate(1.9*i.local.y);
                     float air = pressure*rim*(.85+.18*edge+.26*crest+.27*detail.y);
                     float glints = pow(saturate(.58*w.x+.49*lace),5);
-                    c += WaterGlint*(.074*edge+.19*glints+.082*lace*rim);
+                    c += Glint*(.074*edge+.19*glints+.082*lace*rim);
                     c = whiteWater(c,detail,air,pressure*(.19+.88*rim));
                 }
                 // Different optical depths keep the expression legible while
                 // still carrying the sky and moving caustics.
                 if (_Character.w > 2.5)
                 {
-                    float3 eye = c*float3(.018,.045,.088) + float3(.001,.009,.026);
-                    eye += float3(.15,.57,.91)*(.48*pow(edge,4) + .22*caustic);
+                    float2 eye = c*.042+Glint*.009;
+                    eye += Glint*(.24*pow(edge,4)+.11*caustic);
                     float3 localEye = (p-_EyeCenter.xyz)*_EyeCenter.w;
                     float x = dot(localEye,_EyeRight);
                     float2 iris = float2((x-sign(x)*.10617)/.0333,dot(localEye,_EyeUp)/.0514);
@@ -1254,19 +1243,19 @@ Shader "What Water Becomes/Suspended Water"
                     float catchLight = exp2(-14*dot(mark,mark));
                     float3 eyeLight = normalize(v+float3(-.25,.16,.12));
                     float shine = pow(saturate(dot(smoothN,eyeLight)),47);
-                    eye += WaterGlint*(.12*shine+.69*catchLight)*(1-_Balance.w);
+                    eye += Glint*(.12*shine+.69*catchLight)*(1-_Balance.w);
                     c = eye;
                 }
                 else if (_Character.w > 1.5)
                 {
                     // Keep the eyes crisp as the cheek takes on more of
-                    // the moving water's colour in a dash.
+                    // the background in a dash.
                     float rush = smoothstep(.16,.86,_DashForm);
-                    c = lerp(.71,.84,rush)*c+WaterGlint*(.44-.26*edge)*(1-.39*rush);
+                    c = lerp(.71,.84,rush)*c+Glint*(.44-.26*edge)*(1-.39*rush);
                 }
-                c *= lerp(1.,float3(.045,.105,.19),i.cavity);
-                if (_Filament > .5) c = WaterGlint;
-                return half4(c,1);
+                c *= lerp(1.,.1,i.cavity);
+                if (_Filament > .5) c = lerp(ClearWater,Glint,.46);
+                return resolveWater(c,uv,projection*shift);
             }
             ENDHLSL
         }
@@ -1339,7 +1328,8 @@ Shader "What Water Becomes/Suspended Water"
                 // A dark inner rim keeps the bright stroke distinct from the grid.
                 half rim = Edge(uv,4.5*scale);
                 half glint = Edge(uv,2.85*scale);
-                return half4(lerp(half3(.002,.025,.065),half3(.4,2.35,3.45),glint),rim*.97);
+                half stroke = lerp(.022,1.,glint);
+                return half4(stroke.xxx,rim*.97);
             }
             ENDHLSL
         }
