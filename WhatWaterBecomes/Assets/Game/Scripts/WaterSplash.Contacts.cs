@@ -209,8 +209,8 @@ namespace WhatWaterBecomes
                     var s = sheets[i];
                     if (s.age<0 || s.barrier.normal!=Vector3.zero) continue;
                     bool loose = s.impact || s.airborne;
-                    if (loose) s.length *= Ease(0,s.Rise,s.age);
                     var start = s.root-s.releaseOffset;
+                    if (loose) OpenSheet(ref s);
                     Section(s,0,out var basePoint,out _,out _);
                     Cast(Path.Sheet,i,start,basePoint);
                     Section(s,1,out var tip,out _,out _);

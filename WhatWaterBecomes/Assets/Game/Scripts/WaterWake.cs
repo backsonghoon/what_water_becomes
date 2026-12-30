@@ -494,6 +494,52 @@ namespace WhatWaterBecomes
 
         public bool InPool(Vector3 point) => WaterLevel(point,out _);
 
+        // Trace outwards only through connected water. A shoreline clips
+        // the feeding sheet, not the free droplets which may land beyond it.
+        public bool SheetSource(Vector3 center,Vector3 dir,float reach,out Vector3 root,out Vector3 current)
+        {
+            current = default;
+            root = center;
+            if (Terrain.Read(center).mm>0)
+            {
+                float span = Terrain.Spread(center,dir,reach,.08f);
+                if (span<.14f) return false;
+                root += dir*span;
+                var cell = Terrain.Read(root);
+                if (cell.mm==0) return false;
+                var v = river.current[cell.node];
+                current = new Vector3(v.x,0,v.y);
+                float level = Terrain.Level(cell);
+                root.y = level+Crest(root,level-(float)cell.stage+cell.Column);
+                return true;
+            }
+            if (runoff==null) return false;
+            // The film has its own wet mask and may be narrower than a foot.
+            for (float s=.12f;s<reach+.12f;s+=.12f)
+            {
+                var p = center+dir*Mathf.Min(reach,s);
+                p.y = root.y-.06f;
+                if (!runoff.Sample(p,out float y,out var flow) || Mathf.Abs(y-root.y)>.14f) break;
+                p.y = y;
+                root = p;
+                current = flow;
+            }
+            return root!=center;
+        }
+
+        public double Entrain(Vector3 point,Vector3 inward,float radius)
+        {
+            var cell = Terrain.Read(point);
+            if (cell.mm==0) return runoff.Lift(point,inward,radius);
+            var amount = river.Lift(cell.node,radius);
+            if (amount>0)
+            {
+                river.Stir(cell.node,inward*2,.14f);
+                Waterline(point).grid.Displace(point,inward,.61f*radius,.19f);
+            }
+            return amount;
+        }
+
         public bool Submerged(Vector3 sole,bool planted)
         {
             sole.y += planted ? -.022f:.022f;

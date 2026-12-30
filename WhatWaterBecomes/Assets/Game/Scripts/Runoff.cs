@@ -59,6 +59,25 @@ namespace WhatWaterBecomes
             return true;
         }
 
+        // The rising rim takes a bounded fraction of a wet cell. The
+        // leading drop returns that volume through the usual deposit path.
+        public double Lift(Vector3 point,Vector3 direction,float radius)
+        {
+            float3 p = grid.local.MultiplyPoint3x4(point);
+            int slot = grid.address[grid.Nearest(p)]-1;
+            if (slot<0) return 0;
+            var cell = grid.water[slot];
+            double area = grid.dx*grid.dx;
+            double amount = math.min(4.188790205*radius*radius*radius,cell.depth*area*.14);
+            if (amount<=0) return 0;
+            cell.depth -= amount/area;
+            float3 v = grid.local.MultiplyVector(direction);
+            cell.push += v.xz*(radius*14);
+            cell.foam = math.saturate(cell.foam+radius*4);
+            grid.water[slot] = cell;
+            return amount;
+        }
+
         public void Contact(WaterPlayer actor,WaterSplash spray,float dt)
         {
             splashDelay -= dt;
