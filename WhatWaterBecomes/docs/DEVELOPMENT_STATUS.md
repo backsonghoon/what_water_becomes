@@ -1,5 +1,33 @@
 # 개발 상태
 
+## 2026-12-30 프로토타입 격자 산골 계곡
+
+[InGameScene](../Assets/Game/Scenes/InGameScene.unity)을 열고 재생한다. 초기 카메라 기준으로 **W+A** 방향의 첫 여울을 거슬러 올라가면 상류로 이어진다. 시작점 오른쪽의 작은 골은 코스 좌표 (39, 9)에 있다. (39, 20)에서 골 쪽으로 **2**를 켜고 3초 뒤 끄면 물이 고인다. 더 올라가면 (53, 38) 부근에 높이 약 21m의 평지가 있다. 좌표는 `Tide Court`의 로컬 X, Z이며 **D**가 +X, **W**가 +Z이다.
+
+- 사용자와 확인한 2배 기준은 플레이어 중심이 이동하는 수평 면적이다. [WaterPlayer](../Assets/Game/Scripts/WaterPlayer.cs)의 `LimitToField`에서 각 변에 적용하는 1.24m 여백을 제외한 뒤 가로를 4/3배, 세로를 3/2배로 넓혔다. 이동 영역은 263.12×295.12m에서 약 350.827×442.68m로, 면적은 77,651.97㎡에서 155,303.95㎡로 늘었다. 바깥 여유 지형까지 포함하면 288×318m에서 384×477m로 늘었다. 메시 간격 0.75m와 격자 한 칸 2.6m, 이동·점프·대시 설정은 유지했다.
+- [BuildTideCourt](../Tools/Level/BuildTideCourt.cs)가 본류와 여섯 지류의 굽이마다 폭과 높이를 정한다. 인접 구간의 길이와 거리로 합류부 수위와 방향을 보간하고, 내리막 경사에 따라 유속과 거품을 더한다. 수면이 북쪽으로 되감기는 구간도 물길을 따라 낮아진다. 산비탈은 여러 크기의 노이즈를 겹쳐 깎고 봉우리와 안부 곳곳에 작은 평지와 골을 만든다. 지형을 생성할 때 시드 `301217`을 쓰며, 재생할 때마다 지형이 바뀌지 않는다. 재생성은 저장된 원본 씬 하나만 열린 편집 모드에서 Unity Pipeline의 `script run --file Tools/Level/BuildTideCourt.cs --entry BuildTideCourt.Main`을 사용한다.
+- [지형](../Assets/Game/Shaders/PrototypeFloor.shader)과 [수면](../Assets/Game/Shaders/ShallowBasin.shader)은 [프로토타입 격자 g1630](../Assets/iPoly3D/Prototype%20Textures/Textures/Grey/g1630.png)을 같은 좌표와 배율로 사용한다. 수면의 움직이는 잔물결은 수식과 유속으로 표현한다. 물의 높이와 파문, 지면의 젖음은 기존 실시간 시뮬레이션으로 계산한다. 지형 셰이더의 풀·흙·돌 무늬와 물가 풀 묶음 48개를 제거했다. 풀 원본 재질과 셰이더는 프로젝트에 남아 있고 씬은 참조하지 않는다. 캐릭터, 조명, 하늘, 카메라와 음향은 변경하지 않았다.
+
+### 계곡 검증
+
+- 저장된 [TideCourt](../Assets/Game/Models/TideCourt.asset)를 다시 읽었다. 지형 메시 96개의 삼각형 651,264개에 빈자리나 중복이 없었고, 이음새 10,025곳의 위치와 법선이 일치했다. 수면 삼각형 99,497개가 지면과 같은 대각선을 사용했다. 마른 물가까지 포함한 수면 정점 53,629곳의 저장 수심이 두 메시의 높이 차와 일치했다. 이동 범위의 지면은 약 −7.43~72.51m다.
+- 지형의 낮은 곳부터 물이 빠져나갈 높이를 계산했다. 깊이 35cm 이상이고 4cm 이상 물이 찰 수 있는 표본이 16개 이상 연결된 골은 9곳이었다. 수면을 제외한 코스 높이가 5m를 넘는 지면에서 경사 4.5° 미만 표본이 40개 이상 연결된 평지는 19곳이었다. 이 중 1곳은 (−103.5, 104.25) 부근으로 높이 약 38.91m다.
+- Mac Unity 6000.7.0f1, URP 17.7.0에서 원본의 임시 복제 씬 `RunoffValidation`으로 재생했다. [VerifyValley](../Tools/Level/VerifyValley.cs)에서 42,520칸이 모두 연결됐다. 수면 전체의 낙차는 42.39m, 한 삼각형의 최대 단차는 29.83cm였다. 평균 유속은 1.05m/s였다. 사방이 젖은 칸 중 수면 기울기 12% 이상인 6,535칸에서 모두 내리막 방향으로 흘렀다. 물길을 가로지른 27개 단면에서 유량과 보행 경로를 확인했다.
+- [VerifyLake.Main](../Tools/Level/VerifyLake.cs)에서 3초간 분사한 6.936㎥가 수면에 반영됐다. 분사 지점 부근의 최고 상승은 19.13cm였고, 중단 12초 후 1.26cm로 낮아졌다. [VerifyRunoff](../Tools/Level/VerifyRunoff.cs)에서 비탈에 분사한 4.536㎥가 모두 하천으로 합류했다. 물막과 지형 간격은 21,457개 표본에서 최소 1.067cm였다. (39, 9)에서 웅덩이 수심이 점프·착지 때 46.6cm에서 0.4cm로 낮아진 뒤 46.6cm까지 회복됐다.
+- [VerifyLake.Spill](../Tools/Level/VerifyLake.cs)에서 30Hz 입력으로 물가에 9.6㎥를 더했다. 땅에 있던 물은 최대 1.735㎥에서 12초 뒤 0.108㎥로 줄었다. [VerifyExchange.Main](../Tools/Level/VerifyExchange.cs)은 60fps 기준으로 점프, 물가 통과, 회전과 대시, 분사를 재생했다. 예상 수량과의 최대 오차는 4.56×10⁻⁸㎥ 이하였다.
+- 가장자리 동서남북 두 곳씩에서 실제 이동 키를 입력했다. 네 곳에서는 대시도 사용했다. 8곳 모두 경계에서 멈췄고, 각 지점에서 점프 후 착지했다. 경사에서는 `CharacterController.isGrounded`만 읽으면 8곳 모두 접지가 누락됐다. 지지면 접촉도 반영하는 게임의 `WaterPlayer.Grounded`와 점프 진행도를 함께 확인했다.
+- [MeasureWater](../Tools/Level/MeasureWater.cs)가 1,091×611 게임 뷰에서 1,560프레임을 재생했다. 시작점에서 최종 위치까지 거리는 32.20m였다. Profiler가 켜진 에디터에서 1회 측정한 실제 프레임 간격은 중앙값 13.71ms, p95 28.74ms, 최장 172.10ms였다. 470프레임이 16.67ms를 넘었다. 측정 중 기록 버퍼 경고가 있었다. 같은 조건에서 변경 전과 비교하거나 배포 빌드·모바일·WebGL에서 성능을 확인하지 않았다.
+
+### 에디터와 작업 범위
+
+작업 전 Unity 콘솔은 오류 0건, Profiler 기록 중단 경고 1건이었다. 검증 중 재생 모드로 전환하며 Unity Pipeline의 `/api/exec` 연결이 닫혀 통신 오류 2건이 발생했다. 같은 에디터의 도메인 재로드를 기다린 뒤 재연결했고, 다음 재생에서 계곡 검사를 다시 통과했다. 검증용 복제 씬과 메타, 임시 검사 파일은 정리했다. 원본만 편집 모드로 열려 있고 미저장 변경이 없다. 자동 틱은 기존대로 껐다.
+
+최종 `script recompile_status`는 `completed`였고 두 셰이더에 오류가 없었다. `console status`의 현재 오류는 0건, 경고는 2건이었다. `console get --level warn --tail 20`과 에디터 로그에서 Profiler 기록 버퍼가 512MiB 한도에 도달한 경고임을 확인했다.
+
+작업 전 Git 상태는 `caa819f7`에서 깨끗했다. `git diff --check`에서 씬의 공백 5줄이 보고됐다. Unity가 빈 문자열 필드 뒤에 붙인 공백으로, 씬 개체 ID별로 비교했을 때 이 필드의 값은 바뀌지 않았다. 원본과 ID가 같은 개체에서 바뀐 직렬화 항목은 지형 계층과 충돌체 목록, 물가 풀 그룹 제거, 플레이어 이동 범위였다.
+
+참조한 Unity CLI 문서는 `common-workflows.md`, `integration-advanced.md`다. Unity Pipeline 1.0.1 문서는 `connectivity.md`와 `commands/`의 `editor-lifecycle-and-observability.md`, `scenes.md`, `assets-and-files.md`, `scripts.md`, `runtime.md`, `build-and-compilation.md`, `wait.md`다.
+
 ## 2026-12-30 쭈디의 점프·착지와 대시 물보라
 
 [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 시작점에서 **Space**를 여러 번 누르면 물살이 발밑으로 모이고, 갈래마다 다른 높이까지 솟았다가 떨어진다. 착지할 때는 물이 충격 지점에서 바깥으로 퍼진다. **Shift**로 대시하면 수면 위와 마른 땅, 공중 어디서든 몸통의 물막이 늘어지며 떨어진다. 대시 시작과 감속 때는 **1**의 회전 파편도 자동으로 튄다. [물 보라](https://pin.it/4IAEtWiGP)의 말려 올라가는 얇은 가장자리와 둥근 끝방울을 참고했다. 프로젝트에 외부 그림이나 영상은 추가하지 않았다.

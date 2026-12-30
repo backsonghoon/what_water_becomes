@@ -2,7 +2,7 @@ Shader "What Water Becomes/Shallow Basin"
 {
     Properties
     {
-        [NoScaleOffset] _WaterDetail("Capillary waves",2D) = "gray" {}
+        _WaterDetail("Prototype grid",2D) = "gray" {}
         [HideInInspector] _BasinState("Water state",2D) = "gray" {}
         [HideInInspector] _BasinWindow("Grid origin and scale",Vector) = (0,0,0,0)
         [HideInInspector] _RiverState("Velocity, level, foam",2D) = "black" {}
@@ -42,6 +42,7 @@ Shader "What Water Becomes/Shallow Basin"
             SAMPLER(sampler_WaterDetail);
             CBUFFER_START(UnityPerMaterial)
                 float4 _BasinWindow;
+                float4 _WaterDetail_ST;
                 float _HasFlow;
                 float _Runoff;
             CBUFFER_END
@@ -52,6 +53,7 @@ Shader "What Water Becomes/Shallow Basin"
                 float3 world : TEXCOORD0;
                 float4 stream : TEXCOORD1; // velocity XZ, depth, foam
                 float2 grade : TEXCOORD2;
+                float2 grid : TEXCOORD4;
                 float4 sheet : TEXCOORD3; // elevation, gradient, lake overlap
             };
 
@@ -97,6 +99,7 @@ Shader "What Water Becomes/Shallow Basin"
             {
                 Point o;
                 o.world = TransformObjectToWorld(position);
+                o.grid = TRANSFORM_TEX(position.xz,_WaterDetail);
                 // The continuous watercourse and the simulated perturbation
                 // are both height fields. Add their gradients in world space.
                 float3 baseNormal = TransformObjectToWorldNormal(normal);
@@ -132,6 +135,17 @@ Shader "What Water Becomes/Shallow Basin"
                 return o;
             }
 
+            // Two crossing wave trains. The flow moves these highlights,
+            // while the prototype grid stays registered to the stream bed.
+            half4 wavelets(float2 p)
+            {
+                float2 phases = float2(dot(p,float2(24.1,11.3)),dot(p,float2(-9.7,29.4)));
+                float2 pair = sin(phases+1.35*sin(phases.yx*.45));
+                float2 secondary = sin(phases*1.78+pair.yx);
+                return half4(.5+.32*pair+.18*secondary,.5+.25*(pair.x+secondary.y),
+                             .5+.25*(pair.y-secondary.x));
+            }
+
             // Two overlapping phases re-seed distortion without freezing
             // the flow. The velocity comes from the solved discharge, not
             // from the camera, an input axis or a scrolling global texture.
@@ -141,9 +155,7 @@ Shader "What Water Becomes/Shallow Basin"
                 float b = frac(a+.5);
                 float2 u = (p-(a-.5)*cycle*v)*scale;
                 float2 w = (p-(b-.5)*cycle*v)*scale+float2(.341,.752);
-                half4 primary = SAMPLE_TEXTURE2D(_WaterDetail,sampler_WaterDetail,u);
-                half4 next = SAMPLE_TEXTURE2D(_WaterDetail,sampler_WaterDetail,w);
-                return lerp(primary,next,abs(2*a-1));
+                return lerp(wavelets(u),wavelets(w),abs(2*a-1));
             }
 
             half4 SurfaceFragment(Point i) : SV_Target
@@ -174,8 +186,7 @@ Shader "What Water Becomes/Shallow Basin"
                 // Wind ripples cross the solved flow. Their amplitude
                 // falls off on the last millimetres of the strand.
                 float2 wind = float2(.067,-.038);
-                float2 facets = SAMPLE_TEXTURE2D(_WaterDetail,sampler_WaterDetail,
-                                                  .078*p+wind*t*.27).xy-.5;
+                float2 facets = .5*sin(2.7*p.yx+wind*t*9+swell);
                 float2 ripple = (.012*swell+.029*facets+(.031+.037*wave.w+.056*white+.019*speed)*fine)
                                *lerp(.42,1,bank);
                 // A mound of newly delivered water changes the refraction
@@ -189,10 +200,7 @@ Shader "What Water Becomes/Shallow Basin"
                 float3 r = reflect(-v,n);
                 float shore = 1-smoothstep(.016,.081,depth);
                 half lit = canopyShadow(i.world);
-                float2 lens = .071*(b.xy-.5)+.032*swell-.19*wave.yz;
-                float caustic = SAMPLE_TEXTURE2D(_WaterDetail,sampler_WaterDetail,
-                                 p*.051+lens+.008*t).b;
-                caustic = pow(saturate(.93*caustic+.42*a.b),1.8);
+                float caustic = pow(saturate(.81*b.b+.42*a.b),1.8);
                 float air = saturate(wave.w*1.25+max(0,wave.x)*2.37+steep*.32);
                 float focus = saturate(.22+.92*steep+2*wave.x);
                 #if defined(WWB_SCENE_COLOR)
@@ -210,7 +218,7 @@ Shader "What Water Becomes/Shallow Basin"
                 bed = bed*transmission + scatter*(1-transmission);
                 bed += (.15+bed)*half3(.52,1.13,1.21)*caustic*focus*lit;
                 // Small surface shadows and transmitted light on the lee
-                // side make swell direction readable against bright sand.
+                // side make swell direction readable against the grid.
                 float rimLight = saturate(dot(-wave.yz,skySun().xz)*1.7+wave.x*1.35);
                 bed += half3(.062,.38,.335)*rimLight*lit;
                 #else
@@ -218,8 +226,12 @@ Shader "What Water Becomes/Shallow Basin"
                 half3 bed = half3(.048,.329,.344)*(.65+.37*lit+.47*caustic);
                 #endif
 
+                // The same grid as the banks remains visible through the
+                // transparent water, including on platforms without scene color.
+                half tile = SAMPLE_TEXTURE2D(_WaterDetail,sampler_WaterDetail,i.grid).r;
+                bed *= .88+1.87*min(.23,tile);
+                bed += half3(.25,.47,.59)*max(0,tile-.12);
                 // A thin moving film picks up the sky tint of JJudy's spray.
-                // Preserve the terrain grain and the ripples of the current.
                 float sheet = smoothstep(.005,.095,depth);
                 float tint = film*(1-smoothstep(.05,.83,i.sheet.w));
                 bed = lerp(bed,bed*half3(.25,.85,.97)+half3(.014,.185,.291),

@@ -68,8 +68,8 @@ public static class VerifyValley
             foreach (var d in dirs)
                 if (wet.ContainsKey(p+d) && seen.Add(p+d)) water.Enqueue(p+d);
         }
-        Check(seen.Min(p=>p.x)*dx< -110 && seen.Max(p=>p.x)*dx>110 &&
-              seen.Min(p=>p.y)*dx< -150 && seen.Max(p=>p.y)*dx>150,"Truncated lake chain.");
+        Check(seen.Min(p=>p.x)*dx< -173 && seen.Max(p=>p.x)*dx>173 &&
+              seen.Min(p=>p.y)*dx< -220 && seen.Max(p=>p.y)*dx>220,"Truncated catchment.");
         Check(seen.Count==wet.Count,"Disconnected water reaches.");
         // A sloped channel must have a continuous profile, including the
         // shallow fringe. No skipped triangles or vertical surfaces.
@@ -89,9 +89,28 @@ public static class VerifyValley
             if (!wet.TryGetValue(item.Key+d,out int next)) continue;
             Check(Abs(positions[next].y-positions[item.Value].y)<=.30f,"Broken reach.");
         }
+        float drop=wet.Values.Max(i=>positions[i].y)-wet.Values.Min(i=>positions[i].y);
+        Check(drop>40,"Missing mountain headwaters.");
+        int rapids=0,descending=0;
+        foreach (var cell in wet)
+        {
+            var key=cell.Key;
+            if (!wet.TryGetValue(key+Vector2Int.right,out int east) ||
+                !wet.TryGetValue(key-Vector2Int.right,out int west) ||
+                !wet.TryGetValue(key+Vector2Int.up,out int north) ||
+                !wet.TryGetValue(key-Vector2Int.up,out int south)) continue;
+            var fall=new Vector3(positions[west].y-positions[east].y,0,positions[south].y-positions[north].y)/(2*dx);
+            if (fall.magnitude<.12f) continue;
+            rapids++;
+            var velocity=flow[cell.Value];
+            if (Vector3.Dot(river.transform.TransformDirection(fall),new Vector3(velocity.r,0,velocity.g))>0)
+                descending++;
+        }
+        Check(rapids>1000 && descending>.95f*rapids,"Missing or reversed rapids.");
         int routes=CheckGround(river,player.GetComponent<CharacterController>(),wet,positions,flow);
         return $"{seen.Count}/{wet.Count} connected cells, {average/wet.Count:F2} m/s mean, "+
-               $"{maxStep:F3} m maximum stage step. {routes} flowing sections reachable. No cube obstacles.";
+               $"{drop:F2} m drop, {descending}/{rapids} rapids cells flowing downhill, "+
+               $"{maxStep:F3} m maximum stage step. {routes} flowing sections reachable. No grass or cube obstacles.";
     }
 
     static void CheckScenery(ValleyRiver river)
@@ -104,20 +123,23 @@ public static class VerifyValley
         foreach (var filter in obj.GetComponentsInChildren<MeshFilter>(true))
             Check(filter.name!="Prototype Ground" && (!filter.sharedMesh || filter.sharedMesh.name!="Cube"),
                   "Found a hidden primitive at "+filter.name);
-        var grass=root.Find("02 - Shore grass");
-        Check(grass && grass.GetComponentsInChildren<MeshRenderer>().Length==river.terrain.Length &&
-              !grass.GetComponentInChildren<Collider>(true),"Missing meadow or obstructed path.");
-        foreach (var patch in grass.GetComponentsInChildren<MeshRenderer>())
-            Check(patch.sharedMaterial && patch.sharedMaterial.shader.name=="What Water Becomes/Shore Grass" &&
-                  patch.sharedMaterial.shader.isSupported,"Invalid shore material at "+patch.name);
+        Check(!root.Find("02 - Shore grass"),"Baked vegetation still present.");
+        foreach (var patch in root.GetComponentsInChildren<MeshRenderer>(true))
+            Check(!patch.name.StartsWith("Sedges ") && (!patch.sharedMaterial ||
+                  patch.sharedMaterial.shader.name!="What Water Becomes/Shore Grass"),"Unexpected grass at "+patch.name);
         var grid=land.GetComponentInChildren<MeshRenderer>().sharedMaterial;
         Check(grid && grid.GetTexture("_BaseMap") && grid.GetTexture("_BaseMap").name=="g1630",
               "Missing prototype material.");
+        var water=river.GetComponent<MeshRenderer>().sharedMaterial;
+        Check(water && water.shader.isSupported && grid.shader.isSupported &&
+              water.GetTexture("_WaterDetail")==grid.GetTexture("_BaseMap") &&
+              water.GetTextureScale("_WaterDetail")==grid.GetTextureScale("_BaseMap"),
+              "The river and banks must share the prototype grid.");
         foreach (var col in river.terrain)
             Check(col && col.sharedMesh && col.transform.parent==land &&
                   col.GetComponent<MeshFilter>().sharedMesh==col.sharedMesh &&
                   col.GetComponent<MeshRenderer>().sharedMaterial==grid,"Hidden or mismatched collision geometry.");
-        Check(river.terrain.Length==48 && !root.GetComponentInChildren<BoxCollider>(true) &&
+        Check(river.terrain.Length==96 && !root.GetComponentInChildren<BoxCollider>(true) &&
               root.GetComponentsInChildren<MeshCollider>().Length==river.terrain.Length,
               "Unexpected colliders or missing terrain.");
         Check(river.GetComponent<MeshFilter>().sharedMesh.GetSubMesh(0).vertexCount>river.Channel.vertexCount,
@@ -131,7 +153,13 @@ public static class VerifyValley
                            Dictionary<Vector2Int,int> wet,Vector3[] vertices,Color[] flow)
     {
         float dx=river.spacing;
-        int nx=FloorToInt(132.8f/dx),nz=FloorToInt(148.8f/dx),width=2*nx+1;
+        using var actor=new UnityEditor.SerializedObject(motor.GetComponent<WaterPlayer>());
+        var size=actor.FindProperty("fieldSize").vector2Value;
+        float inset=2*(motor.radius+.4f);
+        size-=Vector2.one*inset;
+        float oldArea=(265.6f-inset)*(297.6f-inset);
+        Check(Abs(size.x*size.y/oldArea-2)<.00001f,"Player travel area must double after capsule clearance.");
+        int nx=FloorToInt(.5f*size.x/dx),nz=FloorToInt(.5f*size.y/dx),width=2*nx+1;
         int length=width*(2*nz+1);
         int Index(int x,int z)=>(z+nz)*width+x+nx;
         var ground=new float[length];
@@ -206,8 +234,8 @@ public static class VerifyValley
             Check(discharge>.02f && found,$"No current or walking route at {(eastWest?"x":"z")}={metres}.");
             reached++;
         }
-        foreach (int z in new[]{-142,-86,-57,-37,32,48,87,112,142}) Cross(false,z);
-        foreach (int x in new[]{-109,-91,-48,41,72,97,110}) Cross(true,x);
+        foreach (int z in new[]{-218,-184,-142,-115,-86,-57,-37,17,32,48,87,112,142,165,194,217}) Cross(false,z);
+        foreach (int x in new[]{-165,-142,-109,-91,-48,41,72,97,110,142,165}) Cross(true,x);
         return reached;
     }
 }
