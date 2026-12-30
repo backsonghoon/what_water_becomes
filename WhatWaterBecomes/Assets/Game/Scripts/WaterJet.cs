@@ -14,8 +14,7 @@ namespace WhatWaterBecomes
         JetSurface surface;
         float aperture, strain, age;
         float sprayCount, mouthCount, mouthAngle;
-        Collider target;
-        bool hittingWater;
+        bool striking;
         Vector3 nozzle = new Vector3(0,1.08f,RestDepth);
         public bool Firing { get; private set; }
         public float Open => Mathf.SmoothStep(0,1,(aperture-.14f)/.86f);
@@ -45,8 +44,7 @@ namespace WhatWaterBecomes
         {
             flight.Detach();
             Firing = false;
-            target = null;
-            hittingWater = false;
+            striking = false;
         }
 
         public void Stop()
@@ -139,11 +137,11 @@ namespace WhatWaterBecomes
             for (; sprayCount>=1; sprayCount--)
                 Shed((sprayCount-1)/rate);
 
-            var collider = flight.Hit.collider;
-            if (flight.WetHit) surface.Strike(dt,!hittingWater);
-            else if (collider) surface.Strike(dt,hittingWater || target!=collider);
-            hittingWater = flight.WetHit;
-            target = collider;
+            // Adjacent terrain colliders share an edge. A jet on that edge
+            // is one continuous impact even if the hit alternates every frame.
+            bool hit = flight.Hit.collider;
+            if (hit) surface.Strike(dt,!striking);
+            striking = hit;
         }
 
         void Spit(float floor, bool first, float dt)
@@ -187,7 +185,7 @@ namespace WhatWaterBecomes
         void Shed(float elapsed)
         {
             if (flight.Count<3) return;
-            bool end = !flight.WetHit && !flight.Hit.collider && spray.Range(0,1)<.32f;
+            bool end = !flight.Hit.collider && spray.Range(0,1)<.32f;
             float u = end ? spray.Range(.86f,1) : spray.Range(0,1);
             ref var row = ref flight.rows[2+Mathf.RoundToInt(u*(flight.Count-3))];
             float a = spray.Range(0,2*Mathf.PI);

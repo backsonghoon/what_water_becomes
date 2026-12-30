@@ -1,5 +1,38 @@
 # 개발 상태
 
+## 2026-12-30 마른 지형의 파동과 쭈디의 분사
+
+### 동작과 에셋
+
+- [InGameScene](../Assets/Game/Scenes/InGameScene.unity)의 `Tide Court/Shallows`와 [TideCourt](../Assets/Game/Models/TideCourt.asset)의 `River reaches` 메시를 제거했다. [WaterPlayer](../Assets/Game/Scripts/WaterPlayer.cs)와 [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)는 `01 - Watershed`를 기준으로 맵 경계와 카메라를 계산한다. 기존 지형, 이동 범위, 걷기 속도 7.2m/s, 쭈디의 투명도와 얼굴·동작은 유지했다. 상시 하천음의 원본 파일은 남겨 두었고 씬에서 재생하지 않는다.
+- `ValleyRiver`, `RiverFlow`, `RiverFoam`, `ShallowBasin`, `LakeSurface`, `Runoff`, `RunoffGrid`, `RunoffSurface`와 하천 전용 셰이더·재질, 각 메타를 제거했다. [BuildTideCourt](../Tools/Level/BuildTideCourt.cs)는 지형만 다시 만든다. 수심, 유속에 따른 이동, 저수량, 범람과 지형을 따라 물을 옮기는 계산은 없다.
+- [WaterTerrain](../Assets/Game/Scripts/WaterTerrain.cs)은 지형 삼각형을 기준으로 높이와 법선을 구한다. [WaterWake](../Assets/Game/Scripts/WaterWake.cs)는 최근 접촉한 곳에서만 60Hz로 파동을 계산하고 [SuspendedWater](../Assets/Game/Shaders/SuspendedWater.shader)로 투명한 물살과 거품을 표시한다. [WaterContact](../Assets/Game/Scripts/WaterContact.cs), [WaterSplash](../Assets/Game/Scripts/WaterSplash.cs), [발구름](../Assets/Game/Scripts/WaterSplash.Surge.cs), [DashWave](../Assets/Game/Scripts/DashWave.cs), [LiquidSurface](../Assets/Game/Scripts/LiquidSurface.cs)가 발걸음과 물소리, 이륙·착지 물막, 대시와 되튀는 물방울을 유지한다. 파동이 잦아들면 메시와 렌더러를 비우고 여분의 격자를 해제한다.
+- **2**와 숫자패드 **2**로 분사를 켜고 끈다. [WaterJet](../Assets/Game/Scripts/WaterJet.cs)과 [JetFlight](../Assets/Game/Scripts/JetFlight.cs)가 입과 물줄기의 동작을 유지하고 실제 충돌면에서 물줄기를 끝낸다. [JetSurface](../Assets/Game/Scripts/JetSurface.cs)와 [물방울 충돌](../Assets/Game/Scripts/WaterSplash.Contacts.cs)은 접촉면에 평행한 중력 성분으로 물막과 가는 물줄기를 아래로 움직인다. [CourseContact](../Assets/Game/Shaders/CourseContact.hlsl)는 최대 16개의 자국을 겹칠 때 가장 진한 값만 적용한다. 각 자국은 최대 1.45초 동안 작아지며 흡수된다. [바닥](../Assets/Game/Shaders/PrototypeFloor.shader), [풀](../Assets/Game/Shaders/ShoreGrass.shader), [공통 조명](../Assets/Game/Shaders/SkyLighting.hlsl)에서 이전 수면과 젖음 텍스처 의존성을 뺐다.
+
+### 동작 검증
+
+- Unity 6000.7.0f1 (ea2b73bb28cf), URP 17.7.0, Input System 6.7.0, macOS Metal, PC 품질, CLI와 Pipeline 1.0.1을 사용했다. Git에서 작업 전 기준은 `15980be9`다. Unity Test Runner에 등록된 테스트가 없어 `InGameScene`을 복제한 `DryCourtValidation`에서 `script run`으로 검사했다. 실행 방법은 [물 연출 성능 기록](WATER_PERFORMANCE.md) 앞부분에 있다.
+- [VerifyValley](../Tools/Level/VerifyValley.cs)에서 지형 타일 96개와 시작점에서 도달할 수 있는 횡단 구간 27개를 확인했다. 생성기의 지형 계산 결과를 메모리에서 저장된 에셋과 대조했다. 정점 336,960개와 인덱스 1,953,792개가 일치하고 법선과 정점 색도 같다. 원본 씬에 끊긴 로컬 참조가 없고 각 메시를 렌더링과 충돌에 한 번씩 사용한다. 제거한 에셋 12개와 각 메타의 GUID 참조도 남아 있지 않다.
+- [VerifySplashes](../Tools/Level/VerifySplashes.cs)가 이전에 물의 양을 검증하던 `VerifyLake`, `VerifyRunoff`, `VerifyExchange`를 대체한다. 게임 간격 15·30·60·120Hz에서 보행 3초 중 발 디딤 8회, 양쪽 물살, 물소리와 비말, 점프·착지·대시, 숫자열과 숫자패드의 **2** 키, 충돌과 소멸을 확인했다. 파동 정점에서 변위를 뺀 뒤 지면과의 최소 간격은 0.011m였다. 별도 검사에서 형태 0~9와 복귀, 회전 중 분사, 경사면 착지 물막 표본 25,296개 중 지면 아래 0개를 확인했다.
+- 임시 벽, 평지, 실제 내리막에 각각 4초씩 분사했다. 자국의 높이 차이는 벽 4.01~4.02m, 평지 약 0.001m, 내리막 0.42~0.43m였다. 분사를 끈 뒤 마지막 자국이 사라지기까지 1.38~1.43초가 걸렸다. 처음에는 이전 착지 좌표를 보던 렌더링 검사를 수정해 충돌 지점에서 다시 측정했다. 256×256 메모리 렌더링에서 분사 중, 종료 1초 뒤, 2초 뒤의 자국 픽셀 수는 평지 2,291 → 598 → 0, 벽 4,085 → 679 → 0, 경사면 1,943 → 450 → 0이었다. 물자국이 사라진 뒤에도 파동은 독립적으로 퍼진 후 잦아들었다.
+- 파동 메시 최적화 후 정점이 정상이어도 카메라가 시작점에서 멀어지면 파동이 그려지지 않는 현상을 발견했다. 원점에 남은 메시의 표시 범위를 인덱스 계산으로 얻은 실제 범위로 갱신하고 `VerifySplashes`에 범위 검사를 추가했다. 수정 후 물살만 켜고 끄며 비교하니 걷기 시작 1초와 3초에 각각 4,091개와 6,605개 픽셀이 달라졌다. 평지와 경사면에 분사할 때도 파동만으로 각각 5,625개와 4,999개 픽셀이 달라졌다.
+- 경계에 60초간 연속 분사했을 때 충돌한 타일이 811회 바뀌며 최초 충돌 연출이 반복되는 문제를 고쳤다. 수정 후에는 같은 구간에서 재시작 0회, 지면 높이 0.02003m, 자국 13~14개였다. 이어서 회전·점프·대시를 반복한 뒤 정지하자 물 연출이 전부 사라졌고 마지막 검사에서 파동 격자는 최대 12개에서 대기용 4개로 줄었다.
+- [MeasureWater](../Tools/Level/MeasureWater.cs)에서 1,740프레임 경로의 시작점과 종료점 사이 거리는 32.08m였다. 최적화 전 세 번의 프레임 시간 중앙값은 16.46, 15.97, 12.63ms였고 프로파일러 버퍼 초과도 발생했다. 에디터 재시작과 최적화 후에는 1024×665, 프로파일러가 켜진 상태에서 중앙값 11.95ms, 95백분위 27.30ms, 16.67ms 초과 448프레임이었다. 분사하면서 이동할 때는 중앙값 17.05ms였다. 측정 환경과 부하가 달라 코드 변경만의 효과를 분리하기는 어렵다. 고정한 값은 게임 시간 간격이다. 모바일, 웹과 배포 빌드는 검사하지 않았다.
+- 각 파동 격자에서 Burst로 정점과 삼각형을 함께 생성하고, 동시에 활성화된 격자는 병렬 처리한 뒤 메시 하나로 합친다. 별도 C# 대조에서 8개 격자, 250프레임에 걸쳐 정점 11,110,000개의 위치·법선·파동·기울기와 인덱스 59,448,690개가 일치했다. Unity에서 파동 계산과 메시 제출만 따로 재었을 때 대기·걷기·제자리 분사·걷기와 분사·걷기와 회전 분사의 180프레임 중앙값은 각각 0.000, 0.760, 0.419, 0.929, 2.740ms였다.
+
+### 에디터 복구와 최종 상태
+
+- 첫 컴파일의 `WaterSplash.Contacts` 지역 변수 충돌(CS0136)을 바로잡았다. 도메인 리로드 중에는 Pipeline 연결 오류와 Unity AI 구독 조회 오류가 있었다. 장시간 재생 검사 도중에는 프로파일러 버퍼 경고가 발생했고, 이후 `unity status`는 `STATUS_ALL_UNREACHABLE`, `editor status`와 `editor lifecycle`은 `EDITOR_TIMEOUT`을 반환했다. Safe Mode는 아니었다. 스레드 표본에서 두 작업 스레드가 프로파일러 잠금을 기다리고 있었다.
+- 사용자 승인 후 이 프로젝트의 멈춘 에디터만 `unity close --force`로 종료했다. `unity open`으로 시작한 에디터가 연결 후 종료되어 같은 Unity와 프로젝트를 macOS에서 다시 열었다. 새로 생성된 복구 씬 중 하나는 저장된 원본과 바이트 단위로 같았고, 다른 하나는 게임 오브젝트가 없는 빈 씬이었다. 외부에 로그를 보내지 않았다.
+- 소스만 컴파일할 때 드러나지 않았던 Burst 오류 BC1361이 파동 메시 최적화 후 발생했다. 정점 레이아웃을 정적 초기화에서 렌더러 인스턴스로 옮긴 후 `script recompile_status`가 `completed`, `failed=false`를 반환했다. 마지막 표시 범위 수정 후에도 같은 결과를 확인하고 전체 검사를 다시 실행했다.
+- `editor.playmode stop` 후 원본 `InGameScene`만 열었다. `scene list_open`에서 단독 활성 상태와 `isDirty=false`를 확인하고 검증 중 켠 자동 틱을 껐다. 검증 복제 씬과 메타, 위의 중복·빈 복구본과 이번 작업의 임시 검사 파일을 정리했다.
+- 저장된 씬을 검증하는 임시 코드에서 폐기된 ID API(CS0619)를 `objectReferenceEntityIdValue`로 고쳐 다시 실행했다. 스크립트 6개, 재질 할당 103건, 누락 0건, 분사 자국 0개였다. 셰이더 6개 모두 `ShaderUtil` 진단 0건이고 지형·사운드 참조가 유효하다. `console get`의 세션 이력에는 이미 수정한 BC1361이 남아 있다. 최종 `console status` 기준 현재 오류와 경고는 각 0건이고 `compilationFailed=false`다.
+
+### Unity CLI와 Pipeline 참조 문서
+
+- CLI에서 `common-workflows.md`, `integration-advanced.md`, `diagnostics-maintenance.md`, `playmode-verification-loop.md`, `projects-templates.md`를 참조했다.
+- 프로젝트에 설치된 Pipeline에서 `connectivity.md`, `editor-lifecycle-and-observability.md`, `scenes.md`, `assets-and-files.md`, `scripts.md`, `runtime.md`, `build-and-compilation.md`, `wait.md`를 참조했다.
+
 ## 2026-12-30 쭈디와 동작으로 생기는 물의 투명도
 
 - [SuspendedWater](../Assets/Game/Shaders/SuspendedWater.shader)와 [공통 물 재질](../Assets/Game/Materials/SuspendedWater.mat)의 `_Clarity`를 1로 맞췄다. 몸, 변신, 입에서 나오는 물줄기, 착지와 충돌 때 퍼지는 물막, 물방울 및 물안개에서 파란색을 더하던 처리를 제거했다. [SkyLighting](../Assets/Game/Shaders/SkyLighting.hlsl)과 함께 물을 통과하는 배경색은 유지하고 반사광·거품·윤곽에는 밝기만 사용한다. 눈과 입의 명암도 유지한다.

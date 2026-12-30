@@ -16,10 +16,6 @@ Shader "What Water Becomes/Shore Grass"
             #pragma multi_compile_fragment _ _SHADOWS_SOFT _SHADOWS_SOFT_LOW _SHADOWS_SOFT_MEDIUM _SHADOWS_SOFT_HIGH
             #include "CourseContact.hlsl"
             #include "ValleyLight.hlsl"
-            TEXTURE2D(_RunoffWetness);
-            SAMPLER(sampler_RunoffWetness);
-            float4 _WetWindow;
-
             struct Varyings
             {
                 float4 clip : SV_POSITION;
@@ -37,12 +33,7 @@ Shader "What Water Becomes/Shore Grass"
                 float2 delta = p.xz-_CoursePlayer.xz;
                 float brush = saturate(1.24-dot(delta,delta))*saturate(1.62-abs(p.y-_CoursePlayer.y));
                 p.xz += tint.a*(wind*float2(.078,.041)+brush*delta*.67);
-                float2 uv=(position.xz-_WetWindow.xy)*_WetWindow.z+.5;
-                float wet=0;
-                if (_WetWindow.z>0 && all(abs(uv-.5)<.49))
-                    wet=SAMPLE_TEXTURE2D_LOD(_RunoffWetness,sampler_RunoffWetness,uv,0).r;
-                p.y -= tint.a*(.021*wind*wind+.28*brush+.16*wet);
-                tint.rgb*=lerp(half3(1,1,1),half3(.45,.67,.66),wet);
+                p.y -= tint.a*(.021*wind*wind+.28*brush);
                 o.world = p;
                 o.normal = TransformObjectToWorldNormal(normal);
                 o.tint = tint;

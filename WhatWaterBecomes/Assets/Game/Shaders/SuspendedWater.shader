@@ -810,34 +810,6 @@ Shader "What Water Becomes/Suspended Water"
                 return lerp(c,Glint*(.64+.48*mist.a+.18*mist.b),saturate(pressure*density*_FoamStrength));
             }
 
-            // The front bends the floor grid through a shallow lens. The
-            // thin white lip breaks up before the last of the swell dies out.
-            half4 lakeWave(WaterPoint i, float3 n, float3 v, float2 uv, float projection)
-            {
-                float u = i.label.x;
-                float strength = i.surf.x*(1.-smoothstep(.28,.92,abs(u)));
-                clip(strength-.015);
-                float4 detail = waterDetail(.32*i.pos.xz,_Clock*.58);
-                float froth = i.label.y+.32*detail.y+.26*detail.a;
-                float d = u+.048*detail.x;
-                float crest = bell(d*lerp(10.,6.5,saturate(froth-.25)));
-                float swell = bell(3.5*u);
-                n.xz += .042*detail.xy*swell;
-                n = normalize(n);
-                float3 flat = refract(-v,float3(0,1,0),.75);
-                float3 bent = refract(-v,n,.75);
-                float3 shift = bent/max(.25,-bent.y)-flat/max(.25,-flat.y);
-                float3 ray = reflect(-v,n);
-                float gleam = bell(10.*(ray.y-.16))+.64*bell(15.*(ray.y-.53));
-                float2 water = lerp(ClearWater,Glint*waterReflection(ray),.14*swell);
-                water += Rim*(.09*gleam+.14*swell+.035*detail.b);
-                float air = crest*smoothstep(.12,1.13,froth);
-                water = whiteWater(water,detail,.67*air,.37*swell);
-                water += Glint*(.16*air+.19*air*air)*_FoamStrength;
-                float coverage = strength*(.19+.31*swell+.24*crest);
-                return resolveWater(lerp(ClearWater,water,coverage),uv,projection*shift*.21*strength);
-            }
-
             // Foamy films on the free jet and the reflected wall fan share
             // the same thin, broken rim.
             half4 sprayFilm(WaterPoint i, float3 n, float3 v, float2 uv, float projection)
@@ -881,7 +853,6 @@ Shader "What Water Becomes/Suspended Water"
                     if (_Spray>3.5)
                     {
                         if (i.surf.y>4.5) return sprayFilm(i,smoothN,v,uv,projection);
-                        if (i.surf.y>3.5) return lakeWave(i,smoothN,v,uv,projection);
                         // Advect narrow glints and white water along the
                         // stream, then down the fan and across its foot.
                         bool curtain = i.surf.y>1.5;
@@ -909,7 +880,11 @@ Shader "What Water Becomes/Suspended Water"
                         if (curtain)
                         {
                             c = lerp(c,Glint*(.63+.5*detail.a),.32*air*air);
-                            c = lerp(ClearWater,c,saturate(i.surf.x*2.1));
+                            // Let the view through the film settle with the last glints.
+                            float fade = saturate(i.surf.x*2.1);
+                            clip(fade-.008);
+                            shift *= fade;
+                            c = lerp(ClearWater,c,fade);
                         }
                         else
                         {
@@ -926,11 +901,12 @@ Shader "What Water Becomes/Suspended Water"
                     }
                     if (_Spray>1.5)
                     {
-                        // Signed height and entrained air belong to fixed
-                        // positions in the lake. The two flanks can interfere.
+                        // Only displacement bends the light. The hillside
+                        // itself must never look wet once a wave has passed.
                         float h = i.label.x;
                         float foam = i.label.y;
-                        float slope = length(smoothN.xz);
+                        float3 gradient = TransformObjectToWorldDir(float3(i.surf.x,0,i.surf.y),false);
+                        float slope = length(gradient);
                         float strength = smoothstep(.0016,.037,abs(h)+.076*slope+.041*foam);
                         clip(strength-.009);
                         float2 p = .32*i.pos.xz;
@@ -938,14 +914,14 @@ Shader "What Water Becomes/Suspended Water"
                         float crest = smoothstep(.003,.086,h+.016*foam);
                         float steep = smoothstep(.055,.54,slope);
                         float air = saturate(1.21*foam+crest*(.22+.52*steep));
-                        float3 n = smoothN;
+                        float3 n = smoothN-gradient*smoothN.y;
                         n.xz += detail.xy*strength*(.034+.089*air+.024*steep);
                         n = normalize(n);
                         // Measure the shift at the bed relative to undisturbed
                         // water. A flat patch must not shift or blur the floor.
                         float3 bent = refract(-v,n,1./1.333);
-                        float3 flat = refract(-v,float3(0,1,0),1./1.333);
-                        float3 shift = bent/max(.25,-bent.y)-flat/max(.25,-flat.y);
+                        float3 flat = refract(-v,smoothN,1./1.333);
+                        float3 shift = bent/max(.32,-dot(bent,smoothN))-flat/max(.32,-dot(flat,smoothN));
                         float bedDepth = max(0,.27+h);
                         float nv = saturate(dot(n,v));
                         float3 ray = reflect(-v,n);

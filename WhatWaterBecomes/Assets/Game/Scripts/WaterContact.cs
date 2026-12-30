@@ -16,10 +16,10 @@ namespace WhatWaterBecomes
         struct Joint
         {
             public Transform bone;
-            public Vector3 rest, target, previous, lag, speed, sole;
+            public Vector3 rest, target, previous, lag, speed;
             public float gain, frequency, damping;
             public int side;
-            public bool foot, immersed;
+            public bool foot, planted;
             public bool Arm => side!=0 && !foot;
             public Quaternion restRotation, targetRotation, spread, swept, level;
             public Vector3 restScale, axis;
@@ -321,16 +321,15 @@ namespace WhatWaterBecomes
                     // The ankle joint is above the sole. Hysteresis avoids a
                     // second strike as the animated leg rocks on a planted foot.
                     var foot = j.bone.position-up*SoleOffset;
-                    j.sole = foot;
-                    bool wet = wake.Submerged(foot,j.immersed);
-                    if (wet && !j.immersed && tracking && player.MovingOnGround && dt>0 &&
+                    bool planted = player.Grounded && wake.FootContact(ref foot,j.planted);
+                    if (planted && !j.planted && tracking && player.MovingOnGround && dt>0 &&
                         !player.DashStep && !player.LandedHard)
                     {
                         var strideVelocity = player.RunVelocity;
                         wake.StepIn(foot,strideVelocity,j.side);
                         player.SplashSound(player.wade,strideVelocity.magnitude*(j.side<0 ? .29f : .23f));
                     }
-                    j.immersed = wet;
+                    j.planted = planted;
                 }
                 if (!extended || !j.Arm) continue;
                 float sweep = Mathf.Lerp(brace,wrist,j.reach);
@@ -479,25 +478,6 @@ namespace WhatWaterBecomes
             return new Vector4(stretch,along,lift,pin*(1-takeover));
         }
 
-        // At the shoreline the capsule can be dry while one ankle is wet.
-        // Use the last animated sole on takeoff. During the landing tuck,
-        // project each foot's horizontal stance onto the contact plane.
-        Vector3 SplashPoint(WaterWake wake, Vector3 ground, bool takeoff)
-        {
-            if (wake.InPool(ground)) return ground;
-            bool planted = takeoff && tracking;
-            for (int i=0; i<jointCount; i++)
-            {
-                ref var j = ref joints[i];
-                if (!j.foot) continue;
-                var foot = planted ? j.sole : ground+Vector3.ProjectOnPlane(j.previous,Vector3.up);
-                if ((foot-ground).sqrMagnitude>=1 || !wake.WaterLevel(foot,out float level)) continue;
-                // Only an animated sole needs the usual contact tolerance.
-                if (planted || foot.y<=level) return foot;
-            }
-            return ground;
-        }
-
         public void Update(WaterPlayer player, WaterSplash spray, MaterialPropertyBlock skin,
                            float t, float dt, bool playable, bool jumping, bool launched, in WaterSpin spin)
         {
@@ -516,13 +496,12 @@ namespace WhatWaterBecomes
                 skin.SetVector("_Slosh",Vector4.zero);
                 return;
             }
-            Vector3 ground = player.WaterPoint;
-            if (dt>0 && playable && player.LandedHard) ground = SplashPoint(spray.Wake,ground,false);
+            Vector3 ground = player.ContactPoint;
             bool kickOff = player.DashStarted;
-            if (dt>0 && playable && spray.Wake.InPool(ground))
+            if (dt>0 && playable)
             {
                 if (player.LandedHard) player.SplashSound(player.land,Mathf.Clamp(player.ImpactSpeed*.058f,.23f,.82f));
-                else if (kickOff && player.Grounded) player.SplashSound(player.rush,.46f);
+                else if (kickOff && player.DashPlanted) player.SplashSound(player.rush,.46f);
                 else if (player.WallHit.energy>0) player.SplashSound(player.land,.48f*player.WallHit.energy);
             }
             dash = Mathf.MoveTowards(dash,player.DashStep ? 1 : 0,dt*(player.DashStep ? 18 : 8));
@@ -594,9 +573,8 @@ namespace WhatWaterBecomes
             player.DrawGround(dt,playable);
             if (dt>0 && launched)
             {
-                var foot = SplashPoint(spray.Wake,player.TakeoffPoint,true);
-                if (spray.Wake.InPool(foot)) player.SplashSound(player.rush,.33f);
-                spray.Takeoff(foot,velocity,player.LaunchSpeed,dt);
+                player.SplashSound(player.rush,.33f);
+                spray.Takeoff(player.TakeoffPoint,velocity,player.LaunchSpeed,dt);
             }
             // A landing already displaces the surface at its point of contact.
             // Never project the airborne part of that step across the ground.

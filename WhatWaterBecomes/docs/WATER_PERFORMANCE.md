@@ -1,5 +1,19 @@
 # 물 연출의 프레임 시간과 렌더링 비용
 
+## 마른 지형에서 측정하기
+
+바닥 수면과 저수 기능을 제거한 뒤에는 [현재 동작과 검증 결과](DEVELOPMENT_STATUS.md)를 기준으로 삼는다. [게임 씬](../Assets/Game/Scenes/InGameScene.unity)을 `DryCourtValidation`이라는 이름으로 복제해 그 씬만 재생한다. [MeasureWater](../Tools/Level/MeasureWater.cs)는 준비 150프레임 후 정지 240, 연속 분사 420, 분사와 이동 720, 종료 후 360프레임을 측정한다. [VerifySplashes](../Tools/Level/VerifySplashes.cs)는 같은 복제 씬에서 발걸음, 잔물결, 충돌과 흡수를 재생한다. 검사가 끝나면 재생을 중지하고 원래 씬을 연 뒤 임시 복제본을 지운다.
+
+```sh
+cd -P .
+unity command --project-path "$PWD" --caller plugin --skill unity-pipeline --timeout 195 script run --file Tools/Level/MeasureWater.cs --entry MeasureWater.Main -- --timeout 150
+unity command --project-path "$PWD" --caller plugin --skill unity-pipeline --timeout 225 script run --file Tools/Level/VerifySplashes.cs --entry VerifySplashes.Main --args '[60]' -- --timeout 180
+```
+
+## 수면이 있던 버전의 측정 기록
+
+아래 내용은 수면 제거 전의 성능 기록이다. 여기에 나오는 하천과 저수 계산, `RunoffValidation` 검사 도구는 Git의 `15980be9` 시점에서 볼 수 있다. 입력 구간의 길이와 검사 조건이 달라 현재 측정치와 직접 비교하기 어렵다.
+
 2026-12-30 · Unity 6000.7.0f1 · Apple M3 Pro · Metal
 
 Mac 에디터에서 분사와 이동을 반복한 결과 16.67ms를 넘긴 프레임 비율은 변경 전 66.8%에서 최종 세 번을 합쳐 3.4%로 줄었다. 게임 시간을 고정하지 않은 별도 검사에서는 4.5%였고, 드물게 100ms를 넘긴 지연도 있었다.
@@ -8,13 +22,13 @@ Mac 에디터에서 분사와 이동을 반복한 결과 16.67ms를 넘긴 프�
 
 ## 구현과 화질 변화
 
-- [RiverFlow](../Assets/Game/Scripts/RiverFlow.cs)는 격자 경계마다 흐름을 한 번 계산한다. 두 칸은 같은 이동량을 반대 부호로 반영한다. 힘 계산, 적분, 유량, 수위 저장을 의존 순서대로 Burst 작업에 넘긴다. 분사한 물의 누적량은 기존처럼 배정밀도로 계산한다.
-- [RunoffGrid](../Assets/Game/Scripts/RunoffGrid.cs)는 지면의 각 칸에서 네 방향의 이동량을 병렬로 계산한다. 물을 받는 칸이 새로 생기거나 여러 물줄기가 한곳에 합류할 때는 기존 순서대로 더한다. [RunoffSurface](../Assets/Game/Scripts/RunoffSurface.cs)는 젖은 칸이 2,048개 이상일 때 플레이어와 8m 넘게 떨어지고 화면 밖인 물막의 삼각형을 생략한다. 작은 웅덩이는 시야가 바뀌어도 전체를 그린다. 화면 밖에서도 물의 이동과 충돌, 저수와 배수는 계속된다. [ValleyRiver](../Assets/Game/Scripts/ValleyRiver.cs)는 강물을 계산하는 동안 물막의 삼각형을 만들고, 같은 프레임의 수위에 맞춰 정점과 표면 기울기를 갱신한다.
-- [Runoff](../Assets/Game/Scripts/Runoff.cs)와 WaterWake는 지면 약 148만 칸의 젖은 흔적을 담는 지도와 첫 파문 버퍼를 씬 로드 중에 준비한다. 이 때문에 첫 분사 전에는 약 7MiB를 더 사용한다. 물막이 커지면 삼각형 생성에서 정점 계산으로 바로 이어지는 작업을 예약하고, 파문과 거품을 계산하는 동안 실행한 뒤 렌더링 직전에 완료한다.
-- [LakeSurface](../Assets/Game/Scripts/LakeSurface.cs)는 원래의 삼각형 위치를 미리 계산하고 호수의 고정 정점은 한 번만 올린다. 가까운 삼각형의 한 변은 6등분에서 3등분으로 줄이고, 이동 중에는 다른 계산이 진행되는 동안 다음 영역을 준비한다. [WaterWake](../Assets/Game/Scripts/WaterWake.cs)는 독립된 파문들을 함께 계산한다. 물리 계산이 없는 프레임에는 같은 수면 이미지를 다시 올리지 않는다.
+- `RiverFlow`는 격자 경계마다 흐름을 한 번 계산한다. 두 칸은 같은 이동량을 반대 부호로 반영한다. 힘 계산, 적분, 유량, 수위 저장을 의존 순서대로 Burst 작업에 넘긴다. 분사한 물의 누적량은 기존처럼 배정밀도로 계산한다.
+- `RunoffGrid`는 지면의 각 칸에서 네 방향의 이동량을 병렬로 계산한다. 물을 받는 칸이 새로 생기거나 여러 물줄기가 한곳에 합류할 때는 기존 순서대로 더한다. `RunoffSurface`는 젖은 칸이 2,048개 이상일 때 플레이어와 8m 넘게 떨어지고 화면 밖인 물막의 삼각형을 생략한다. 작은 웅덩이는 시야가 바뀌어도 전체를 그린다. 화면 밖에서도 물의 이동과 충돌, 저수와 배수는 계속된다. `ValleyRiver`는 강물을 계산하는 동안 물막의 삼각형을 만들고, 같은 프레임의 수위에 맞춰 정점과 표면 기울기를 갱신한다.
+- `Runoff`와 WaterWake는 지면 약 148만 칸의 젖은 흔적을 담는 지도와 첫 파문 버퍼를 씬 로드 중에 준비한다. 이 때문에 첫 분사 전에는 약 7MiB를 더 사용한다. 물막이 커지면 삼각형 생성에서 정점 계산으로 바로 이어지는 작업을 예약하고, 파문과 거품을 계산하는 동안 실행한 뒤 렌더링 직전에 완료한다.
+- `LakeSurface`는 원래의 삼각형 위치를 미리 계산하고 호수의 고정 정점은 한 번만 올린다. 가까운 삼각형의 한 변은 6등분에서 3등분으로 줄이고, 이동 중에는 다른 계산이 진행되는 동안 다음 영역을 준비한다. [WaterWake](../Assets/Game/Scripts/WaterWake.cs)는 독립된 파문들을 함께 계산한다. 물리 계산이 없는 프레임에는 같은 수면 이미지를 다시 올리지 않는다.
 - [PC](../Assets/Game/Settings/PC_RPAsset.asset)는 내부 해상도 90%, [모바일](../Assets/Game/Settings/Mobile_RPAsset.asset)은 기존 80%다. [PC 렌더러](../Assets/Game/Settings/PC_Renderer.asset)는 Forward를 사용한다. SSAO, HDR, 실시간 그림자, 추가 조명, 카메라 후처리와 안티앨리어싱을 껐다. 키 안내, FPS 표시, 가려진 캐릭터 윤곽과 접지 음영은 유지했다.
-- [수면](../Assets/Game/Shaders/ShallowBasin.shader)은 화면 깊이를 따라 반사를 탐색하는 대신 하늘빛과 구름의 투영을 사용한다. 물기둥 깊이와 물결의 기울기로 PC 굴절을 근사한다. PC에서는 굴절에 필요한 절반 해상도 색상 복사를 남겼다. [공통 셰이더 분기](../Assets/Game/Shaders/SkyLighting.hlsl)에서 모바일·웹의 색상 복사 참조를 제외했다. 해당 품질 등급은 색상과 깊이 복사를 모두 생략한다. [물방울](../Assets/Game/Shaders/SuspendedWater.shader)은 작은 비말에서만 두 번의 굴절을 생략한다.
-- [파문 격자](../Assets/Game/Scripts/ShallowBasin.cs) 간격은 10cm를 유지하며 표시 범위는 PC 640×640에서 512×512, 모바일 480×480에서 384×384로 줄였다. [캐릭터 표면](../Assets/Game/Scripts/LiquidSurface.cs)은 32,642개에서 16,258개 정점으로 줄였다. [물줄기](../Assets/Game/Scripts/JetSurface.cs)의 단면은 24각에서 16각으로, [거품 자취](../Assets/Game/Scripts/RiverFoam.cs)는 1,920개에서 864개로 줄였다. [분사](../Assets/Game/Scripts/WaterJet.cs) 직후의 보조 비말은 61개에서 32개로 줄이고, [WaterSplash](../Assets/Game/Scripts/WaterSplash.cs)에서 비말이 쌓일수록 추가 생성을 줄인다. 잔물보라는 성기고 먼 파문은 일찍 사라진다. 화면에 비친 물가와 그림자는 단순해지며 얇은 물줄기와 풀 가장자리의 계단 현상이 늘 수 있다.
+- 수면(`ShallowBasin.shader`)은 화면 깊이를 따라 반사를 탐색하는 대신 하늘빛과 구름의 투영을 사용한다. 물기둥 깊이와 물결의 기울기로 PC 굴절을 근사한다. PC에서는 굴절에 필요한 절반 해상도 색상 복사를 남겼다. [공통 셰이더 분기](../Assets/Game/Shaders/SkyLighting.hlsl)에서 모바일·웹의 색상 복사 참조를 제외했다. 해당 품질 등급은 색상과 깊이 복사를 모두 생략한다. [물방울](../Assets/Game/Shaders/SuspendedWater.shader)은 작은 비말에서만 두 번의 굴절을 생략한다.
+- 파문 격자(`ShallowBasin.cs`) 간격은 10cm를 유지하며 표시 범위는 PC 640×640에서 512×512, 모바일 480×480에서 384×384로 줄였다. [캐릭터 표면](../Assets/Game/Scripts/LiquidSurface.cs)은 32,642개에서 16,258개 정점으로 줄였다. [물줄기](../Assets/Game/Scripts/JetSurface.cs)의 단면은 24각에서 16각으로, 거품 자취(`RiverFoam.cs`)는 1,920개에서 864개로 줄였다. [분사](../Assets/Game/Scripts/WaterJet.cs) 직후의 보조 비말은 61개에서 32개로 줄이고, [WaterSplash](../Assets/Game/Scripts/WaterSplash.cs)에서 비말이 쌓일수록 추가 생성을 줄인다. 잔물보라는 성기고 먼 파문은 일찍 사라진다. 화면에 비친 물가와 그림자는 단순해지며 얇은 물줄기와 풀 가장자리의 계단 현상이 늘 수 있다.
 
 ## 동일한 입력으로 프레임 시간 비교
 
@@ -91,10 +105,10 @@ GPU 병목은 판단할 수 없었다 [unavailable — Metal에서 `SystemInfo.s
 
 ## 게임 동작 확인
 
-- [VerifyValley](../Tools/Level/VerifyValley.cs)에서 44,129칸이 연결되고 16개 흐름 구간에 모두 도달했다. [VerifyLake](../Tools/Level/VerifyLake.cs)는 첫 충돌 12프레임, 3m 지점 30프레임, 중심 진폭 0.1879m에서 0.0112m로 감쇠했다. `VerifyLake.Spill(30)`에 9.6m³를 넣자 호수에 9.56394m³, 지면에 0.03606m³가 남았다.
-- [VerifyRunoff](../Tools/Level/VerifyRunoff.cs)의 중간 버전 검사에서 웅덩이와 호수의 합계가 한 번 허용 오차를 넘었다. 화면에 그려진 메시로 추정하는 검사다. 저장된 격자를 따로 네 번 합산한 결과 11.472002m³가 유지됐고, 카메라 뒤에 남은 얕은 물은 메시에서 제외됐다. 작은 웅덩이의 시야 선별을 없앤 뒤 원래 검사 기준으로 다시 통과했다. 분사량 4.536m³ 중 4.50269m³가 호수에 도달하고 0.03331m³가 경사면에 남았다. 23,896개 표본에서 지형과의 최소 간격은 0.01067m였다. 착지 때 중심 수심이 0.458m에서 0.004m로 줄었다가 0.456m로 회복됐다.
+- [VerifyValley](../Tools/Level/VerifyValley.cs)에서 44,129칸이 연결되고 16개 흐름 구간에 모두 도달했다. `VerifyLake`는 첫 충돌 12프레임, 3m 지점 30프레임, 중심 진폭 0.1879m에서 0.0112m로 감쇠했다. `VerifyLake.Spill(30)`에 9.6m³를 넣자 호수에 9.56394m³, 지면에 0.03606m³가 남았다.
+- `VerifyRunoff`의 중간 버전 검사에서 웅덩이와 호수의 합계가 한 번 허용 오차를 넘었다. 화면에 그려진 메시로 추정하는 검사다. 저장된 격자를 따로 네 번 합산한 결과 11.472002m³가 유지됐고, 카메라 뒤에 남은 얕은 물은 메시에서 제외됐다. 작은 웅덩이의 시야 선별을 없앤 뒤 원래 검사 기준으로 다시 통과했다. 분사량 4.536m³ 중 4.50269m³가 호수에 도달하고 0.03331m³가 경사면에 남았다. 23,896개 표본에서 지형과의 최소 간격은 0.01067m였다. 착지 때 중심 수심이 0.458m에서 0.004m로 줄었다가 0.456m로 회복됐다.
 - 시야 판정을 제외한 삼각형 생성 규칙은 별도 계산으로 4×4칸의 젖음 조합 65,536가지를 전수 비교했다. 물이 닿은 사각형을 빠짐없이 한 번씩 만들었다. 비말 시드를 291217, 1, 37로 고정한 별도 재현도 모두 통과했다. 첫 배수 직후 그려진 수량과 격자 수량은 소수점 여섯 자리까지 일치했고, 웅덩이 검사 중 차이는 최대 0.001876m³였다.
-- [VerifyExchange](../Tools/Level/VerifyExchange.cs)는 15·30·60·120fps의 게임 시간 간격에서 공중과 경사면, 호수를 오가는 물의 양을 검사했다. 네 경우 모두 통과했고 수량 오차는 최대 9.147×10⁻⁷m³였다. `VerifyExchange.Flood`에서 6곳에 60초간 864m³를 붓고 35초 더 관찰했다. 지면 최대 396.017m³, 95초에 호수 665.415m³와 지면 198.585m³로 최대 오차는 1.660×10⁻¹¹m³였다. 이 검사는 수량과 안정성을 본다. 120fps 성능 달성을 뜻하지 않는다.
+- `VerifyExchange`는 15·30·60·120fps의 게임 시간 간격에서 공중과 경사면, 호수를 오가는 물의 양을 검사했다. 네 경우 모두 통과했고 수량 오차는 최대 9.147×10⁻⁷m³였다. `VerifyExchange.Flood`에서 6곳에 60초간 864m³를 붓고 35초 더 관찰했다. 지면 최대 396.017m³, 95초에 호수 665.415m³와 지면 198.585m³로 최대 오차는 1.660×10⁻¹¹m³였다. 이 검사는 수량과 안정성을 본다. 120fps 성능 달성을 뜻하지 않는다.
 
 ## 검증 환경과 한계
 

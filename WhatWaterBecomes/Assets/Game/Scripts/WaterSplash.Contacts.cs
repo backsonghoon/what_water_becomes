@@ -47,12 +47,12 @@ namespace WhatWaterBecomes
         {
             // The lip, hand or strand may cross a wall before detachment.
             public Vector3 releaseOffset;
-            public float clearUntil, waterUntil;
+            public float clearUntil;
 
             public Flight(Vector3 offset)
             {
                 releaseOffset = offset;
-                clearUntil = waterUntil = 0;
+                clearUntil = 0;
             }
 
             public float Horizon(float age, float life, float fall=0) =>
@@ -240,7 +240,7 @@ namespace WhatWaterBecomes
 
         // The controller shares the course layer. Only retry rays actually
         // obscured by it, so a thin wall just behind the player still wins.
-        bool FirstSurface(Vector3 from, Vector3 direction, float distance, out RaycastHit hit)
+        internal bool FirstSurface(Vector3 from, Vector3 direction, float distance, out RaycastHit hit)
         {
             hit = default;
             int count = Physics.RaycastNonAlloc(from,direction,obstacles,distance,
@@ -284,48 +284,6 @@ namespace WhatWaterBecomes
                 span = delta.magnitude;
                 if (span<.00001f || !FirstSurface(point,delta/span,span,out hit)) return false;
             }
-        }
-
-        // A cached clear chord is only a promise about static colliders.
-        // The water underneath it can change before the droplet arrives.
-        bool Rejoin(ref Drop d,float until)
-        {
-            if (d.volume<=0 || until<=d.flight.waterUntil) return false;
-            float start = d.flight.waterUntil;
-            d.flight.waterUntil = until;
-            float horizontal = new Vector2(d.velocity.x,d.velocity.z).magnitude;
-            int steps = Mathf.Max(1,Mathf.CeilToInt((until-start)*horizontal/.17f));
-            float low = start;
-            for (int i=1;i<=steps;i++)
-            {
-                float time = Mathf.Lerp(start,until,(float)i/steps);
-                var point = d.origin+Offset(d.velocity,time,d.fall);
-                if (Velocity(d.velocity,time,d.fall).y>=0 || !Wake.SurfaceAt(point,out float y) || point.y>y)
-                {
-                    low = time;
-                    continue;
-                }
-                for (int j=0;j<5;j++)
-                {
-                    float mid = .5f*(low+time);
-                    var at = d.origin+Offset(d.velocity,mid,d.fall);
-                    if (Wake.SurfaceAt(at,out float line) && at.y<=line)
-                    {
-                        time = mid;
-                        point = at;
-                        y = line;
-                    }
-                    else low = mid;
-                }
-                point.y = y;
-                Wake.Pour(point,Vector3.up,Velocity(d.velocity,time,d.fall),d.volume,d.radius);
-                d.volume = 0;
-                d.life = time;
-                if (d.settle) TouchDown(d);
-                d.life = 0;
-                return true;
-            }
-            return false;
         }
 
         void ResolveContacts()
@@ -372,15 +330,9 @@ namespace WhatWaterBecomes
             for (int i=0; i<dropCount; i++)
             {
                 var d = drops[i];
-                if (d.life<=0 || Rejoin(ref d,Mathf.Min(d.age,d.life))) continue;
+                if (d.life<=0) continue;
                 if (d.age<d.life) drops[n++] = d;
-                else
-                {
-                    if (d.volume>0)
-                        Wake.Pour(d.origin+Offset(d.velocity,d.life,d.fall),Vector3.zero,
-                                  Velocity(d.velocity,d.life,d.fall),d.volume,d.radius);
-                    if (d.settle) TouchDown(d);
-                }
+                else if (d.settle) TouchDown(d);
             }
             dropCount = n;
             n = 0;
@@ -472,15 +424,9 @@ namespace WhatWaterBecomes
                 return;
             }
             if (Ahead(segment,hit,d.origin+Offset(d.velocity,d.age,d.fall),d.age,ref d.flight)) return;
-            if (Rejoin(ref d,time)) return;
-            if (d.volume>0)
-            {
-                Wake.Pour(hit.point,hit.normal,Velocity(d.velocity,time,d.fall),d.volume,d.radius);
-                d.volume = 0;
-            }
-            if (wall)
+            if (wall || (d.released && hit.normal.y<.995f))
                 RunDown(hit,Velocity(d.velocity,time,d.fall),d.radius,d.age-time);
-            else if (d.settle && hit.normal.y>=.7f && segment.duration>0)
+            if (d.settle && hit.normal.y>=.45f && segment.duration>0)
             {
                 d.life = time;
                 TouchDown(d,hit);
@@ -523,18 +469,37 @@ namespace WhatWaterBecomes
             return wall.Raycast(probe,out var hit,.086f) && Vector3.Dot(hit.normal,run.normal)>.86f;
         }
 
+        // The impact itself also sheds a few large beads, even if every
+        // fine droplet happened to rebound away from the hit face.
+        internal void Trickle(RaycastHit hit,Vector3 incoming)
+        {
+            var down = Vector3.ProjectOnPlane(Physics.gravity.normalized,hit.normal);
+            if (down.sqrMagnitude<.004f) return;
+            var across = Vector3.Cross(down.normalized,hit.normal);
+            for (int i=-2;i<=2;i++)
+            {
+                float offset = .32f*(i+Range(-.36f,.36f));
+                var from = hit.point+across*offset+hit.normal*.22f;
+                if (!FirstSurface(from,-hit.normal,.44f,out var start) ||
+                    Vector3.Dot(start.normal,hit.normal)<.85f || Mathf.Abs(start.normal.y)>.999f) continue;
+                RunDown(start,8*incoming+across*Range(-3,3),Range(.045f,.135f),0);
+            }
+        }
+
         void RunDown(RaycastHit hit, Vector3 incoming, float radius, float age)
         {
             if (radius<.005f) return;
-            var down = Vector3.ProjectOnPlane(Vector3.down,hit.normal);
+            var down = Vector3.ProjectOnPlane(Physics.gravity,hit.normal);
             float gravity = down.magnitude;
-            float volume = Mathf.Clamp01(radius*6);
+            if (gravity<.001f) return;
+            float weight = Mathf.Clamp01(radius*6);
             float pressure = Mathf.Clamp01(-Vector3.Dot(incoming,hit.normal)*.085f);
             var run = new Run {
                 point=hit.point, normal=hit.normal, down=down/gravity,
                 radius=Mathf.Min(.24f,.008f+radius*1.14f), age=age,
-                acceleration=gravity*(5.3f+3.8f*volume),
-                life=.37f+.61f*volume+.12f*pressure
+                // A thicker rivulet loses less acceleration to the surface.
+                acceleration=gravity*(.54f+.39f*weight),
+                life=.37f+.61f*weight+.12f*pressure
             };
             run.speed = .08f+Mathf.Clamp(Vector3.Dot(incoming,run.down)*.13f,0,1.8f);
             run.slip = Mathf.Clamp(Vector3.Dot(incoming,run.Across)*.012f,-.14f,.14f);

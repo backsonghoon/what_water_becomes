@@ -7,10 +7,10 @@ namespace WhatWaterBecomes
     {
         [SerializeField] Animator animator;
         [SerializeField] Vector2 fieldSize = new Vector2(265.6f,297.6f);
-        public const float BasinDepth = .17f;
+        public const float GroundSpacing = .75f;
         public const float FoundationHeight = -9;
-        [SerializeField] MeshRenderer basin;
-        internal MeshRenderer Basin => basin;
+        [SerializeField] Transform course;
+        internal Transform Course => course;
         [SerializeField] AudioSource splashes;
         [SerializeField] internal AudioClip wade, rush, land;
 
@@ -40,7 +40,6 @@ namespace WhatWaterBecomes
         static readonly int Jump = Animator.StringToHash("Base Layer.Jump");
         static readonly int CoursePlayer = Shader.PropertyToID("_CoursePlayer");
         CharacterController motor;
-        ValleyRiver river;
         float landingAge;
         Vector3 dashStart, dashTravel, blockedNormal, contactPoint, contactNormal;
         bool queuedDash, tracingDash, againstWall;
@@ -99,7 +98,7 @@ namespace WhatWaterBecomes
         }
         // At a lip the capsule's centre can be beyond the platform. Put
         // the source on the point still touching the rounded lower cap.
-        internal Vector3 WaterPoint
+        internal Vector3 ContactPoint
         {
             get
             {
@@ -181,7 +180,7 @@ namespace WhatWaterBecomes
         {
             get
             {
-                if (Grounded) return WaterPoint.y;
+                if (Grounded) return ContactPoint.y;
                 // Cast from inside the capsule, below any overhead crossing.
                 if (Physics.Raycast(transform.position+Vector3.up*.1f,Vector3.down,out var hit,
                                     Mathf.Infinity,Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore)
@@ -195,11 +194,7 @@ namespace WhatWaterBecomes
         bool Dashing => dashProgress<1;
         internal float DashProgress => dashProgress;
 
-        void Awake()
-        {
-            motor = GetComponent<CharacterController>();
-            if (basin) river = basin.GetComponent<ValleyRiver>();
-        }
+        void Awake() => motor = GetComponent<CharacterController>();
 
         void OnEnable()
         {
@@ -315,7 +310,7 @@ namespace WhatWaterBecomes
             dashStart = transform.position;
             dashTravel = direction*(DashTiles*TileSize);
             DashFloor = FloorY;
-            DashPoint = WaterPoint;
+            DashPoint = ContactPoint;
             DashPlanted = Grounded;
             DashStarted = true;
             queuedDash = false;
@@ -333,16 +328,7 @@ namespace WhatWaterBecomes
             float step = turnSpeed*dt*(1+.86f*Mathf.Abs(Turn));
             transform.rotation = Quaternion.Euler(0,Mathf.MoveTowardsAngle(yaw,targetYaw,step),0);
             float forward = Mathf.Max(0,Vector3.Dot(transform.forward,direction));
-            Vector3 stride = transform.forward*speed;
-            if (Grounded && !JumpStarted && river && river.SampleWater(WaterPoint,out float level,out var current))
-            {
-                // Wading entrains part of the horizontal flow. A thin film
-                // barely resists the foot. A still player can brace against
-                // the current, and a dash keeps its four-tile stroke.
-                float immersion = Mathf.SmoothStep(0,1,(level-WaterPoint.y)/.67f);
-                stride += (current-stride)*(.29f*immersion);
-            }
-            return stride*(dt*forward);
+            return transform.forward*(speed*dt*forward);
         }
 
         bool StepBelow(float reach)
@@ -444,8 +430,8 @@ namespace WhatWaterBecomes
         // empty space, so keep the capsule margin in the floor's own axes.
         Vector3 LimitToField(Vector3 start, Vector3 next)
         {
-            if (!basin) return next;
-            var field = basin.transform;
+            if (!course) return next;
+            var field = course;
             var bounds = new Bounds(Vector3.zero,new Vector3(fieldSize.x,0,fieldSize.y));
             var scale = field.lossyScale;
             float margin = motor.radius+.4f;
@@ -503,7 +489,7 @@ namespace WhatWaterBecomes
                     verticalSpeed = launchSpeed = Mathf.Sqrt(2*gravity*jumpHeight);
                     JumpStarted = true;
                     JumpProgress = 0;
-                    TakeoffPoint = WaterPoint;
+                    TakeoffPoint = ContactPoint;
                     jumpBuffer = grace = 0;
                 }
                 // A fresh press can chain out of a dash. Holding repeats after
@@ -570,7 +556,7 @@ namespace WhatWaterBecomes
                 // even if this step has no new impact energy to transfer.
                 if (below && verticalSpeed<=0)
                 {
-                    point = WaterPoint;
+                    point = ContactPoint;
                     landingAge = ImpactAge;
                     JumpProgress = 1;
                 }
@@ -608,7 +594,7 @@ namespace WhatWaterBecomes
         internal void DrawGround(float dt, bool playable)
         {
             if (dt<=0) return;
-            Vector3 p = WaterPoint;
+            Vector3 p = ContactPoint;
             // The hovering forms cast a softer contact shadow.
             Shader.SetGlobalVector(CoursePlayer,new Vector4(p.x,p.y,p.z,playable ? 1 : 2));
         }

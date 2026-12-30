@@ -109,7 +109,25 @@ namespace WhatWaterBecomes
 
         float rippleDelay, spinDelay;
         Vector3 lastSpin, lastRipple;
-        public bool Draining => contactTime>0 || plumeCount>0;
+        public bool Draining => contactTime>0 || plumeCount>0 || markCount>0;
+
+        // A few short-lived contact marks follow the solid surface. They
+        // carry no water level and never feed the jet, controller or waves.
+        const float MarkInterval = .105f, AbsorbTime = 1.45f;
+        const int MaxMarks = 16;
+        struct Mark
+        {
+            public Vector3 point, normal, velocity;
+            public float age;
+        }
+        static readonly int MarkCount = Shader.PropertyToID("_JetMarkCount");
+        static readonly int MarkPoints = Shader.PropertyToID("_JetMarkPoints");
+        static readonly int MarkBounds = Shader.PropertyToID("_JetMarkBounds");
+        static readonly int MarkNormals = Shader.PropertyToID("_JetMarkNormals");
+        readonly Mark[] marks = new Mark[MaxMarks];
+        readonly Vector4[] points = new Vector4[MaxMarks], normals = new Vector4[MaxMarks];
+        int markCount;
+        float nextMark;
 
         static Vector2[] Circle(int count)
         {
@@ -141,15 +159,15 @@ namespace WhatWaterBecomes
 
         public void Dispose()
         {
+            if (markCount>0) Shader.SetGlobalInt(MarkCount,0);
             geometry.Dispose();
             if (mesh) Object.Destroy(mesh);
         }
 
-        // Deliver pressure to the actual wet cell. A hit on a boulder can
-        // still make a transient spray fan but cannot draw a surface ring.
+        // Base the ring on the actual contact, independent of the aim now.
         void Ripple(Vector3 point,Vector3 tangent,bool fresh)
         {
-            if (rippleDelay>0 && (lastRipple-point).sqrMagnitude<3.5f) return;
+            if (!fresh && rippleDelay>0 && (lastRipple-point).sqrMagnitude<3.5f) return;
             lastRipple = point;
             rippleDelay = .49f;
             spray.Wake.Impulse(point,fresh?1.08f:.35f,fresh?default:tangent.normalized);
@@ -157,7 +175,7 @@ namespace WhatWaterBecomes
 
         public bool TrySpinSplash(Vector3 at,float radius,float age)
         {
-            if (!spray.Wake.InPool(at) || (spinDelay>0 && (lastSpin-at).sqrMagnitude<1.21f)) return false;
+            if (spinDelay>0 && (lastSpin-at).sqrMagnitude<1.21f) return false;
             lastSpin = at;
             spinDelay = .14f-age;
             spray.Wake.Return(at,radius,6.3f);
@@ -177,47 +195,27 @@ namespace WhatWaterBecomes
             released = 0;
             var surface = hit.point;
             var tangent = Vector3.ProjectOnPlane(jet.Incoming,normal);
-            bool dry = false;
             if (fresh) nextBurst = 0;
             if (normal.y>=MinGroundNormalY)
             {
-                // Only the ripple needs a pool. On solid ground the spray
-                // opens at the actual impact, tangent to the hillside.
-                if (spray.Wake.Lake(surface,out float level))
-                {
-                    surface.y = level;
-                    normal = Vector3.up;
-                    Ripple(surface,tangent,fresh);
-                }
-                else if (normal.y>.7f && spray.Wake.WaterLevel(surface,out var pool)
-                         && (jet.WetHit || pool>surface.y+.065f))
-                {
-                    // The runoff solver already takes the jet's momentum.
-                    // A swept water hit already sits on the free surface.
-                    surface.y = pool;
-                    normal = Vector3.up;
-                }
-                else dry = true;
                 floor = surface.y;
-                if (!dry) { contact.point=surface; contact.normal=normal; }
+                Ripple(surface,Vector3.ProjectOnPlane(tangent,Vector3.up),fresh);
             }
-            else
+            else floor = jet.Floor(surface+normal*.08f);
+
+            if (nextMark<=0 && markCount<MaxMarks)
             {
-                // Hand the leading edge of a wall rivulet back to the
-                // stream when it reaches the foot of the rock.
-                var foot = surface+normal*.37f;
-                floor = foot.y = jet.Floor(foot);
-                if (spray.Wake.WaterLevel(foot,out float line))
-                {
-                    floor = foot.y = line;
-                    if (contactTime*9>=surface.y-floor) Ripple(foot,normal,false);
-                }
+                nextMark += MarkInterval;
+                marks[markCount++] = new Mark {
+                    point=surface, normal=normal, velocity=tangent*1.16f
+                };
+                spray.Trickle(hit,jet.Incoming);
             }
             // Keep the foam stable even when the jet is normal to the
             // surface and its projected velocity crosses through zero.
             side = Vector3.Cross(normal,Mathf.Abs(normal.y)<.9f ? Vector3.up : Vector3.forward).normalized;
             forward = Vector3.Cross(side,normal);
-            if (!dry) ground = default;
+            if (normal.y<MinGroundNormalY) ground = default;
             else if (fresh || !ground.Fits(hit)) ground = new GroundPatch(hit,side,forward);
             if (nextBurst>0 || plumeCount>Plumes-3) return;
             // Stagger unequally spaced fans around the full rim. The
@@ -256,8 +254,77 @@ namespace WhatWaterBecomes
             nextBurst = spray.Range(.111f,.193f);
         }
 
+        void Slide(ref Mark mark,Vector3 gravity,float dt)
+        {
+            // Integrate gravity tangent to this triangle with linear drag.
+            // Carry a mark across a seam only if there is a surface there.
+            const float drag = 1.85f, skin = .038f;
+            var n = mark.normal;
+            var terminal = Vector3.ProjectOnPlane(gravity,n)/drag;
+            float travel = (1-Mathf.Exp(-drag*dt))/drag;
+            var delta = terminal*dt+(mark.velocity-terminal)*travel;
+            mark.velocity += (terminal-mark.velocity)*(drag*travel);
+            float length = delta.magnitude;
+            if (length<.00001f) return;
+            if (spray.FirstSurface(mark.point+n*skin,delta/length,length,out var corner))
+            {
+                // A wall ends at the floor. Leave the last glint on the
+                // incident side and let the splash radiate from the foot.
+                mark.point = corner.point;
+                mark.normal = corner.normal;
+                mark.velocity = Vector3.zero;
+                if (n.y<MinGroundNormalY && corner.normal.y>=MinGroundNormalY)
+                    Ripple(mark.point,n,false);
+                return;
+            }
+            float reach = skin+length;
+            if (!spray.FirstSurface(mark.point+delta+n*reach,-n,2*reach,out var surface) ||
+                Vector3.Dot(surface.normal,n)<.48f)
+            {
+                // At a free edge the airborne spray continues on its own.
+                mark.velocity = Vector3.zero;
+                mark.age = Mathf.Max(mark.age,AbsorbTime-.32f);
+                return;
+            }
+            mark.point = surface.point;
+            mark.normal = surface.normal;
+            mark.velocity = Vector3.ProjectOnPlane(mark.velocity,surface.normal);
+        }
+
+        void AdvanceMarks(float dt)
+        {
+            // Preserve sub-frame spacing during a hit, with no backlog after a pause.
+            nextMark = nextMark>0 ? nextMark-dt : 0;
+            if (markCount==0) return;
+            var gravity = Physics.gravity;
+            // Short substeps keep the probes on a curved hillside.
+            int steps = Mathf.Max(1,Mathf.CeilToInt(dt/.025f));
+            int live = 0;
+            Bounds area = default;
+            for (int i=0;i<markCount;i++)
+            {
+                var m = marks[i];
+                m.age += dt;
+                if (m.age>=AbsorbTime) continue;
+                for (int j=0;j<steps;j++) Slide(ref m,gravity,dt/steps);
+                marks[live] = m;
+                if (live==0) area = new Bounds(m.point,Vector3.zero);
+                else area.Encapsulate(m.point);
+                points[live] = new Vector4(m.point.x,m.point.y,m.point.z,m.age/AbsorbTime);
+                normals[live++] = new Vector4(m.normal.x,m.normal.y,m.normal.z,m.velocity.magnitude);
+            }
+            markCount = live;
+            // Shared with every course tile so a footprint can straddle a seam.
+            Shader.SetGlobalInt(MarkCount,live);
+            if (live==0) return;
+            Shader.SetGlobalVector(MarkBounds,new Vector4(area.min.x-2,area.min.z-2,area.max.x+2,area.max.z+2));
+            Shader.SetGlobalVectorArray(MarkPoints,points);
+            Shader.SetGlobalVectorArray(MarkNormals,normals);
+        }
+
         public void Advance(float dt)
         {
+            AdvanceMarks(dt);
             nextBurst = Mathf.Max(0,nextBurst-dt);
             for (int i=plumeCount-1; i>=0; i--)
             {
@@ -317,7 +384,7 @@ namespace WhatWaterBecomes
 
         public void Draw(float clock)
         {
-            if (jet.Count==0 && !Draining && !display.enabled) return;
+            if (jet.Count==0 && contactTime<=0 && plumeCount==0 && !display.enabled) return;
             geometry.Draw(this,clock);
             mesh.Clear();
             display.enabled = geometry.indices>0;
@@ -351,7 +418,7 @@ namespace WhatWaterBecomes
             NativeArray<Plume> plumes;
             GroundPatch ground;
             int rowCount, plumeCount;
-            Vector3 forward, side, incoming, point, normal;
+            Vector3 forward, side, incoming, point, normal, gravity;
             float floor, contactTime, released, tileSize;
 
             public void Create()
@@ -393,6 +460,7 @@ namespace WhatWaterBecomes
                 tileSize = source.jet.TileSize;
                 point = source.contact.point;
                 normal = source.contact.normal;
+                gravity = Physics.gravity;
                 ground = source.jet.Hit.collider ? source.ground : default;
                 floor = source.floor;
                 contactTime = source.contactTime;
@@ -408,7 +476,7 @@ namespace WhatWaterBecomes
                 if (mesh.contactTime>0 && mesh.normal.y<MinGroundNormalY)
                 {
                     mesh.Foam(clock);
-                    mesh.Runoff(clock);
+                    mesh.Curtain(clock);
                 }
                 for (int i=0; i<mesh.plumeCount; i++) mesh.Crown(mesh.plumes[i]);
             }
@@ -655,36 +723,43 @@ namespace WhatWaterBecomes
 
             // Water left beneath the crown drains down in a much narrower,
             // broken sheet. Keep its leading edge off the floor until it arrives.
-            void Runoff(float clock)
+            void Curtain(float clock)
             {
                 // Only gravity parallel to the contact can feed a curtain.
-                var rise = Vector3.ProjectOnPlane(Vector3.up,normal);
+                var rise = Vector3.ProjectOnPlane(-gravity,normal);
                 float fill = Mathf.Clamp01(contactTime/.13f);
-                float strength = rise.sqrMagnitude*fill*(1-Mathf.SmoothStep(0,1,released/.38f));
+                float slope = rise.sqrMagnitude/Mathf.Max(.001f,gravity.sqrMagnitude);
+                float strength = slope*fill*(1-Mathf.SmoothStep(0,1,released/.38f));
                 if (strength<.01f) return;
                 var up = rise.normalized;
                 var across = Vector3.Cross(up,normal);
                 float tangent = Vector3.Dot(incoming,across);
-                float drop = Mathf.Max(.1f,point.y-floor)/up.y;
+                float drop = Mathf.Max(.1f,point.y-floor)/Mathf.Max(.001f,up.y);
+                // The head and trailing edge accelerate from rest. Below the
+                // short curtain only individual rivulets and fading marks remain.
+                float fall = .5f*rise.magnitude;
+                float head = Mathf.Min(1,contactTime+released);
+                float reach = head*(.86f+fall*head);
+                float tail = released*(.86f+fall*released);
                 for (int j=0; j<=Across; j++)
                 {
                     float u = 2f*j/Across-1;
                     float fold = Mathf.Sin(19*u-4*clock)+.52f*Mathf.Sin(31*u+3*clock);
                     float fringe = .77f+.10f*fold+.32f*(1-u*u);
-                    float length = Mathf.Min(drop+1.2f,contactTime*9+released*12)*fringe;
+                    float length = Mathf.Max(0,Mathf.Min(drop,reach*fringe)-tail);
                     for (int i=0; i<=Down; i++)
                     {
                         float v = i/(float)Down;
                         float ripple = Mathf.Sin(14*v-17*clock+u*5+fold);
                         float span = (1.16f+.55f*v+.09f*ripple)*strength;
                         float x = u*span+tangent*(.36f+.55f*v);
-                        float y = .37f*strength-length*v-.5f*Gravity*released*released;
+                        float y = .37f*strength-length*v-tail;
                         float z = .04f+(.21f+.10f*fold+.04f*ripple+.19f*u*u)*strength;
                         y = Mathf.Max(y,-drop+.028f);
                         int k = count;
                         var position = point+across*x+normal*z+up*y;
                         position.y = Mathf.Max(position.y,floor+.028f);
-                        float edge = (1-u*u)*(1-v*v);
+                        float edge = (1-u*u)*(1-v*v)*(1-.74f*v*v);
                         Vertex(position,
                                new Vector2(v*length,x),
                                new Vector2(strength*edge,2.37f+.21f*ripple+.13f*fold));

@@ -283,8 +283,7 @@ namespace WhatWaterBecomes
             readonly Vector3[] points = new Vector3[(Rows-1)*Sides+2];
             readonly Vector3[] edge = new Vector3[Sides];
             readonly Vector3[] rim = new Vector3[Sides];
-            readonly float[] bank = new float[Sides];
-            const int Samples = WaterSplash.Bank.Samples;
+            const int Samples = 40;
             readonly float[] profile = new float[Samples*Sides];
             Vector3 drift;
             float age, time, scale, tempo;
@@ -317,10 +316,10 @@ namespace WhatWaterBecomes
                 properties.SetFloat("_Cascade",1);
             }
 
-            public void Begin(WaterSplash.Bank support, Vector3 carried, Vector3 facing, WaterBounce bounce,
+            public void Begin(Vector3 center, WaterTerrain terrain, Vector3 carried, Vector3 facing, WaterBounce bounce,
                               float phase, float elapsed, float clock)
             {
-                display.transform.position = support.center;
+                display.transform.position = center;
                 drift = carried*.038f;
                 scale = bounce.SprayScale;
                 tempo = bounce.Tempo;
@@ -335,7 +334,9 @@ namespace WhatWaterBecomes
                     float finger = .5f+.5f*Mathf.Cos(11*a+phase+1.3f*Mathf.Sin(4*a+.61f*phase));
                     float front = Ease(.35f,.95f,Vector3.Dot(dir,facing));
                     var v = dir*(1.57f+ripple+.13f*finger)+drift;
-                    bank[j] = support.Reach(v.normalized,out _,profile,j*Samples);
+                    var step = v.normalized*WaterTerrain.Cell;
+                    for (int k=1;k<Samples;k++)
+                        profile[j*Samples+k] = terrain.Height(center+step*k)-center.y;
                     v.y = (1-.81f*front)*(.18f+(.56f+1.2f*ripple)*finger*finger*finger);
                     edge[j] = v*scale;
                 }
@@ -356,19 +357,10 @@ namespace WhatWaterBecomes
                 return p;
             }
 
-            // The returning skirt is clipped to the measured waterline.
-            // Detached beads can continue onto the adjacent gravel.
-            Vector3 Spill(int j, Vector3 p)
+            // Return the skirt to the same ground profile it launched from.
+            Vector3 OnGround(int j, Vector3 p)
             {
                 float r = Mathf.Sqrt(p.x*p.x+p.z*p.z);
-                if (r>bank[j])
-                {
-                    float k = bank[j]/r;
-                    p.x *= k;
-                    p.z *= k;
-                    p.y *= k;
-                    r = bank[j];
-                }
                 float sample = Mathf.Min(Samples-1,r/WaterTerrain.Cell);
                 int i = Mathf.Min(Samples-2,(int)sample);
                 int k0 = j*Samples+i;
@@ -377,7 +369,7 @@ namespace WhatWaterBecomes
             }
 
             public bool Peak(int j) => edge[j].y>edge[(j+Sides-1)%Sides].y && edge[j].y>=edge[(j+1)%Sides].y;
-            public Vector3 Release(int j, float seconds) => display.transform.position+Spill(j,Lip(j,seconds*tempo));
+            public Vector3 Release(int j, float seconds) => display.transform.position+OnGround(j,Lip(j,seconds*tempo));
 
             public void Advance(float dt)
             {
@@ -405,7 +397,7 @@ namespace WhatWaterBecomes
                     {
                         var p = rim[j]*r;
                         p.y = y+(rim[j].y-.014f-.115f*thickness)*ridge;
-                        points[k] = Spill(j,p);
+                        points[k] = OnGround(j,p);
                     }
                 }
                 mesh.vertices = points;

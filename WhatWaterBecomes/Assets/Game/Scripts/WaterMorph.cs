@@ -739,7 +739,7 @@ namespace WhatWaterBecomes
         // remain opaque and the outline pass shows the hidden silhouette.
         float CameraLift(Vector3 eye, float dt)
         {
-            if (!player || !player.Basin || !spray) return 0;
+            if (!player || !player.Course || !spray) return 0;
             float margin = view.nearClipPlane+.16f;
             float minimum = Clearance(eye,.65f,margin);
             if (dt<=0) return Mathf.Max(minimum,eyeLift);

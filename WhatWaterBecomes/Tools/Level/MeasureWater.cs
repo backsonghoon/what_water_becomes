@@ -1,4 +1,4 @@
-// Unity Pipeline on a fresh RunoffValidation copy in Play Mode.
+// Unity Pipeline on a fresh DryCourtValidation copy in Play Mode.
 // script run --file Tools/Level/MeasureWater.cs --entry MeasureWater.Main -- --timeout 150
 using System;
 using System.Diagnostics;
@@ -14,7 +14,7 @@ using Object = UnityEngine.Object;
 // time between input updates, including rendering, scheduling and Editor work.
 public static class MeasureWater
 {
-    const int Idle = 240, Jet = 420, Move = 720, Tail = 180;
+    const int Idle = 240, Jet = 420, Move = 720, Tail = 360;
     const int Total = Idle+Jet+Move+Tail;
     const BindingFlags Fields = BindingFlags.Instance | BindingFlags.NonPublic;
 
@@ -52,12 +52,11 @@ public static class MeasureWater
     public static async Task<string> Main()
     {
         var player = Object.FindAnyObjectByType<WaterPlayer>();
-        var river = Object.FindAnyObjectByType<ValleyRiver>();
         var morph = Object.FindAnyObjectByType<WaterMorph>();
-        if (!Application.isPlaying || !player || !river || !morph || river.AddedVolume!=0 ||
-            UnityEngine.SceneManagement.SceneManager.sceneCount!=1 || river.gameObject.scene.name!="RunoffValidation" ||
-            player.gameObject.scene!=river.gameObject.scene || morph.gameObject.scene!=river.gameObject.scene)
-            throw new InvalidOperationException("Start a fresh RunoffValidation copy in Play Mode.");
+        if (!Application.isPlaying || !player || !morph ||
+            UnityEngine.SceneManagement.SceneManager.sceneCount!=1 ||
+            player.gameObject.scene.name!="DryCourtValidation" || morph.gameObject.scene!=player.gameObject.scene)
+            throw new InvalidOperationException("Start a fresh DryCourtValidation copy in Play Mode.");
 
         var spray = typeof(WaterMorph).GetField("spray",Fields).GetValue(morph);
         var randomField = spray.GetType().GetField("random",Fields);
@@ -91,7 +90,7 @@ public static class MeasureWater
                 }
                 last = now;
                 lastFrame = Time.frameCount;
-                if (frame==Idle+Jet) fired = (bool)firing.GetValue(jet) && river.AddedVolume>10;
+                if (frame==Idle+Jet) fired = (bool)firing.GetValue(jet) && Shader.GetGlobalInt("_JetMarkCount")>0;
                 if (frame==Total) { done = true; return; }
                 InputSystem.QueueStateEvent(keyboard,frame<0 ? default : inputs[frame]);
                 frame++;
@@ -108,14 +107,14 @@ public static class MeasureWater
             double begin = Time.realtimeSinceStartupAsDouble;
             while (!done && Time.realtimeSinceStartupAsDouble-begin<125) await Task.Yield();
             if (failure!=null) throw failure;
-            if (!done || !fired || (bool)firing.GetValue(jet) || airborne<5 ||
+            if (!done || !fired || (bool)firing.GetValue(jet) || Shader.GetGlobalInt("_JetMarkCount")!=0 || airborne<5 ||
                 Vector3.Distance(start,player.transform.position)<3)
                 throw new InvalidOperationException("The water and movement sequence did not complete.");
 
             return $"{Screen.width}x{Screen.height}  Profiler={UnityEngine.Profiling.Profiler.enabled}  " +
                    $"travel={Vector3.Distance(start,player.transform.position):F2} m\n" +
                    Stats("Idle",times,0,Idle)+Stats("Jet",times,Idle,Jet)+
-                   Stats("Movement and jet",times,Idle+Jet,Move)+Stats("Runoff",times,Idle+Jet+Move,Tail)+
+                   Stats("Movement and jet",times,Idle+Jet,Move)+Stats("Fade",times,Idle+Jet+Move,Tail)+
                    Stats("Overall",times,0,Total);
         }
         finally

@@ -84,7 +84,7 @@ float waterReflection(float3 d)
 }
 
 // The mobile and Web pipelines do not copy opaque colour. Keep both
-// the character and the ground water on the same background path.
+// the character and its splashes on the same background path.
 #if !defined(SHADER_API_MOBILE) && !defined(UNITY_PLATFORM_WEBGL) && !defined(SHADER_API_WEBGPU)
     #define WWB_SCENE_COLOR
 #endif
@@ -94,8 +94,4 @@ float waterTransmission(float path)
 {
     return exp(-.02*path);
 }
-
-// The existing river has its own lighting, separate from emitted water.
-static const float3 WaterGlint = float3(.84,.949,1.);
-static const float3 WaterRim = float3(.54,.90,1.);
 #endif

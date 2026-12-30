@@ -8,9 +8,6 @@ namespace WhatWaterBecomes
     {
         public const float Radius = .77f;
         const float RangeTiles = 4;
-        // Cubic metres per second at full pressure, independent of the
-        // cosmetic spray budget, frame rate, turn rate and stretched skin.
-        const double Discharge = 2.4;
         // Raise the exit speed with the reach to keep the time to impact.
         const float Speed = 54;
         public const float Horizontal = Speed*.70710678f;
@@ -27,10 +24,9 @@ namespace WhatWaterBecomes
         {
             public Vector3 origin, heading;
             public float curve, end, width, crest, tear, peel;
-            public double volume;
             public int stream;
             public Vector2 bias;
-            public bool torn, swept, burst, water;
+            public bool torn, swept, burst;
             public RaycastHit hit;
 
             public Vector3 Velocity(float s) => Horizontal*(heading+Vector3.up*(1-2*curve*s));
@@ -66,7 +62,6 @@ namespace WhatWaterBecomes
         public int Count { get; private set; }
         public float TileSize { get; private set; }
         public RaycastHit Hit { get; private set; }
-        public bool WetHit { get; private set; }
         public Vector3 Incoming { get; private set; }
         public float ImpactCrest { get; private set; }
         int head, count, stream;
@@ -152,7 +147,6 @@ namespace WhatWaterBecomes
                 floor = Mathf.Min(target.y+FloorSkin,spray.Wake.Terrain.Height(target));
             p = new Parcel {
                 origin=origin, heading=heading, stream=stream, swept=spinning,
-                volume=Discharge*(count==1 ? Radius/Speed : spacing/Horizontal),
                 curve=(range+origin.y-floor-ContactRadius)/(range*range)
             };
 
@@ -235,10 +229,10 @@ namespace WhatWaterBecomes
             p.end = step*(chords+2);
         }
 
-        void Scatter(in Parcel p, float s, float elapsed, float radius, double volume=0)
+        void Scatter(in Parcel p, float s, float elapsed, float radius)
         {
             spray.TearJet(p.Point(s),p.Velocity(s),p.curve*Horizontal*Horizontal,
-                          (p.end-s)/Horizontal,elapsed,radius,p.swept,volume);
+                          (p.end-s)/Horizontal,elapsed,radius,p.swept);
         }
 
         // A dash can snap the nozzle away in a single frame. Let the
@@ -315,52 +309,9 @@ namespace WhatWaterBecomes
             Frame();
         }
 
-        // The solid sweep remains valid for the life of a parcel. Water,
-        // however, can rise or recede after launch. Trace only the part of
-        // the descending arc actually travelled this frame, stopping at
-        // the first of the moving surface, breakup and solid contact.
-        void MeetWater(ref Parcel p,float s,float advance)
-        {
-            if (p.curve<=0) return;
-            float end = Mathf.Min(Mathf.Min(s,p.end),p.tear);
-            float start = Mathf.Max(s-advance,.5f/p.curve);
-            if (end<=start) return;
-            float low = start;
-            int steps = Mathf.CeilToInt((end-start)/.16f);
-            for (int j=1;j<=steps;j++)
-            {
-                float high = Mathf.Lerp(start,end,(float)j/steps);
-                var at = p.Point(high);
-                if (!spray.Wake.SurfaceAt(at,out float y) || at.y-ContactRadius>y)
-                {
-                    low = high;
-                    continue;
-                }
-                for (int k=0;k<5;k++)
-                {
-                    float t = .5f*(low+high);
-                    var mid = p.Point(t);
-                    if (spray.Wake.SurfaceAt(mid,out float surface) && mid.y-ContactRadius<=surface)
-                    {
-                        high = t;
-                        at = mid;
-                        y = surface;
-                    }
-                    else low = t;
-                }
-                p.end = high;
-                at.y = y;
-                p.hit.point = at;
-                p.hit.normal = Vector3.up;
-                p.water = true;
-                return;
-            }
-        }
-
         void Sample(Vector3 mouth, Vector3 heading, float advance)
         {
             Hit = default;
-            WetHit = false;
             var aim = (heading+Vector3.up)*.70710678f;
             // Seat the open seam well inside the bowl, even while both
             // body meshes contract during a change of form. The water
@@ -387,7 +338,6 @@ namespace WhatWaterBecomes
             {
                 ref var p = ref history[(head+History-i)%History];
                 float s = remainder+i*spacing;
-                if (p.volume>0) MeetWater(ref p,s,advance);
                 bool ended = s>=p.end;
                 bool split = gap || p.stream!=last;
                 if (p.peel>0 && s>=p.peel && !p.swept)
@@ -405,8 +355,7 @@ namespace WhatWaterBecomes
                 {
                     if (!p.torn)
                     {
-                        Scatter(p,p.tear,(s-p.tear)/Horizontal,p.width,p.volume);
-                        p.volume = 0;
+                        Scatter(p,p.tear,(s-p.tear)/Horizontal,p.width);
                         p.torn = true;
                     }
                     gap = true;
@@ -414,18 +363,11 @@ namespace WhatWaterBecomes
                 }
                 if (ended)
                 {
-                    if (p.volume>0)
-                    {
-                        var landing = p.water || p.hit.collider ? p.hit.point : p.Point(p.end);
-                        spray.Wake.Pour(landing,p.hit.normal,p.Velocity(p.end),p.volume,ContactRadius);
-                        p.volume = 0;
-                    }
                     // Impacts belong to the water arriving now,
                     // never to a ray from the current head pose.
-                    if ((!split || s-p.end<advance) && !WetHit && !Hit.collider && (p.water || p.hit.collider))
+                    if ((!split || s-p.end<advance) && !Hit.collider && p.hit.collider)
                     {
                         Hit = p.hit;
-                        WetHit = p.water;
                         Incoming = p.Velocity(p.end).normalized;
                         ImpactCrest = p.crest;
                     }
@@ -444,12 +386,12 @@ namespace WhatWaterBecomes
                 };
                 // Leave a progressively smaller core as the outer films spread.
                 row.radius *= 1-.23f*Mathf.SmoothStep(0,1,s/(.74f*range));
-                if ((p.water || p.hit.collider) && p.end-s<ContactRadius)
+                if (p.hit.collider && p.end-s<ContactRadius)
                     row.radius = Mathf.Max(row.radius,ContactRadius-.22f*(p.end-s));
                 row.radius *= Mathf.SmoothStep(.45f,1,(p.tear-s)/.86f);
                 // Only clip the approaching tip against the local plane.
                 // A distant high platform must not lift the rest of the arc.
-                if ((p.water || p.hit.collider) && p.end-s<2*Radius)
+                if (p.hit.collider && p.end-s<2*Radius)
                 {
                     var n = p.hit.normal;
                     row.plane = new Vector4(n.x,n.y,n.z,Vector3.Dot(n,p.hit.point)+.018f);
@@ -561,31 +503,17 @@ namespace WhatWaterBecomes
 
         public void Detach()
         {
-            // Sample equal volumes of the surviving water, including
-            // detached tails. A long spiral must not create extra mass.
-            // Transfer every unfinished slice, including the fraction of a
-            // launch remaining at the lip. The detached beads carry it until
-            // their own collision, rather than landing on the last target.
-            double volume = Count==0 ? 0 : Discharge*(count==0 ?
-                (remainder-spacing)/Horizontal+Radius/Speed : remainder/Horizontal);
-            for (int i=0;i<count;i++)
-            {
-                ref var p = ref history[(head+History-i)%History];
-                volume += p.volume;
-                p.volume = 0;
-            }
-            if (Count<=2 && volume>0) spray.Wake.Pour(lastMouth,Vector3.zero,Vector3.zero,volume,.2f);
+            // When the mouth closes the column breaks into free droplets.
+            // Each fragment follows the last clipped position of its slice.
             for (int i=2; i<Count; i+=5)
             {
                 int k = Mathf.Min(i+(int)spray.Range(0,5),Count-1);
                 ref var row = ref rows[k];
                 var center = row.ReleaseCenter;
-                double share = volume*Mathf.Min(5,Count-i)/(Count-2);
-                spray.BreakJet(center,row.flow,row.side,row.up,row.radius,Floor(center),share);
+                spray.BreakJet(center,row.flow,row.side,row.up,row.radius,Floor(center));
             }
             Count = head = count = stream = 0;
             Hit = default;
-            WetHit = false;
         }
     }
 }

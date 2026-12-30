@@ -94,14 +94,11 @@ namespace WhatWaterBecomes
             }
         }
 
-        // Sample the same wet contour as the ripple simulation. Keep the
-        // foot of each sheet in the water on narrow banks and in puddles.
-        void SurfaceSheets(Vector3 ground, float level, Vector3 carried, Vector3 facing, float strength,
+        // Seat every lobe on the actual triangle under its launch point,
+        // including downhill tips and seams between two course meshes.
+        void SurfaceSheets(Vector3 ground, Vector3 carried, Vector3 facing, float strength,
                            float elapsed, bool takeoff)
         {
-            float depth = Mathf.Max(.012f,level-ground.y);
-            float wet = Mathf.Lerp(.26f,1,Mathf.Sqrt(Mathf.Clamp01(depth/WaterPlayer.BasinDepth)));
-            ground.y = level;
             int count = random.Next(7,12);
             float offset = Range(0,2*Mathf.PI);
             int lobes = random.Next(2,5);
@@ -113,36 +110,33 @@ namespace WhatWaterBecomes
                 var radial = new Vector3(Mathf.Cos(a),0,Mathf.Sin(a));
                 var across = new Vector3(-radial.z,0,radial.x);
                 float reach = takeoff ? Range(.74f,1.13f) : Range(.68f,1.17f);
-                if (!Wake.SheetSource(ground,radial,reach,out var root,out var current)) continue;
+                var root = ground+radial*reach;
+                root.y = Wake.Terrain.Height(root);
                 var inlet = root-ground;
-                float r = Vector3.ProjectOnPlane(inlet,Vector3.up).magnitude;
                 float crest = .5f+.5f*Mathf.Cos(a*lobes+phase);
-                float power = wet*strength*(.61f+.48f*crest)*Range(.87f,1.11f);
-                if (j==0) power = wet*strength*Range(1.05f,1.16f);
+                float power = strength*(.61f+.48f*crest)*Range(.87f,1.11f);
+                if (j==0) power = strength*Range(1.05f,1.16f);
                 float start = takeoff ? Range(0,.042f) : Range(.006f,.052f);
-                float length = Mathf.Min(.18f,.24f*r);
+                float length = Mathf.Min(.18f,.24f*reach);
                 float lift = takeoff ? TakeoffLift : 7.24f;
                 // Shorter turnover towards the face leaves room for the eyes.
                 if (!takeoff) lift *= 1-.59f*Ease(.18f,.92f,Vector3.Dot(facing,radial));
                 var dir = takeoff ? -radial : radial;
-                float speed = takeoff ? r*Range(1.22f,3.54f) : Range(3.12f,5.29f);
-                var velocity = current*.36f+dir*(speed*.21f);
-                var tip = current*.22f+drift*(takeoff ? .72f : .21f)+dir*(speed*power)
+                float speed = takeoff ? reach*Range(1.22f,3.54f) : Range(3.12f,5.29f);
+                var velocity = dir*(speed*.21f);
+                var tip = drift*(takeoff ? .72f : .21f)+dir*(speed*power)
                          +across*Range(-1.38f,1.38f)+Vector3.up*(lift*power);
                 float surface = root.y;
                 root.y += SurfaceClearance;
                 var lip = root+dir*length;
-                float radius = Range(.075f,.108f)*wet;
-                // Carry the volume on the leading drop. Only this drop
-                // deposits it, even if its film is culled under load.
-                double volume = takeoff && dropCount<MaxDrops ? Wake.Entrain(root,dir,radius) : 0;
-                WakeBead(lip,tip,surface,radius,lip-ground,volume,elapsed-start);
+                float radius = Range(.075f,.108f);
+                WakeBead(lip,tip,surface,radius,lip-ground,elapsed-start);
                 if (sheetCount>=MaxSheets || power<.21f) continue;
                 var sheet = new Sheet {
                     stretched=true, wide=true, impact=true, root=root, releaseOffset=inlet,
                     velocity=velocity, tipVelocity=tip, across=across, along=dir, length=length,
                     age=elapsed-start, life=TimeToFloor(SurfaceClearance,tip),
-                    width=Range(.39f,.62f)*wet*(.89f+.31f*crest),
+                    width=Range(.39f,.62f)*(.89f+.31f*crest),
                     seed=Range(0,2*Mathf.PI), roll=Range(-.9f,.9f), curl=Range(-.24f,.24f),
                     bend=Range(-.21f,.21f)
                 };
@@ -156,7 +150,7 @@ namespace WhatWaterBecomes
                 {
                     var kick = (radial*Range(1.14f,4.41f)+across*Range(-1.67f,1.67f)
                                +Vector3.up*Range(2.82f,5.57f))*power;
-                    Drip(root,kick,surface,Range(.028f,.078f)*wet,start-elapsed,1.17f,inlet);
+                    Drip(root,kick,surface,Range(.028f,.078f),start-elapsed,1.17f,inlet);
                 }
             }
         }
@@ -164,15 +158,13 @@ namespace WhatWaterBecomes
         public void Takeoff(Vector3 ground, Vector3 velocity, float launchSpeed, float age)
         {
             if (draining) return;
-            if (!Wake.WaterLevel(ground,out float level))
-            {
-                Wake.Scatter(ground,velocity,.78f,random.Next(12,21));
-                return;
-            }
+            ground.y = Wake.Terrain.Height(ground);
+            Wake.Scatter(ground,velocity,.78f,random.Next(12,21));
+            Wake.Impulse(ground,.62f);
             nextStream = 0;
             // The rising lip carries 68% of the vertical launch speed.
             float lift = Mathf.Clamp(.68f*launchSpeed,4.24f,9.4f);
-            SurfaceSheets(ground,level,velocity,Vector3.zero,lift/TakeoffLift,age,true);
+            SurfaceSheets(ground,velocity,Vector3.zero,lift/TakeoffLift,age,true);
         }
 
         // Use the spin's actual ejection and breakup, without starting a

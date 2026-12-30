@@ -1,6 +1,6 @@
 // Run with Unity Pipeline: script run --file Tools/Level/BuildTideCourt.cs --entry BuildTideCourt.Main
 // Rebuild the catchment in the saved scene. Coordinates here are in the initial
-// camera's horizontal frame. +Z is upstream from the starting pool.
+// camera's horizontal frame. +Z leads up the valley from the start.
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -17,24 +17,21 @@ public sealed class BuildTideCourt
     const string ScenePath = "Assets/Game/Scenes/InGameScene.unity";
     const string Library = "Assets/Game/Models/TideCourt.asset";
     const string Materials = "Assets/Game/Materials/";
-    const float Step = .75f;
+    const float Step = WaterPlayer.GroundSpacing;
     const int HalfX = 256, HalfZ = 318, Width = 2*HalfX+1;
-    const float Stage = WaterPlayer.BasinDepth;
+    const float Relief = .17f; // Original valley floor offset at the spawn point.
     const string GridPath = "Assets/iPoly3D/Prototype Textures/Textures/Grey/g1630.png";
 
     readonly System.Random dice = new System.Random(301217);
     readonly Dictionary<string,Mesh> meshes = new Dictionary<string,Mesh>();
     readonly HashSet<Mesh> used = new HashSet<Mesh>();
-    readonly int[] indices = new int[Width*(HalfZ*2+1)];
     readonly List<Vector3> vertices = new List<Vector3>();
     readonly List<Vector3> normals = new List<Vector3>();
     readonly List<Color32> colors = new List<Color32>();
-    readonly List<Vector4> detail = new List<Vector4>();
     readonly List<int> faces = new List<int>();
     readonly Sample[] points = new Sample[Width*(HalfZ*2+1)];
     Transform root, land;
-    Material grid, river, foam;
-    int count;
+    Material grid;
 
     static int Id(int x,int z) => (z+HalfZ)*Width+x+HalfX;
     float Range(float a,float b) => Lerp(a,b,(float)dice.NextDouble());
@@ -45,18 +42,16 @@ public sealed class BuildTideCourt
     static Vector3 V(float x,float z,float h=0) => new Vector3(x,h,z);
     struct Sample
     {
-        public float height,stage,margin,turbulence,width;
-        public Vector2 flow;
+        public float height,stage,margin;
         public Vector3 normal;
-        public float Depth => stage-height;
     }
 
     // A knot gives east, north, half-width and elevation above the starting
-    // pool. Heights run downstream along each curve, even when a bend doubles
+    // point. Heights run downstream along each curve, even when a bend doubles
     // back towards the north. Tributaries end on a knot of the parent stream.
     readonly struct Reach
     {
-        public readonly Vector2 a,delta,tangent,mid;
+        public readonly Vector2 a,delta,mid;
         public readonly float length,inverse,width,change,rise,flare;
         public Reach(Vector4 p,Vector4 q)
         {
@@ -64,7 +59,6 @@ public sealed class BuildTideCourt
             delta=new Vector2(q.x,q.y)-a;
             length=delta.magnitude;
             inverse=1/Max(.00001f,delta.sqrMagnitude);
-            tangent=delta/length;
             mid=a+delta*.5f;
             width=p.z;
             change=q.z-p.z;
@@ -143,23 +137,19 @@ public sealed class BuildTideCourt
         float outer=Ease(14,36,Sqrt(x*x+z*z));
         var site=new Vector2(x,z);
         var point=site+outer*new Vector2(4.6f*a+1.1f*b,3.9f*N(x+37,z,.032f));
-        float margin=64,width=4;
+        float margin=64;
         float neck=.69f+.13f*N(x+73,z,.038f);
         float sum=0,level=0;
-        var direction=Vector2.zero;
         foreach (var r in rows[RoundToInt(z/Step)+HalfZ])
         {
             float east=x-r.mid.x,north=z-r.mid.y;
             float sq=east*east+north*north;
             if (sq>=Influence*Influence) continue;
-            // Integrate over short arcs, not the nearest vertex. This blends
-            // both elevation and current continuously across a confluence.
+            // Blend the elevation of adjoining sections over short arcs.
             float k=(1-sq/(Influence*Influence))/(28+sq);
             float weight=k*k*k*r.length;
             sum+=weight;
             level+=r.rise*weight;
-            direction.x+=r.tangent.x*weight;
-            direction.y+=r.tangent.y*weight;
 
             if (sq>(margin+22)*(margin+22)) continue;
             float dx=point.x-r.a.x,dz=point.y-r.a.y;
@@ -170,24 +160,22 @@ public sealed class BuildTideCourt
             float distance=dx*dx+dz*dz;
             if (margin+w<=0 || distance>=(margin+w)*(margin+w)) continue;
             margin=Sqrt(distance)-w;
-            width=w;
         }
         if (sum<=0) throw new Exception($"No catchment at {site}");
         level/=sum;
-        direction=(direction/sum).normalized;
-        // Keep a quiet strand and a level bed at the starting pool.
+        // Keep a level starting area.
         float beach=Ease(-9,-1,x)*(1-Ease(15,36,x))*(1-Ease(4,13,Abs(z)));
         level*=1-beach;
         float shore=margin+(.64f*b+.27f*c)*(1-beach)+outer*(1.73f*N(x+19,z,.064f)+.78f*b);
-        // A spur on the left frames the first chute from the starting pool.
+        // A spur on the left frames the first chute.
         shore=Max(shore,-Basin(x+15,z-1.8f,8.3f,6.7f)+.77f*a+.59f*b);
-        // Shoals part the current at the widest bends.
+        // Raised patches break up the widest bends.
         shore=Max(shore,-Basin(x-8.9f,z-5.6f,2.75f,2.3f)+.45f*b);
         shore=Max(shore,-Basin(x+60,z-125,3.4f,6.3f)+.62f*b);
         shore=Max(shore,-Basin(x-39,z-85,5.1f,3.4f)+.59f*a);
         shore=Max(shore,-Basin(x+14,z+62,4.6f,2.9f)+.58f*c);
         shore=Max(shore,-Basin(x-52,z+185,3.8f,6.3f)+.48f*b);
-        return new Sample { stage=Stage+level,margin=shore,flow=direction,width=width };
+        return new Sample { stage=Relief+level,margin=shore };
     }
 
     float Level(int x,int z) => points[Id(Clamp(x,-HalfX,HalfX),Clamp(z,-HalfZ,HalfZ))].stage;
@@ -196,20 +184,14 @@ public sealed class BuildTideCourt
     {
         float x=i*Step,z=j*Step,d=s.margin;
         float a=N(x,z,.028f),b=N(x,z,.079f),c=N(x,z,.17f);
-        if (d<=1.6f)
+        if (d<=0)
         {
             var downhill=new Vector2(Level(i-1,j)-Level(i+1,j),Level(i,j-1)-Level(i,j+1))/(2*Step);
             float rapid=Ease(.027f,.188f,downhill.magnitude);
             float channel=Ease(0,3.8f,-d);
-            float speed=(Lerp(1.04f,.19f,Ease(4,13,s.width))+.72f*rapid)*(.53f+.47f*channel);
-            var current=Vector2.Lerp(s.flow,downhill.normalized,.67f*rapid);
-            s.flow=(current+new Vector2(b,c)*.064f).normalized*speed;
-            s.turbulence=rapid*(.31f+.34f*channel)*(.81f+.19f*Sin(.72f*z+1.84f*a));
-        }
-        if (d<=0)
-        {
-            float depth=(Stage+.032f*a+.018f*b+.008f*c-.027f*s.turbulence)*Ease(0,1.82f,-d);
-            s.height=s.stage-Lerp(Stage,depth,Ease(2.8f,5,Sqrt(x*x+z*z)));
+            float roughness=rapid*(.31f+.34f*channel)*(.81f+.19f*Sin(.72f*z+1.84f*a));
+            float depth=(Relief+.032f*a+.018f*b+.008f*c-.027f*roughness)*Ease(0,1.82f,-d);
+            s.height=s.stage-Lerp(Relief,depth,Ease(2.8f,5,Sqrt(x*x+z*z)));
             return s;
         }
 
@@ -246,7 +228,7 @@ public sealed class BuildTideCourt
             SceneManager.sceneCount!=1) throw new InvalidOperationException("Open only the saved InGameScene in Edit Mode.");
         var b=new BuildTideCourt();
         b.Build(scene);
-        return $"{b.count} river samples, {b.used.Count} meshes.";
+        return $"{b.used.Count} terrain meshes.";
     }
 
     static Transform Child(Transform parent,string name)
@@ -274,14 +256,10 @@ public sealed class BuildTideCourt
             AssetDatabase.CreateAsset(material,path);
         }
         material.shader=program;
-        if (name=="PrototypeFloor" || name=="ShallowBasin")
-        {
-            var texture=AssetDatabase.LoadAssetAtPath<Texture2D>(GridPath);
-            if (!texture) throw new Exception("Missing prototype grid "+GridPath);
-            string map=name=="PrototypeFloor" ? "_BaseMap":"_WaterDetail";
-            material.SetTexture(map,texture);
-            material.SetTextureScale(map,Vector2.one/(2*2.6f));
-        }
+        var texture=AssetDatabase.LoadAssetAtPath<Texture2D>(GridPath);
+        if (!texture) throw new Exception("Missing prototype grid "+GridPath);
+        material.SetTexture("_BaseMap",texture);
+        material.SetTextureScale("_BaseMap",Vector2.one/(2*2.6f));
         EditorUtility.SetDirty(material);
         AssetDatabase.SaveAssetIfDirty(material);
         return material;
@@ -292,8 +270,6 @@ public sealed class BuildTideCourt
         root=GameObject.Find("Tide Court").transform;
         foreach (var m in AssetDatabase.LoadAllAssetsAtPath(Library).OfType<Mesh>()) meshes.Add(m.name,m);
         grid=FinishMaterial("PrototypeFloor","Prototype Floor");
-        river=FinishMaterial("ShallowBasin","Shallow Basin");
-        foam=FinishMaterial("RiverFoam","River Foam");
         var actor=GameObject.Find("JJudy").GetComponent<WaterPlayer>();
         if (!actor) throw new Exception("Player required");
 
@@ -301,7 +277,7 @@ public sealed class BuildTideCourt
         SampleLand();
         land=Child(root,"01 - Watershed");
         BuildLand();
-        Fill(actor);
+        BindCourse(actor);
         // Remove only the previous generator's foliage, including its
         // embedded meshes. Keep the prototype pack and source materials.
         var fringe=root.Find("02 - Shore grass");
@@ -332,10 +308,9 @@ public sealed class BuildTideCourt
         mesh.SetVertices(vertices);
         mesh.SetTriangles(faces,0);
         if (colors.Count>0) mesh.SetColors(colors);
-        if (detail.Count>0) mesh.SetUVs(0,detail);
         if (normals.Count>0) mesh.SetNormals(normals);
         else mesh.RecalculateNormals();
-        vertices.Clear(); faces.Clear(); colors.Clear(); normals.Clear(); detail.Clear();
+        vertices.Clear(); faces.Clear(); colors.Clear(); normals.Clear();
         using var settings=new SerializedObject(mesh);
         settings.FindProperty("m_PreBakeTriangleCollisionMesh").boolValue=solid;
         settings.ApplyModifiedPropertiesWithoutUndo();
@@ -376,7 +351,7 @@ public sealed class BuildTideCourt
         SculptHighlands();
         LimitGrade();
         RoundSpurs(7);
-        // A smaller catch basin beside the starting pool retains poured water.
+        // Keep the hollow beside the original spawn ramp.
         Hollow(39,9,6.65f,3.65f,.19f);
         LimitGrade();
         float Y(int x,int z)=>points[Id(Clamp(x,-HalfX,HalfX),Clamp(z,-HalfZ,HalfZ))].height;
@@ -536,7 +511,7 @@ public sealed class BuildTideCourt
                 float dip=.25f*(Y(x-3,z)+Y(x+3,z)+Y(x,z-3)+Y(x,z+3))-s.height;
                 float hollow=.25f*(Y(x-11,z)+Y(x+11,z)+Y(x,z-11)+Y(x,z+11))-s.height;
                 float shade=Clamp(.96f-.15f*dip-.053f*hollow,.37f,1);
-                // Terrain occlusion and signed distance to the waterline.
+                // Retain the baked vertex colors. Only the red occlusion channel is used.
                 colors.Add(new Color(shade,Clamp01(.25f+s.margin/32),0,1));
                 if (x<i+nx && z<j+nz) Quad(k,k+nx+1,k+nx+2,k+1);
             }
@@ -546,54 +521,10 @@ public sealed class BuildTideCourt
         }
     }
 
-    void Fill(WaterPlayer player)
+    void BindCourse(WaterPlayer player)
     {
-        // One graph with the same diagonals as the land. Include a fringe
-        // of dry vertices so the zero-depth contour meets the bed exactly.
-        int Row(int id)
-        {
-            if (indices[id]>0) return indices[id]-1;
-            int x=id%Width-HalfX,z=id/Width-HalfZ;
-            var s=points[id];
-            vertices.Add(V(x*Step,z*Step,s.stage));
-            detail.Add(new Vector4(s.flow.x,s.flow.y,s.Depth,s.turbulence));
-            indices[id]=vertices.Count;
-            return vertices.Count-1;
-        }
-        void Tri(int a,int b,int c)
-        {
-            var p=points[a]; var q=points[b]; var r=points[c];
-            if (p.Depth<=0 && q.Depth<=0 && r.Depth<=0) return;
-            // A missing face would also cut the fine interaction mask.
-            if (Abs(p.stage-q.stage)>.30f || Abs(p.stage-r.stage)>.30f || Abs(q.stage-r.stage)>.30f)
-                throw new Exception($"Discontinuous stream at {(a%Width-HalfX)*Step}, {(a/Width-HalfZ)*Step}");
-            faces.Add(Row(a)); faces.Add(Row(b)); faces.Add(Row(c));
-        }
-        for (int z=-HalfZ;z<HalfZ;z++)
-        for (int x=-HalfX;x<HalfX;x++)
-        {
-            int i=Id(x,z);
-            Tri(i,i+Width,i+1);
-            Tri(i+1,i+Width,i+Width+1);
-        }
-        count=vertices.Count;
-        if (count>ushort.MaxValue) throw new InvalidOperationException("Too many water nodes for WaterTerrain.");
-        var surface=Child(root,"Shallows");
-        surface.localPosition=Vector3.zero;
-        surface.localRotation=Quaternion.identity;
-        surface.localScale=Vector3.one;
-        var mesh=Save("River reaches");
-        var bounds=mesh.bounds;
-        bounds.Expand(new Vector3(0,1,0));
-        mesh.bounds=bounds;
-        var sheet=Render(surface,mesh,river,false);
-        var water=Get<ValleyRiver>(surface);
-        water.spacing=Step;
-        water.foamMaterial=foam;
-        water.creek=AssetDatabase.LoadAssetAtPath<AudioClip>("Assets/Game/Audio/ValleyCreek.wav");
-        water.terrain=land.GetComponentsInChildren<MeshCollider>();
         using var reference=new SerializedObject(player);
-        reference.FindProperty("basin").objectReferenceValue=sheet;
+        reference.FindProperty("course").objectReferenceValue=land;
         // LimitToField reserves this margin on both edges. Scale the
         // walkable rectangle, just like the mesh, by 4/3 × 3/2 = 2.
         float inset=2*(player.GetComponent<CharacterController>().radius+.4f);
