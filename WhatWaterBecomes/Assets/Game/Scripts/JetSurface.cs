@@ -129,6 +129,39 @@ namespace WhatWaterBecomes
         int markCount;
         float nextMark;
 
+        // A few points on the rendered spine cast a soft shadow without a
+        // shadow map. A negative radius starts a new span after a turn/dash.
+        const int ShadowSamples = 9;
+        static readonly int ShadowCount = Shader.PropertyToID("_JetShadowCount");
+        static readonly int ShadowPath = Shader.PropertyToID("_JetShadowPath");
+        readonly Vector4[] shadowPath = new Vector4[ShadowSamples];
+        int shadowCount;
+
+        void ProjectJet()
+        {
+            int count = Mathf.Min(jet.Count,ShadowSamples);
+            if (count<2) count = 0;
+            if (shadowCount!=count)
+            {
+                shadowCount = count;
+                Shader.SetGlobalInt(ShadowCount,count);
+            }
+            if (count==0) return;
+
+            int previous = 0;
+            for (int i=0;i<count;i++)
+            {
+                int index = i*(jet.Count-1)/(count-1);
+                bool gap = false;
+                for (int j=previous+1;j<=index;j++) gap |= jet.rows[j].split;
+                ref var row = ref jet.rows[index];
+                Vector3 p = row.spine;
+                shadowPath[i] = new Vector4(p.x,p.y,p.z,gap ? -Mathf.Max(.0001f,row.radius) : row.radius);
+                previous = index;
+            }
+            Shader.SetGlobalVectorArray(ShadowPath,shadowPath);
+        }
+
         static Vector2[] Circle(int count)
         {
             var ring = new Vector2[count];
@@ -160,6 +193,7 @@ namespace WhatWaterBecomes
         public void Dispose()
         {
             if (markCount>0) Shader.SetGlobalInt(MarkCount,0);
+            if (shadowCount>0) Shader.SetGlobalInt(ShadowCount,0);
             geometry.Dispose();
             if (mesh) Object.Destroy(mesh);
         }
@@ -385,6 +419,9 @@ namespace WhatWaterBecomes
         public void Draw(float clock)
         {
             if (jet.Count==0 && contactTime<=0 && plumeCount==0 && !display.enabled) return;
+            #if UNITY_EDITOR || (!UNITY_ANDROID && !UNITY_IOS && !UNITY_WEBGL)
+            ProjectJet();
+            #endif
             geometry.Draw(this,clock);
             mesh.Clear();
             display.enabled = geometry.indices>0;

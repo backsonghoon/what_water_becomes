@@ -7,6 +7,40 @@ float _WetCount;
 float4 _WetPoint[6];  // world-space contact, age in seconds
 float4 _WetNormal[6]; // horizontal normal, fraction of dash travelled, tangent
 
+// Measure distance in the plane perpendicular to the sun. Only receivers
+// below the jet see it. Evaluate at vertices, never once per screen pixel.
+float _JetShadowCount;
+float4 _JetShadowPath[9]; // JetSurface.ShadowSamples
+half jetShadow(float3 world)
+{
+    #if defined(WWB_SCENE_COLOR)
+    float3 delta = world-_CoursePlayer.xyz;
+    float dist2 = dot(delta,delta);
+    if (_JetShadowCount<2 || dist2>1024) return 0;
+    float3 sun = skySun();
+    float shade = 0;
+    [loop] for (int j=1;j<(int)_JetShadowCount;j++)
+    {
+        float4 a = _JetShadowPath[j-1], b = _JetShadowPath[j];
+        if (b.w<0) continue;
+        float3 span = b.xyz-a.xyz;
+        float3 axis = span-sun*dot(span,sun);
+        float t = saturate(dot(world-a.xyz,axis)/max(.0001,dot(axis,axis)));
+        float3 ray = a.xyz+span*t-world;
+        float height = dot(ray,sun);
+        float radius = lerp(abs(a.w),b.w,t);
+        float spread = radius+.12+.086*max(0,height);
+        float3 d = ray-sun*height;
+        float edge = saturate(1-dot(d,d)/(.0001+2.6*spread*spread));
+        float density = saturate(2*height)*radius/spread;
+        shade = max(shade,edge*edge*density);
+    }
+    return shade*saturate((1024-dist2)/448);
+    #else
+    return 0;
+    #endif
+}
+
 // Short-lived marks left by the mouth jet. Adjacent marks share a
 // footprint, so holding the key can never deepen or darken the ground.
 float _JetMarkCount;
@@ -17,6 +51,7 @@ float4 _JetMarkBounds;      // coarse XZ limits for the whole spray
 float JetMoisture(float3 world, float3 n)
 {
     if (_JetMarkCount<.5 || any(world.xz<_JetMarkBounds.xy) || any(world.xz>_JetMarkBounds.zw)) return 0;
+    n = normalize(n);
     float coverage = 0;
     [loop] for (int j=0; j<(int)_JetMarkCount; j++)
     {
@@ -43,10 +78,12 @@ float JetMoisture(float3 world, float3 n)
     return coverage;
 }
 
-half3 WetSurface(float3 world, float3 n, half3 color)
+float wallCoating(float3 world, float3 n)
 {
     // Leave only draining rivulets on the surface. The crest, including
     // its highlights, belongs to the water mesh as it lifts off the wall.
+    if (_WetCount<.5) return 0;
+    n = normalize(n);
     float coating = 0;
     [loop] for (int j=0; j<(int)_WetCount; j++)
     {
@@ -64,8 +101,12 @@ half3 WetSurface(float3 world, float3 n, half3 color)
         wet *= 1-smoothstep(.32,.92,abs(dot(delta.xz,contact.xy)));
         coating = max(coating,wet*(1-smoothstep(.24,1.65,age)));
     }
-    float moisture = JetMoisture(world,n);
-    color *= lerp(1.,.80*waterTransmission(1.45),coating);
-    return color*(1-.34*moisture);
+    return coating;
+}
+
+half3 WetSurface(float3 world, float3 n, half3 color)
+{
+    color *= lerp(1.,.80*waterTransmission(1.45),wallCoating(world,n));
+    return color*(1-.34*JetMoisture(world,n));
 }
 #endif

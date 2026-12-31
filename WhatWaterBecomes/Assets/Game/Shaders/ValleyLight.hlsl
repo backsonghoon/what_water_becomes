@@ -3,43 +3,61 @@
 #include "SkyLighting.hlsl"
 #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
-// Soft, drifting cloud shade shared by the meadow and the water.
-// The sun projects the same shadow onto slopes at different heights.
+// Drift two scales of soft cloud shade across the terrain. Project along
+// the sun rather than sliding the pattern over the sides of steep ridges.
+float cloudNoise(float2 p)
+{
+    float2 a = floor(p), f = frac(p);
+    float2 u = f*f*(3-2*f);
+    return lerp(lerp(hash21(a),hash21(a+float2(1,0)),u.x),
+                lerp(hash21(a+float2(0,1)),hash21(a+1),u.x),u.y);
+}
+
 half cloudShadow(float3 world)
 {
-    float3 sun=skySun();
-    float2 p=(world.xz-sun.xz*(world.y/max(.24,sun.y)))*.024
-             +_Time.y*float2(.0091,.0066);
-    float2 a=floor(p),t=frac(p);
-    t=t*t*(3-2*t);
-    float cover=lerp(lerp(hash21(a),hash21(a+float2(1,0)),t.x),
-                     lerp(hash21(a+float2(0,1)),hash21(a+1),t.x),t.y);
-    return 1-.33*smoothstep(.19,.73,cover);
+    float3 sun = skySun();
+    float2 p = world.xz-sun.xz*(world.y/max(.24,sun.y));
+    p += _Time.y*float2(.45,.29);
+    float cover = cloudNoise(.058*p+float2(1.8,.48));
+    cover += .43*(cloudNoise(.133*p+7.3)-.5);
+    return 1-.88*smoothstep(.26,.72,cover);
+}
+
+half terrainShadow(float3 world)
+{
+    #if defined(_MAIN_LIGHT_SHADOWS) || defined(_MAIN_LIGHT_SHADOWS_CASCADE) || defined(_MAIN_LIGHT_SHADOWS_SCREEN)
+        float4 coord = TransformWorldToShadowCoord(world,false);
+        half amount = SampleMainLightRealtimeShadow(coord,false);
+        return lerp(amount,1,GetMainLightShadowFade(world));
+    #else
+        return 1;
+    #endif
 }
 
 half canopyShadow(float3 world)
 {
-    float4 coord = TransformWorldToShadowCoord(world,false);
-    half amount = SampleMainLightRealtimeShadow(coord,false);
-    return lerp(amount,1,GetMainLightShadowFade(world))*cloudShadow(world);
+    return terrainShadow(world)*cloudShadow(world);
 }
 
-// Pale atmospheric perspective between the near bank and distant ridges.
+// Falloff in the low valley and a lit veil between ridges. Both are smooth
+// over the 75 cm terrain mesh. Keep orthographic map views clear.
+half valleyMist(float3 world)
+{
+    if (unity_OrthoParams.w>.5) return 0;
+    float d = max(0,distance(world,_WorldSpaceCameraPos)-29);
+    float low = 1-smoothstep(0,24,world.y);
+    return .88*(1-exp2(-d*(.0018+.0023*low+.000084*d)));
+}
+
 half3 valleyHaze(half3 color,float3 world)
 {
-    // An orthographic editor map has no distance-dependent perspective.
-    if (unity_OrthoParams.w>.5) return color;
-    float d = max(0,distance(world,_WorldSpaceCameraPos)-46);
-    half mist = 1-exp2(-.0034*d-.000051*d*d);
-    return lerp(color,half3(.375,.644,.709),mist*.87);
+    return lerp(color,half3(.39,.60,.76),valleyMist(world));
 }
 
-half3 valleySun(half3 albedo,float3 world,float3 n,half wrap)
+half3 valleyAmbient(float3 n,half occlusion)
 {
-    half shade = canopyShadow(world);
-    half light = saturate((dot(n,skySun())+wrap)/(1+wrap));
-    half3 ambient = lerp(half3(.206,.225,.289),half3(.49,.60,.72),saturate(n.y*.55+.46));
-    half3 sunlight = half3(1.10,1.01,.77)*shade*light;
-    return albedo*(ambient+sunlight);
+    half sky = saturate(n.y*.62+.38);
+    half3 ambient = lerp(half3(.082,.122,.21),half3(.104,.445,.751),sky);
+    return ambient*occlusion*occlusion;
 }
 #endif

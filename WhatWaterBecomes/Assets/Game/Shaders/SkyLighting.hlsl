@@ -80,7 +80,16 @@ float3 skyBackdrop(float3 d)
 // for highlights, so the refracted scene is the only source of colour.
 float waterReflection(float3 d)
 {
-    return Luminance(airLight(d))*lerp(.032,1.44,smoothstep(-.075,.336,d.y));
+    // A bright sky strip between the dark bank and the upper sky. Use
+    // luminance only. One analytic environment serves both interfaces and
+    // the airborne spray, without rendering a second camera.
+    float sun = saturate(dot(d,skySun()));
+    float sky = smoothstep(-.04,.18,d.y);
+    float horizon = 1-smoothstep(.15,.84,d.y);
+    float reflected = lerp(.012,.135+.61*horizon,sky);
+    float disc = saturate(1-18*(1-sun));
+    float energy = saturate(.8*Luminance(_MainLightColor.rgb));
+    return reflected+.61*bell((d.y-.105)*16)+energy*disc*disc*(.47+1.64*disc*disc);
 }
 
 // The mobile and Web pipelines do not copy opaque colour. Keep both

@@ -258,6 +258,10 @@ public sealed class BuildTideCourt
         material.shader=program;
         var texture=AssetDatabase.LoadAssetAtPath<Texture2D>(GridPath);
         if (!texture) throw new Exception("Missing prototype grid "+GridPath);
+        const string slopes = "Assets/Game/Textures/WaterDetail.png";
+        var relief=AssetDatabase.LoadAssetAtPath<Texture2D>(slopes);
+        if (!relief) throw new Exception("Missing packed surface data "+slopes);
+        material.SetTexture("_Relief",relief);
         material.SetTexture("_BaseMap",texture);
         material.SetTextureScale("_BaseMap",Vector2.one/(2*2.6f));
         EditorUtility.SetDirty(material);

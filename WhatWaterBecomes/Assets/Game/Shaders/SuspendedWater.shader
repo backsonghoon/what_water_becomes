@@ -671,7 +671,7 @@ Shader "What Water Becomes/Suspended Water"
                 float focus = saturate(dot(transmitted,L));
 
                 // A broad shoulder surrounds a sharp, bright sun image on
-                // each facet. HDR values feed the scene's existing bloom.
+                // each facet, so the glint stays visible in the SDR pass.
                 float glint = (.34*pow(flash,30) + 5.7*pow(flash,128)
                               + 22*pow(flash,640)) * smoothstep(.02,.29,face);
                 float caustics = (1.-tir)*(.58*pow(focus,14) + 5.4*pow(focus,135));
@@ -790,8 +790,12 @@ Shader "What Water Becomes/Suspended Water"
                 float edge = 1-saturate(dot(n,v));
                 float flash = saturate(dot(reflect(-v,n),skySun()));
                 float foam = saturate(i.surf.z*_FoamStrength);
-                float opacity = lerp(.11+.61*edge*edge,1.,foam);
-                float light = lerp(.78,.73+.37*h2,foam)*opacity+1.8*pow(flash,32);
+                // The long axis follows the droplet velocity. Feather only
+                // fast streaks, leaving round beads and the face in focus.
+                float streak = saturate(1.-1.7*length(i.local));
+                float fade = 1.-streak*smoothstep(.21,1.,abs(i.label.y));
+                float opacity = lerp(.14+.61*edge*edge,1.,foam)*fade;
+                float light = lerp(.78,.73+.37*h2,foam)*opacity+2.2*pow(flash,25)*fade;
                 return half4(light.xxx,opacity);
             }
 
@@ -896,7 +900,9 @@ Shader "What Water Becomes/Suspended Water"
                             c *= lerp(.26,1.,smoothstep(-.59,.07,i.label.x));
                         }
                         // The streaks break into foam at the rim. Keep the core clear.
-                        c = lerp(ClearWater,c,.34+.48*rim*rim);
+                        float back = saturate(dot(-v,skySun()));
+                        c += Glint*(.19+.46*back)*air*rim*(.38+light);
+                        c = lerp(ClearWater,c,.36+.55*rim*rim);
                         return resolveWater(c,uv,shift);
                     }
                     if (_Spray>1.5)
@@ -931,7 +937,10 @@ Shader "What Water Becomes/Suspended Water"
                         float sun = saturate(dot(ray,skySun()));
                         c += Glint*Luminance(_MainLightColor.rgb)*(3.4*pow(sun,172)+.21*pow(sun,27));
                         float glint = bell((ray.y-.09)*21.)+.58*bell((ray.y-.29+.047*detail.y)*32.);
-                        c += Glint*(.012+.38*glint+.061*crest*(.32+detail.a));
+                        c += Glint*(.012+.43*glint+.14*crest*(.32+detail.a));
+                        // A crest gathers light and shades its receding side.
+                        float slopeLight = dot(gradient,skySun());
+                        c *= 1.-saturate(.53*slopeLight+.26*(1.-crest)*steep);
                         // Focus transmitted light on the bed, not on top of
                         // the white cap. Suppress it where a trough runs dry.
                         float focus = saturate(bedDepth*4.)*(.27+.61*steep+.38*crest);

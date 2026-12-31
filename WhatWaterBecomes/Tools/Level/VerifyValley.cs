@@ -46,6 +46,9 @@ public static class VerifyValley
         var grid=land.GetComponentInChildren<MeshRenderer>().sharedMaterial;
         Check(grid && grid.GetTexture("_BaseMap") && grid.GetTexture("_BaseMap").name=="g1630",
               "Missing prototype material.");
+        var relief=grid.GetTexture("_Relief") as Texture2D;
+        Check(relief && relief.name=="WaterDetail" && relief.mipmapCount>1 && !relief.isDataSRGB,
+              "Missing linear, mipmapped surface data on the prototype floor.");
         Check(grid.shader.isSupported && !root.Find("Shallows") && !root.Find("Hillside water") &&
               !root.GetComponentInChildren<AudioSource>(true),"Unexpected water layer or source on the court.");
         var terrain=land.GetComponentsInChildren<MeshCollider>();

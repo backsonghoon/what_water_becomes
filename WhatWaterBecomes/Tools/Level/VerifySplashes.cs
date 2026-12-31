@@ -130,7 +130,8 @@ public static class VerifySplashes
         void CheckRest()
         {
             Check(!(bool)Property(jet,"Firing") && !(bool)Property(jet,"Draining") &&
-                  Shader.GetGlobalInt("_JetMarkCount")==0,"Jet or contact marks left behind at "+frame);
+                  Shader.GetGlobalInt("_JetMarkCount")==0 && Shader.GetGlobalInt("_JetShadowCount")==0,
+                  "Jet, shadow or contact marks left behind at "+frame);
             foreach (var display in spray.GetComponentsInChildren<MeshRenderer>())
                 Check(!display.enabled,"Persistent effect at rest: "+display.name+" at "+frame);
         }
@@ -151,7 +152,19 @@ public static class VerifySplashes
             {
                 Check((bool)Property(jet,"Firing") && (float)Property(jet,"Open")>.9f &&
                       spray.transform.Find("Mouth jet").GetComponent<MeshRenderer>().enabled,"No mouth jet.");
-                var hit = (RaycastHit)Property(Field(jet,"flight"),"Hit");
+                var flight = Field(jet,"flight");
+                var rows = (Array)Field(flight,"rows");
+                int rowCount = (int)Property(flight,"Count");
+                int shadows = Shader.GetGlobalInt("_JetShadowCount");
+                Check(shadows>=2 && shadows==Math.Min(9,rowCount),"Missing or unbounded jet shadow.");
+                var path = Shader.GetGlobalVectorArray("_JetShadowPath");
+                for (int j=0;j<shadows;j++)
+                {
+                    int index = j*(rowCount-1)/(shadows-1);
+                    var spine = (Vector3)Field(rows.GetValue(index),"spine");
+                    Check(Vector3.Distance(spine,path[j])<.001f,"Shadow left the rendered jet.");
+                }
+                var hit = (RaycastHit)Property(flight,"Hit");
                 Check(shot==1 ? hit.collider==wall.GetComponent<BoxCollider>() : hit.collider is MeshCollider,
                       "Jet did not stop on the intended surface at "+frame);
                 Check(shot==1 || wake.enabled,"No ground impact ripple.");
