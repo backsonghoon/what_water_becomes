@@ -6,7 +6,8 @@ using UnityEngine.Rendering.Universal;
 
 namespace WhatWaterBecomes
 {
-    // Draw the player over opaque obstructions before water, spray and controls.
+    // Test against opaque scenery before the water writes its own depth.
+    // Composite the contour after water so the visible rim survives refraction.
     // Only the connected surfaces participate, even when detached water uses
     // the same shader. DrawRenderer keeps the animated per-submesh properties.
     internal sealed class WaterOutline : ScriptableRenderPass
@@ -16,6 +17,14 @@ namespace WhatWaterBecomes
         Renderer water, filament;
         Material material;
         int maskPass, outlinePass;
+        readonly Stroke stroke = new Stroke();
+
+        // A Render Graph handle belongs to one camera and one frame only.
+        sealed class Silhouette : ContextItem
+        {
+            public TextureHandle mask;
+            public override void Reset() => mask = default;
+        }
 
         public WaterOutline()
         {
@@ -40,8 +49,12 @@ namespace WhatWaterBecomes
                 maskPass = material.FindPass("PlayerMask");
                 outlinePass = material.FindPass("PlayerOutline");
             }
-            if (maskPass>=0 && outlinePass>=0)
-                camera.GetUniversalAdditionalCameraData().scriptableRenderer.EnqueuePass(this);
+            if (maskPass<0 || outlinePass<0) return;
+            var renderer = camera.GetUniversalAdditionalCameraData().scriptableRenderer;
+            stroke.source = material;
+            stroke.index = outlinePass;
+            renderer.EnqueuePass(this);
+            renderer.EnqueuePass(stroke);
         }
 
         sealed class MaskData
@@ -68,6 +81,7 @@ namespace WhatWaterBecomes
                 name = "Player silhouette", format = GraphicsFormat.R8_UNorm,
                 clearBuffer = true, clearColor = Color.clear
             });
+            frameData.Create<Silhouette>().mask = mask;
             using (var builder = graph.AddRasterRenderPass<MaskData>("Player visibility",out var data))
             {
                 data.material = material;
@@ -91,11 +105,23 @@ namespace WhatWaterBecomes
                     if (d.filament) context.cmd.DrawRenderer(d.filament,d.material,0,d.pass);
                 });
             }
-            using (var builder = graph.AddRasterRenderPass<OutlineData>("Occluded outline",out var data))
+        }
+
+        sealed class Stroke : ScriptableRenderPass
+        {
+            public Material source;
+            public int index;
+
+            public Stroke() => renderPassEvent = RenderPassEvent.AfterRenderingTransparents;
+
+            public override void RecordRenderGraph(RenderGraph graph, ContextContainer frameData)
             {
+                var mask = frameData.Get<Silhouette>().mask;
+                var resources = frameData.Get<UniversalResourceData>();
+                using var builder = graph.AddRasterRenderPass<OutlineData>("Player outline",out var data);
                 data.mask = mask;
-                data.material = material;
-                data.pass = outlinePass;
+                data.material = source;
+                data.pass = index;
                 builder.UseTexture(mask);
                 builder.SetRenderAttachment(resources.activeColorTexture,0,AccessFlags.ReadWrite);
                 builder.SetRenderFunc(static (OutlineData d, RasterGraphContext context) =>

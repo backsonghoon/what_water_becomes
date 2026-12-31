@@ -1,5 +1,65 @@
 # 개발 상태
 
+## 2027-01-01 열대우림 확장과 쭈디 윤곽선
+
+[InGameScene](../Assets/Game/Scenes/InGameScene.unity)에서 재생한다. 출발점에서 마우스 오른쪽 버튼을 누른 채 오른쪽으로 드래그해 카메라를 약 118° 돌리면 쭈디가 이끼 낀 나무 뒤에 들어간다. 줄기와 덩굴이 그대로 보이며 점프나 변신에 맞춰 흰 윤곽선이 움직인다. **R**로 기본 시점에 돌아온다. 기본 시점에서도 코스 좌표 X 7.4m, Z 9.8m 부근에서 오른쪽 카폭나무 뒤의 윤곽선을 확인할 수 있다.
+
+### 맵과 카메라
+
+- [BuildTideCourt.cs](../Tools/Level/BuildTideCourt.cs)가 [지형](../Assets/Game/Models/TideCourt.asset)을 384×477m에서 576×636m로 늘린다. 동서 방향은 1.5배, 남북 방향은 4/3배다. 기존 96개 메시의 식별자를 유지하고 타일 96개를 추가했다. 타일마다 표시와 충돌에 같은 메시를 쓴다. 지형 표본 간격은 0.75m다. 컨트롤러의 여유 폭을 뺀 이동 경계는 350.83×442.68m에서 526.24×590.24m로 넓어져 면적이 두 배가 됐다. 이 값은 경계 사각형 기준이며 나무와 경사가 차지하는 부분도 포함한다.
+- [PlantRainforest.cs](../Tools/Level/PlantRainforest.cs)에서 교차로 양옆에 키 낮은 양치류와 이끼 바위를 두고, 큰 야자는 숲 안쪽에 모았다. 큰 나무의 간격을 넓히고 잎이 무성한 윗가지를 높였다. [Rainforest.asset](../Assets/Game/Models/Rainforest.asset)에는 16개 그룹과 줄기 1,494그루를 포함한 77,393개 배치 지점이 있다. [RainforestLayout.cs](../Assets/Game/Scripts/RainforestLayout.cs)에 실제 지형 크기를 저장한다. [Rainforest.cs](../Assets/Game/Scripts/Rainforest.cs)와 [RainforestLight.hlsl](../Assets/Game/Shaders/RainforestLight.hlsl)이 새 영역에 맞춰 수관, 음영, 높이 데이터를 읽는다.
+- [Rainforest.shader](../Assets/Game/Shaders/Rainforest.shader)에서 쭈디와 카메라 사이의 나무를 생략하거나 실루엣 주변의 식물을 잘라 내던 처리를 제거했다. 밑동만 남기는 대체 형상도 없앴다. [CanopyWeather.shader](../Assets/Game/Shaders/CanopyWeather.shader)에서 캐릭터 주변의 나비나 화면 중앙의 빗줄기를 따로 흐리게 하던 처리도 없앴다. 원거리 세부 단계와 시야 밖 배치 제외, 가까운 풀의 휘어짐, 날씨에 따른 곤충 변화는 유지한다.
+- 씬의 카메라 높이는 11.71m에서 14.35m, 내림각은 26°에서 48°가 됐다. 수평 회전은 45°다. 초점까지의 거리 18m와 세로 화각 53°를 조합해 캐릭터의 화면 크기를 유지하면서 카메라와 캐릭터 사이 수평 거리를 22.02m에서 12.04m로 줄였다. [WaterMorph.cs](../Assets/Game/Scripts/WaterMorph.cs)의 지면 회피와 수동 회전, 확대·축소 동작은 유지하고 주석을 갱신했다.
+- [WaterOutline.cs](../Assets/Game/Scripts/WaterOutline.cs)가 불투명한 물체의 깊이를 읽어 몸체와 연결된 물의 표시 여부를 카메라별 R8 마스크에 기록한다. [SuspendedWater.shader](../Assets/Game/Shaders/SuspendedWater.shader)는 물과 투명 효과를 그린 다음 윤곽선을 합성한다. 보이는 부분은 가는 은백색, 가려진 부분은 굵은 흰색이며 햇빛 아래에서도 구별되도록 선 안쪽에 음영을 준다. 나뭇가지가 몸을 가로질러도 몸 안쪽에 선이 생기지 않는다. 분리된 물방울과 바닥 파동은 제외한다.
+- 일반 재생에는 별도 명령이 필요 없다. 지형을 다시 만들 때는 저장한 원본 씬 하나만 편집 모드에서 열고 Unity Pipeline의 `script run --file Tools/Level/BuildTideCourt.cs --entry BuildTideCourt.Main`, `script run --file Tools/Level/PlantRainforest.cs --entry PlantRainforest.Main` 순으로 실행한다. 나무 배치와 기본 카메라는 두 번째 명령이 저장한다.
+
+### 시야와 이동 검증
+
+- macOS의 Unity 6000.7.0f1 (ea2b73bb28cf), URP 17.7.0, Input System 6.7.0, PC 품질, Metal에서 임시 복제 씬으로 검사했다. 기존 배치와 최종 배치에서 가림 제거를 끈 채 출발길 26개, 출발지 회전 16개, 주요 지형 24곳의 네 방향, 무작위 64개로 구성한 202개 시점을 비교했다. 위치는 각 맵의 이동 경계에 맞춰 비례 조정했다. 지름 2.3m 표식의 투영 면적 중 25% 미만이 보이는 경우가 114개에서 11개로 줄었다.
+- 별도로 **최종 맵을 고정**하고 실제 캐릭터의 마스크를 읽었다. 같은 202개 시점에서 이전 카메라는 27개, 새 카메라는 11개에서 몸체의 75% 넘게 가려졌다. 평균적으로 보이는 면적은 81.2%에서 89.2%로 늘었다. 측정 지점을 1,044개로 늘린 검사에서는 88개가 75% 넘게 가려졌고 31개에서 완전히 가려졌다. 출발점에서 동서·남북으로 각각 ±60m 구간을 1m 간격으로 확인한 242개 시점은 모두 몸체가 25% 이상 보였다. 고정 시점 검사는 실제 플레이 시간의 비율과 다르다. 울창한 숲 안쪽과 사용자가 직접 회전한 시점에서는 여전히 나무가 앞을 가릴 수 있다.
+- 여섯 각도에서 윤곽선을 켜고 꺼서 1,100×660 화면을 비교했다. 730~1,146픽셀에서 차이가 났고 화면 중심에서 반경 16픽셀 이내와 90픽셀 밖에는 변화가 없었다. 재생 중 나무 뒤에서 제자리 동작, 점프, 회전, 물방울 변신, 분사와 복귀를 포함한 645프레임 모두 몸체 마스크를 확인했다. 82.5초간 비 강도는 0.16~1.00, 빗소리 음량은 0.163~0.340이었고 2,475프레임 내내 환경음이 재생됐다.
+- [VerifyValley.cs](../Tools/Level/VerifyValley.cs)로 192개 지형 메시, 1,494개 줄기 충돌, 출발점에서 도달 가능한 횡단 구간 39곳, 지면 데이터, 주 카메라와 윤곽선 패스를 확인했다. 별도 키 입력 검사에서 출발점부터 네 방향으로 54.67~58.93m를 걸었다. 네 변 안쪽 8m 지점에서 보행과 대시로 각각 X ±263.12m, Z ±295.12m까지 이동했다. 카메라 회전, 최대 확대·축소와 초기화를 포함한 3,621프레임 동안 캐릭터 중심의 화면 이탈, 카메라와 근평면 모서리의 지형 관통이 없었다.
+- [VerifySplashes.cs](../Tools/Level/VerifySplashes.cs)의 첫 30Hz 검사에서 옛 X 38m 지점이 완만해져 비탈의 물자국 낙차가 0.143m로 판정 기준 0.15m에 못 미쳤다. 동쪽 비탈의 새 좌표 X 57m로 검사 위치만 변경했다. 최종 저장본에서 15·30·60·120Hz로 걷기, 점프, 착지, 대시, 평지·벽·경사 분사가 모두 통과했다. 경사면의 낙차는 0.207~0.213m였다. 초기 점검에서는 검사용 가상 키보드만 직접 갱신하는 임시 사본을 사용했다. 최종 검사는 프로젝트에 있는 도구를 그대로 실행했다.
+- [MeasureWater.cs](../Tools/Level/MeasureWater.cs)에서 프로파일러를 끄고 1,024×665 화면의 1,740프레임을 측정했다. 중앙값 6.769ms, 95백분위 9.521ms, 최댓값 22.206ms다. 에디터에서 한 차례 측정한 값이다. 별도 앱 빌드와 모바일·웹 기기 검사는 수행하지 않았다. 18초짜리 최종 시연은 1,600×900, 30fps로 기록했다. 540프레임 전부 디코딩했고 시각 간격 오류와 연속 중복 프레임은 없었다. 영상에는 기존 빗소리만 넣었다.
+- `script recompile_status`는 `completed`, `failed=false`였다. 셰이더 다섯 개의 진단 메시지와 원본 씬의 누락된 스크립트·재질, 지형 및 숲 에셋의 미저장 변경이 모두 0건이다. 검사 중 인라인 `script eval`이 최상위 `using var` 문법을 거부해 직접 `Dispose()`를 호출하도록 고쳐 참조를 확인했다. `console status`와 `console get --level warn --tail 20`에서 기존 세션 기록인 Burst·명령 오류 각 1건과 프로파일러 경고 2건을 보존했다. 작업 전 커서 285 이후 새 오류·경고와 최종 에디터 콘솔 오류·경고는 0건이다. 임시 씬과 메타 파일을 삭제하고 자동 틱과 프로파일러를 끈 뒤 저장된 원본 씬만 편집 모드에서 열었다.
+- 변경 전 비교용 사본은 프로젝트 밖 `BeforeWideForest`에 두었다. 직전 씬의 기존 528개 항목을 보존했으며 기존 항목 중 이동 경계, 타일 목록, 카메라와 카메라 위치·회전만 달라졌다. 코드·문서 공백 검사는 통과했다. 전체 `git diff --check`에서 Unity가 빈 필드를 직렬화한 뒤의 공백이 지형 1,440곳과 씬 11곳에 남는다. Unity 에셋의 직렬화 형식은 유지했다.
+
+### 이번 작업에서 참고한 Unity 문서
+
+- Unity의 `unity-cli.md`, `unity-pipeline.md`와 CLI의 `diagnostics-maintenance.md`, `common-workflows.md`, `integration-advanced.md`, `playmode-verification-loop.md`를 참고했다.
+- 설치된 Pipeline 1.0.1의 `connectivity.md`, `editor-lifecycle-and-observability.md`, `scenes.md`, `assets-and-files.md`, `materials.md`, `scripts.md`, `build-and-compilation.md`, `runtime.md`, `capture.md`, `wait.md`, `profiling-and-memory.md`를 확인했다. Render Graph의 `ContextContainer.cs`와 `RenderGraphResourceTexture.cs`에서 프레임별 데이터와 텍스처 수명을 확인했다.
+
+## 2027-01-01 아마존 열대우림과 소나기
+
+[InGameScene](../Assets/Game/Scenes/InGameScene.unity)을 열고 재생한다. 출발점에서 나무 사이로 햇빛이 들고 젖은 흙 위에 빗방울이 퍼진다. 약 25초 뒤 소나기가 가장 강해지고 66초 부근에서 잦아든다. **W**로 길을 따라가거나 마우스 오른쪽 버튼을 눌러 옆으로 돌리면 이끼 덮인 판근과 공중뿌리, 덩굴, 잎 사이의 안개가 보인다. **2**로 물을 쏘면 굵은 줄기에 맞는다.
+
+### 장면과 재생성
+
+- 기존 96개 지형 메시, 이동 영역과 물 캐릭터를 유지했다. [PlantRainforest](../Tools/Level/PlantRainforest.cs)가 지형 삼각형의 높이와 기존 물길 경계 채널을 읽어 [Rainforest.asset](../Assets/Game/Models/Rainforest.asset)에 16종의 메시와 41,358개 배치 지점을 저장한다. 카폭나무 2,229그루와 야자, 양치류, 넓은 잎, 헬리코니아, 지피식물, 이끼 낀 돌을 포함한다. 굵은 줄기는 하나의 메시 콜라이더에 모았다. 작은 식물과 장식용 돌은 이동을 막지 않는다.
+- [Rainforest](../Assets/Game/Scripts/Rainforest.cs)가 카메라마다 거리에 따라 메시의 세부 단계를 고르고 시야 안의 개체를 모아서 그린다. [나무와 잎](../Assets/Game/Shaders/Rainforest.shader)에 나무껍질, 이끼, 잎맥과 물방울을 적용했다. 가까운 풀은 캐릭터에 밀린다. [공통 조명](../Assets/Game/Shaders/RainforestLight.hlsl)은 1,024×1,024 선형 텍스처의 R·G에서 하늘이 열린 정도와 지면의 음영을, B·A에서 높이를 읽는다.
+- [바닥](../Assets/Game/Shaders/PrototypeFloor.shader)의 기존 격자를 젖은 낙엽과 이끼로 바꿨다. 얕게 고인 물과 반사, 데스크톱의 빗방울 파문은 표면 효과다. 별도 수면이나 유체 물리를 추가하지 않았다. 기존 물 그림자 농도 0.5와 물줄기 투영, 분사 자국은 유지한다.
+- [날씨와 곤충](../Assets/Game/Shaders/CanopyWeather.shader)은 지면을 따라 높이가 달라지는 비, 낮게 흐르는 안개, 빛줄기, 파란색과 주황색 나비 및 작은 날벌레를 그린다. 비가 강하면 햇빛이 약해지고 일부 나비가 낮은 풀숲으로 들어간다. [하늘](../Assets/Game/Shaders/OpenSky.shader), 젖은 땅과 잎의 움직임, [빗소리](../Assets/Game/Audio/CanopyRain.wav)가 같은 강도 값에 맞춰 변한다. `Tide Court/02 - Rainforest`에서 `weatherPeriod`와 `rainVolume`을 조정할 수 있다. 기본값은 82초와 0.34다. 환경음은 Sound로 생성한 32초 오디오의 양 끝을 2초간 교차해 30초 스테레오 루프로 만들었다. [낙엽](../Assets/Game/Textures/LeafLitter.png), [이끼](../Assets/Game/Textures/Moss.png), [나무껍질](../Assets/Game/Textures/FlutedBark.png)은 ImageGen 내장 도구로 생성했다.
+- 숲길과 나무 사이를 보도록 기본 카메라를 거리 24.5m, 내림각 26°, 시야각 41°로 조정했다. [WaterMorph](../Assets/Game/Scripts/WaterMorph.cs)의 카메라 높이 검사에서 줄기를 제외했다. 시야를 가리는 나무를 숨길 때 충돌하는 밑동은 남긴다. 급경사에서 지형 자체에 가리면 기존 흰색 외곽선이 나타난다.
+- 지형을 바꿀 때는 [BuildTideCourt](../Tools/Level/BuildTideCourt.cs) 실행 후 저장된 `InGameScene` 하나만 편집 모드에서 열고 Unity Pipeline으로 `script run --file Tools/Level/PlantRainforest.cs --entry PlantRainforest.Main`을 실행한다. 지형 메시를 다시 만들지 않고 식생만 갱신할 때는 두 번째 명령만 쓴다. 고정 시드로 기존 하위 에셋을 재사용하며 재질, 카메라, 환경음과 씬을 저장한다. 일반 재생 시에는 생성 명령이 필요 없다.
+
+### 검증
+
+- Unity 6000.7.0f1 (ea2b73bb28cf), URP 17.7.0, Input System 6.7.0, Apple M3 Pro Metal, PC 품질에서 저장본을 임시 `DryCourtValidation`으로 복제해 재생했다. [VerifyValley](../Tools/Level/VerifyValley.cs)에서 타일 96개와 출발점에서 도달 가능한 횡단 구간 27개, 식생과 날씨 재질, 지면 데이터와 충돌면을 확인했다. 기존 지형은 재생성할 필요가 없어 `BuildTideCourt`는 컴파일만 검사했다.
+- 임시 검사에서 큰 나무 2,229그루의 줄기에 수평 광선을 쏘아 모두 충돌을 확인했다. 출발점 오른쪽 나무를 향해 분사하면 줄기에서 충돌하고 대시가 줄기 축에서 2.03m 떨어진 지점에서 멈췄다. 82.2초간 411회 표본을 수집했다. 비의 강도는 0.16~1.00, 소리 크기는 0.163~0.340이었고 모든 표본에서 환경음이 재생 중이었다. 출발점과 경사에서 여러 시야각 및 확대·축소 상태를 비교했다. 줄기를 흐리게 처리할 때 남는 점무늬를 피하기 위해 밑동을 별도 형상으로 남겼다.
+- [VerifySplashes](../Tools/Level/VerifySplashes.cs)로 15·30·60·120Hz의 게임 시간 간격에서 보행, 파동, 점프, 착지, 대시, 평지·벽·비탈 분사를 확인했다. 이동 속도는 7.20m/s, 한 번에 남은 물자국은 최대 14개, 마지막 자국이 사라지기까지 1.375~1.433초였다. 초반 및 최종 120Hz 재검사 일부에서 `No mouth jet`가 나타났다. 게임 뷰의 포커스가 빠지면 가상 키보드가 비활성화돼 이동 속도도 0이었다. 마지막 120Hz 검사에서는 임시 사본의 동적 입력 갱신에서 검사용 키보드만 활성화하고 `InputState.Change`로 같은 입력을 보냈다. 원본 검사 조건과 프로젝트 입력 설정은 유지했다. 같은 방법으로 줄기 충돌을 다시 확인했다.
+- [MeasureWater](../Tools/Level/MeasureWater.cs)로 1024×665, 프로파일러 기록을 끈 상태에서 준비 150프레임 이후 대기, 분사, 이동과 분사, 소멸을 1,740프레임씩 세 번 측정했다. 세 번째는 가상 키보드에 상태를 직접 전달한 임시 사본이다. 출발점의 렌더링 삼각형은 초기 식생 시안 957,051개에서 최종 483,021개로 줄었다. 호스트 부하와 재생 시점, 입력 전달 방식이 달라 프레임 시간을 고정 성능으로 해석하면 안 된다.
+
+| 회차 | 이동 거리 (m) | 중앙값 (ms) | 95백분위 (ms) | 16.67ms 초과 | 최댓값 (ms) |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 21.68 | 16.527 | 44.675 | 859 | 164.534 |
+| 2 | 21.75 | 9.540 | 20.894 | 215 | 78.871 |
+| 3 | 21.68 | 7.813 | 30.351 | 193 | 95.761 |
+
+- 기본 시점 영상은 조작 안내를 켜고 숲길을 왕복하며 1600×900, 30Hz로 480프레임을 촬영했다. 누락된 프레임은 없었다. 영상의 소리는 빗소리만 따로 넣었다. 게임에서는 기존 발소리와 물 효과음도 나온다.
+- C# 컴파일은 `completed`, `failed=false`다. `PrototypeFloor`, `OpenSky`, `Rainforest`, `CanopyWeather`, `SuspendedWater` 모두 지원되며 셰이더 진단 메시지와 씬의 누락된 스크립트는 0건이었다. 기존 세션에는 Burst와 CLI 명령 오류 각 1건, 프로파일러 경고 2건이 있었다. 중간 도메인 리로드 때 Pipeline 연결이 끊겨 재연결했다. 최종 콘솔의 오류와 경고 및 작업 전 커서 이후 새 오류·경고 모두 0건이다. 자동 틱과 프로파일러를 원래대로 끄고 검사용 씬을 삭제했다. 원본 씬만 편집 모드에서 열려 있다.
+- 지면 셰이더의 임포트된 객체는 동기 재임포트 후에도 `EditorUtility.IsDirty`가 참이었다. 디스크의 셰이더 소스가 재임포트 전후 동일하고, 임포터와 재질, 배치 에셋 및 씬에 미저장 변경이 없는 것을 확인했다. 편집 모드에서 재촬영한 화면에도 지면 파문이 보였다. 코드와 문서의 공백 검사는 통과했다. 전체 `git diff --check`는 Unity가 직렬화한 씬의 빈 `m_Name` 뒤 공백 한 곳을 표시한다. 별도 플레이어 빌드, 모바일·웹 및 실물 입력 장치는 검사하지 않았다.
+- Unity의 `unity-cli.md`, `unity-pipeline.md`, CLI의 `diagnostics-maintenance.md`, `common-workflows.md`, `integration-advanced.md`, `playmode-verification-loop.md`를 참고했다. Pipeline 1.0.1의 `connectivity.md`, `editor-lifecycle-and-observability.md`, `runtime.md`, `scenes.md`, `scripts.md`, `materials.md`, `assets-and-files.md`, `build-and-compilation.md`, `capture.md`, `wait.md`, `profiling-and-memory.md`와 프로젝트에 설치된 Input System의 `InputManager.cs`, `InputDevice.cs`도 확인했다.
+
 ## 2026-12-31 물 그림자 농도를 절반으로 조정
 
 - [PrototypeFloor](../Assets/Game/Shaders/PrototypeFloor.shader)의 `WaterShadowStrength`를 0.5로 두고 쭈디의 접지·투영 음영과 분사 물줄기의 그림자에만 곱했다. 가장자리의 명암 변화도 절반이 된다. 그림자의 범위와 방향, 물을 통과한 빛의 무늬, 물자국, 구름 그늘은 유지했다. 너비까지 늘려 본 미리보기에서는 발밑에 남는 음영이 목표보다 진해 기존 범위를 선택했다. 렌더 패스, 텍스처 읽기, 후처리와 품질 설정은 그대로다.

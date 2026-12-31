@@ -25,9 +25,19 @@ public static class VerifyValley
         var land=actor.FindProperty("course").objectReferenceValue as Transform;
         Check(land && land.name=="01 - Watershed" && land.parent && land.parent.name=="Tide Court",
               "Missing course frame.");
+        var water=player.GetComponentInChildren<WaterMorph>();
+        Check(water,"Missing player surface.");
+        using var binding=new UnityEditor.SerializedObject(water);
+        var view=binding.FindProperty("view").objectReferenceValue as Camera;
+        // The orbit and zoom can change while the verification runs.
+        Check(view && view==Camera.main && !view.orthographic && Approximately(view.fieldOfView,53),
+              "Missing rainforest camera or incorrect field of view.");
+        var material=water.GetComponent<MeshRenderer>().sharedMaterial;
+        Check(material && material.shader.isSupported && material.FindPass("PlayerMask")>=0 &&
+              material.FindPass("PlayerOutline")>=0,"Missing player outline passes.");
         CheckScenery(land);
         int routes=CheckGround(land,player.GetComponent<CharacterController>());
-        return $"96 terrain tiles, {routes} transects reachable from spawn. No water layer or hidden obstacles.";
+        return $"{land.childCount} terrain tiles, {routes} transects reachable from spawn through the rainforest.";
     }
 
     static void CheckScenery(Transform land)
@@ -43,23 +53,60 @@ public static class VerifyValley
         foreach (var patch in root.GetComponentsInChildren<MeshRenderer>(true))
             Check(!patch.name.StartsWith("Sedges ") && (!patch.sharedMaterial ||
                   patch.sharedMaterial.shader.name!="What Water Becomes/Shore Grass"),"Unexpected grass at "+patch.name);
-        var grid=land.GetComponentInChildren<MeshRenderer>().sharedMaterial;
-        Check(grid && grid.GetTexture("_BaseMap") && grid.GetTexture("_BaseMap").name=="g1630",
-              "Missing prototype material.");
-        var relief=grid.GetTexture("_Relief") as Texture2D;
+        var floor=land.GetComponentInChildren<MeshRenderer>().sharedMaterial;
+        Check(floor && floor.GetTexture("_BaseMap") && floor.GetTexture("_BaseMap").name=="LeafLitter" && floor.GetTexture("_Moss"),
+              "Missing forest floor.");
+        var relief=floor.GetTexture("_Relief") as Texture2D;
         Check(relief && relief.name=="WaterDetail" && relief.mipmapCount>1 && !relief.isDataSRGB,
-              "Missing linear, mipmapped surface data on the prototype floor.");
-        Check(grid.shader.isSupported && !root.Find("Shallows") && !root.Find("Hillside water") &&
-              !root.GetComponentInChildren<AudioSource>(true),"Unexpected water layer or source on the court.");
+              "Missing linear, mipmapped relief on the floor.");
+        Check(floor.shader.isSupported && !root.Find("Shallows") && !root.Find("Hillside water") &&
+              root.GetComponentsInChildren<AudioSource>(true).Length==1,"Unexpected water layer or audio on the court.");
+        var forest=root.GetComponentInChildren<Rainforest>();
+        Check(forest && forest.isActiveAndEnabled && forest.layout && forest.foliage && forest.atmosphere,
+              "Missing rainforest or weather.");
+        var layout=forest.layout;
+        Check(layout.habitat && !layout.habitat.isDataSRGB && floor.GetTexture("_Habitat")==layout.habitat &&
+              forest.foliage.GetTexture("_Habitat")==layout.habitat &&
+              forest.atmosphere.GetTexture("_Habitat")==layout.habitat,"Canopy or height lookup is disconnected.");
+        Check(layout.mist && layout.rainfall && layout.wildlife && forest.rain && forest.rain.loop &&
+              forest.rain.clip && forest.rain.clip.name=="CanopyRain","Missing canopy effects or ambience.");
+        Check(forest.foliage.shader.isSupported && forest.atmosphere.shader.isSupported &&
+              forest.foliage.enableInstancing,"Unsupported rainforest materials.");
+        var solid=forest.GetComponent<MeshCollider>();
+        Check(solid && solid.enabled && solid.sharedMesh && !solid.isTrigger,"Missing tree collisions.");
+        int trunks=0;
+        foreach (var stand in layout.stands)
+        {
+            Check(stand.plant && stand.sites.Length>0 && stand.range>0,"Empty or invalid planting group.");
+            if (!stand.plant.name.StartsWith("Kapok ")) continue;
+            foreach (var site in stand.sites)
+            {
+                // The collider is a single mesh with one open ring per tree.
+                // Check its location as well as the total number of vertices.
+                Vector3 p=forest.transform.TransformPoint((Vector3)site)+Vector3.up*2;
+                var ray=new Ray(p+Vector3.right*2.1f,Vector3.left);
+                if (!solid.Raycast(ray,out _,2.1f))
+                    throw new InvalidOperationException("Missing solid trunk at "+p);
+                trunks++;
+            }
+        }
+        Check(trunks>0 && solid.sharedMesh.vertexCount==trunks*20,"Mismatched tree cores.");
         var terrain=land.GetComponentsInChildren<MeshCollider>();
-        Check(terrain.Length==96 && !root.GetComponentInChildren<BoxCollider>(true) &&
-              root.GetComponentsInChildren<MeshCollider>(true).Length==terrain.Length &&
+        Check(terrain.Length==192 && !root.GetComponentInChildren<BoxCollider>(true) &&
+              root.GetComponentsInChildren<MeshCollider>(true).Length==terrain.Length+1 &&
               root.GetComponentsInChildren<MeshRenderer>(true).Length==terrain.Length,
               "Unexpected surface, collider or missing terrain.");
+        var bounds=new Bounds();
         foreach (var col in terrain)
+        {
             Check(col && col.sharedMesh && col.transform.parent==land &&
                   col.GetComponent<MeshFilter>().sharedMesh==col.sharedMesh &&
-                  col.GetComponent<MeshRenderer>().sharedMaterial==grid,"Hidden or mismatched collision geometry.");
+                  col.GetComponent<MeshRenderer>().sharedMaterial==floor,"Hidden or mismatched collision geometry.");
+            bounds.Encapsulate(col.sharedMesh.bounds);
+        }
+        var extent=new Vector2(bounds.size.x,bounds.size.z);
+        Check(extent==new Vector2(576,636) && layout.groundSize==extent,
+              "The canopy and terrain must span the expanded court.");
         var assets=UnityEditor.AssetDatabase.LoadAllAssetsAtPath(
             UnityEditor.AssetDatabase.GetAssetPath(terrain[0].sharedMesh)).OfType<Mesh>().ToArray();
         Check(assets.Length==terrain.Length && assets.All(mesh=>terrain.Any(col=>col.sharedMesh==mesh)),
@@ -75,8 +122,9 @@ public static class VerifyValley
         var size=actor.FindProperty("fieldSize").vector2Value;
         float inset=2*(motor.radius+.4f);
         size-=Vector2.one*inset;
-        float oldArea=(265.6f-inset)*(297.6f-inset);
-        Check(Abs(size.x*size.y/oldArea-2)<.00001f,"Player travel area must double after capsule clearance.");
+        var previous=new Vector2((265.6f-inset)*4/3,(297.6f-inset)*1.5f);
+        Check(Abs(size.x/previous.x-1.5f)<.00001f && Abs(size.y/previous.y-4f/3)<.00001f,
+              "Player travel area must double after capsule clearance.");
         int nx=FloorToInt(.5f*size.x/dx),nz=FloorToInt(.5f*size.y/dx),width=2*nx+1;
         int length=width*(2*nz+1);
         int Index(int x,int z)=>(z+nz)*width+x+nx;
@@ -148,6 +196,9 @@ public static class VerifyValley
         }
         foreach (int z in new[]{-218,-184,-142,-115,-86,-57,-37,17,32,48,87,112,142,165,194,217}) Cross(false,z);
         foreach (int x in new[]{-165,-142,-109,-91,-48,41,72,97,110,142,165}) Cross(true,x);
+        // The previous limits were around 175 m east/west and 221 m north/south.
+        foreach (int z in new[]{-292,-268,-245,245,268,292}) Cross(false,z);
+        foreach (int x in new[]{-260,-232,-200,200,232,260}) Cross(true,x);
         return reached;
     }
 }

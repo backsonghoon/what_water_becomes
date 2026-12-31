@@ -233,7 +233,8 @@ public static class VerifySplashes
                     if (t==0)
                     {
                         CheckRest();
-                        if (shot==2) { wall.SetActive(false); Place(38,0,270); }
+                        // The eastern bank moved from x=38 to x=57 with the wider court.
+                        if (shot==2) { wall.SetActive(false); Place(57,0,270); }
                         else Place(0,0,180);
                         if (shot==1)
                         {

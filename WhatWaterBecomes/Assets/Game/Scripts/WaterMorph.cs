@@ -725,18 +725,26 @@ namespace WhatWaterBecomes
 
         // Roll a sphere over the course to round off sharp box and ridge edges.
         // Start above the highest terrain, even when the eye is inside a wall.
+        static readonly RaycastHit[] cameraHits = new RaycastHit[16];
         static float Clearance(Vector3 eye, float radius, float margin)
         {
             const float height = 64;
             var start = eye+Vector3.up*(height+radius);
-            if (Physics.SphereCast(start,radius,Vector3.down,out var hit,height+margin,
-                    Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore) && hit.collider is not CharacterController)
-                return height+margin-hit.distance;
-            return 0;
+            // Lift the eye over ground, never up and down each tree.
+            // The player outline remains readable through opaque trunks.
+            int count = Physics.SphereCastNonAlloc(start,radius,Vector3.down,cameraHits,height+margin,
+                                                  Physics.DefaultRaycastLayers,QueryTriggerInteraction.Ignore);
+            float nearest = height+margin;
+            for (int i=0;i<count;i++)
+            {
+                ref var hit = ref cameraHits[i];
+                if (hit.distance>=nearest || hit.collider is CharacterController ||
+                    hit.collider.TryGetComponent<Rainforest>(out _)) continue;
+                nearest = hit.distance;
+            }
+            return height+margin-nearest;
         }
 
-        // Protect only the camera. Objects between the eye and the player
-        // remain opaque and the outline pass shows the hidden silhouette.
         float CameraLift(Vector3 eye, float dt)
         {
             if (!player || !player.Course || !spray) return 0;

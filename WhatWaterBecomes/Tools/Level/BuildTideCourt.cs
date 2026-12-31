@@ -18,9 +18,13 @@ public sealed class BuildTideCourt
     const string Library = "Assets/Game/Models/TideCourt.asset";
     const string Materials = "Assets/Game/Materials/";
     const float Step = WaterPlayer.GroundSpacing;
-    const int HalfX = 256, HalfZ = 318, Width = 2*HalfX+1;
+    // Stretch the watershed in plan, preserving elevation, player scale
+    // and the 75 cm mesh spacing used by footsteps and water simulation.
+    const int HalfX = 384, HalfZ = 424, Width = 2*HalfX+1;
+    const float ScaleX = HalfX/256f, ScaleZ = HalfZ/318f;
+    const float EastStep = Step/ScaleX, NorthStep = Step/ScaleZ;
     const float Relief = .17f; // Original valley floor offset at the spawn point.
-    const string GridPath = "Assets/iPoly3D/Prototype Textures/Textures/Grey/g1630.png";
+    const string LitterPath = "Assets/Game/Textures/LeafLitter.png";
 
     readonly System.Random dice = new System.Random(301217);
     readonly Dictionary<string,Mesh> meshes = new Dictionary<string,Mesh>();
@@ -85,8 +89,8 @@ public sealed class BuildTideCourt
                 // A monotone vertical profile keeps the lips above the pools.
                 q.w=Lerp(b.w,c.w,Lerp(t,SmoothStep(0,1,t),.81f));
                 var reach=new Reach(p,q);
-                int lo=Max(0,FloorToInt((reach.mid.y-Influence)/Step)+HalfZ);
-                int hi=Min(2*HalfZ,CeilToInt((reach.mid.y+Influence)/Step)+HalfZ);
+                int lo=Max(0,FloorToInt((reach.mid.y-Influence)/NorthStep)+HalfZ);
+                int hi=Min(2*HalfZ,CeilToInt((reach.mid.y+Influence)/NorthStep)+HalfZ);
                 for (int z=lo;z<=hi;z++) rows[z].Add(reach);
                 p=q;
             }
@@ -131,8 +135,9 @@ public sealed class BuildTideCourt
                new(86,-206,4,-2.2f),lake);
     }
 
-    Sample Shape(float x,float z)
+    Sample Shape(int i,int j)
     {
+        float x=i*EastStep,z=j*NorthStep;
         float a=N(x,z,.028f),b=N(x,z,.079f),c=N(x,z,.17f);
         float outer=Ease(14,36,Sqrt(x*x+z*z));
         var site=new Vector2(x,z);
@@ -140,7 +145,7 @@ public sealed class BuildTideCourt
         float margin=64;
         float neck=.69f+.13f*N(x+73,z,.038f);
         float sum=0,level=0;
-        foreach (var r in rows[RoundToInt(z/Step)+HalfZ])
+        foreach (var r in rows[j+HalfZ])
         {
             float east=x-r.mid.x,north=z-r.mid.y;
             float sq=east*east+north*north;
@@ -182,7 +187,7 @@ public sealed class BuildTideCourt
 
     Sample Profile(int i,int j,Sample s)
     {
-        float x=i*Step,z=j*Step,d=s.margin;
+        float x=i*EastStep,z=j*NorthStep,d=s.margin;
         float a=N(x,z,.028f),b=N(x,z,.079f),c=N(x,z,.17f);
         if (d<=0)
         {
@@ -206,7 +211,7 @@ public sealed class BuildTideCourt
         float side=Ease(apron,30+10*mass,d);
         float heights=10+9*mass+4*fold+7*spur+2*a;
         float spine=Ease(14,68,d)*(14+9*N(u,v,.008f)+7*spur);
-        float edge=Max(Abs(x)-HalfX*Step,Abs(z)-HalfZ*Step);
+        float edge=Max(Abs(x)-HalfX*EastStep,Abs(z)-HalfZ*NorthStep);
         float rim=Ease(-49,1,edge)*Ease(2,32,d)*(12+5.6f*a+4*fold);
         float bank=Min(d,8)*(.21f+.13f*a)+.58f*b*Ease(1,10,d);
         float headland=1-Ease(-6,6,Basin(x+18,z-4,9,10));
@@ -228,7 +233,7 @@ public sealed class BuildTideCourt
             SceneManager.sceneCount!=1) throw new InvalidOperationException("Open only the saved InGameScene in Edit Mode.");
         var b=new BuildTideCourt();
         b.Build(scene);
-        return $"{b.used.Count} terrain meshes.";
+        return $"{b.used.Count} terrain meshes. Run PlantRainforest.Main after changing the height or margin profile.";
     }
 
     static Transform Child(Transform parent,string name)
@@ -256,14 +261,20 @@ public sealed class BuildTideCourt
             AssetDatabase.CreateAsset(material,path);
         }
         material.shader=program;
-        var texture=AssetDatabase.LoadAssetAtPath<Texture2D>(GridPath);
-        if (!texture) throw new Exception("Missing prototype grid "+GridPath);
+        var texture=AssetDatabase.LoadAssetAtPath<Texture2D>(LitterPath);
+        if (!texture) throw new Exception("Missing forest floor "+LitterPath);
         const string slopes = "Assets/Game/Textures/WaterDetail.png";
         var relief=AssetDatabase.LoadAssetAtPath<Texture2D>(slopes);
         if (!relief) throw new Exception("Missing packed surface data "+slopes);
         material.SetTexture("_Relief",relief);
+        var forest=AssetDatabase.LoadAssetAtPath<RainforestLayout>("Assets/Game/Models/Rainforest.asset");
+        if (!forest || !forest.habitat) throw new Exception("Missing Rainforest layout.");
+        material.SetTexture("_Habitat",forest.habitat);
+        var moss=AssetDatabase.LoadAssetAtPath<Texture2D>("Assets/Game/Textures/Moss.png");
+        if (!moss) throw new Exception("Missing forest moss.");
+        material.SetTexture("_Moss",moss);
         material.SetTexture("_BaseMap",texture);
-        material.SetTextureScale("_BaseMap",Vector2.one/(2*2.6f));
+        material.SetTextureScale("_BaseMap",Vector2.one/5.6f);
         EditorUtility.SetDirty(material);
         AssetDatabase.SaveAssetIfDirty(material);
         return material;
@@ -346,7 +357,7 @@ public sealed class BuildTideCourt
     void SampleLand()
     {
         for (int z=-HalfZ;z<=HalfZ;z++)
-        for (int x=-HalfX;x<=HalfX;x++) points[Id(x,z)]=Shape(x*Step,z*Step);
+        for (int x=-HalfX;x<=HalfX;x++) points[Id(x,z)]=Shape(x,z);
         SmoothShore();
         for (int z=-HalfZ;z<=HalfZ;z++)
         for (int x=-HalfX;x<=HalfX;x++) points[Id(x,z)]=Profile(x,z,points[Id(x,z)]);
@@ -356,7 +367,7 @@ public sealed class BuildTideCourt
         LimitGrade();
         RoundSpurs(7);
         // Keep the hollow beside the original spawn ramp.
-        Hollow(39,9,6.65f,3.65f,.19f);
+        Hollow(39*ScaleX,9*ScaleZ,6.65f,4.9f,.14f);
         LimitGrade();
         float Y(int x,int z)=>points[Id(Clamp(x,-HalfX,HalfX),Clamp(z,-HalfZ,HalfZ))].height;
         for (int z=-HalfZ;z<=HalfZ;z++)
@@ -369,7 +380,7 @@ public sealed class BuildTideCourt
     void SculptHighlands()
     {
         var sites=new List<Vector2>();
-        for (int index=0;index<44;index++)
+        for (int index=0;index<72;index++)
         {
             bool hollow=index%2==1;
             int x=0,z=0;
@@ -503,7 +514,8 @@ public sealed class BuildTideCourt
         for (int j=-HalfZ;j<HalfZ;j+=nz)
         for (int i=-HalfX;i<HalfX;i+=nx)
         {
-            string key=i==-HalfX && j==-HalfZ ? "TideCourt" : $"Ridge {i} {j}";
+            // Keep the existing main mesh's local ID on its original patch.
+            string key=i==-256 && j==-318 ? "TideCourt" : $"Ridge {i} {j}";
             var item=Child(land,key);
             for (int z=j;z<=j+nz;z++)
             for (int x=i;x<=i+nx;x++)
@@ -515,7 +527,7 @@ public sealed class BuildTideCourt
                 float dip=.25f*(Y(x-3,z)+Y(x+3,z)+Y(x,z-3)+Y(x,z+3))-s.height;
                 float hollow=.25f*(Y(x-11,z)+Y(x+11,z)+Y(x,z-11)+Y(x,z+11))-s.height;
                 float shade=Clamp(.96f-.15f*dip-.053f*hollow,.37f,1);
-                // Retain the baked vertex colors. Only the red occlusion channel is used.
+                // Red is terrain occlusion, green locates the wet trails and forest margins.
                 colors.Add(new Color(shade,Clamp01(.25f+s.margin/32),0,1));
                 if (x<i+nx && z<j+nz) Quad(k,k+nx+1,k+nx+2,k+1);
             }
@@ -529,11 +541,11 @@ public sealed class BuildTideCourt
     {
         using var reference=new SerializedObject(player);
         reference.FindProperty("course").objectReferenceValue=land;
-        // LimitToField reserves this margin on both edges. Scale the
-        // walkable rectangle, just like the mesh, by 4/3 × 3/2 = 2.
+        // Leave scenery beyond the playable limits. Account for the
+        // controller inset once, after scaling the traversable rectangle.
         float inset=2*(player.GetComponent<CharacterController>().radius+.4f);
-        reference.FindProperty("fieldSize").vector2Value=new Vector2(
-            (265.6f-inset)*4/3+inset,(297.6f-inset)*1.5f+inset);
+        var travel=new Vector2((265.6f-inset)*4/3*ScaleX,(297.6f-inset)*1.5f*ScaleZ);
+        reference.FindProperty("fieldSize").vector2Value=travel+Vector2.one*inset;
         reference.ApplyModifiedPropertiesWithoutUndo();
     }
 
