@@ -1308,16 +1308,15 @@ Shader "What Water Becomes/Suspended Water"
             {
                 float2 uv = i.texcoord;
                 half mask = SAMPLE_TEXTURE2D_X_LOD(_BlitTexture,sampler_PointClamp,uv,0).r;
-                clip(mask-.25);
+                // Only the occluded region (.5) gets a stroke. Edge still
+                // sees the full silhouette, including visible pixels (1).
+                clip(.25-abs(mask-.5));
                 float scale = max(.68,_ScaledScreenParams.y/1080.);
-                // The dark line just inside the silver rim keeps it readable
-                // over sunlit moss. Strengthen both strokes behind geometry.
-                half hidden = 1.-step(.75,mask);
-                half rim = Edge(uv,lerp(3.06,5.35,hidden)*scale);
-                half glint = Edge(uv,lerp(1.65,3.32,hidden)*scale);
+                // Keep the dark inner line for contrast over sunlit moss.
+                half rim = Edge(uv,5.35*scale);
+                half glint = Edge(uv,3.32*scale);
                 half stroke = lerp(.009,1.,glint);
-                half opacity = lerp(.54+.26*glint,.99,hidden);
-                return half4(stroke.xxx,rim*opacity);
+                return half4(stroke.xxx,rim*.99);
             }
             ENDHLSL
         }

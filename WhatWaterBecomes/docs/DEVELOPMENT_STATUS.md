@@ -1,5 +1,12 @@
 # 개발 상태
 
+## 2027-01-01 쭈디가 가려질 때만 윤곽선 표시
+
+- [SuspendedWater.shader](../Assets/Game/Shaders/SuspendedWater.shader)의 `PlayerOutline`에서 불투명한 사물 뒤에 있는 픽셀에만 기존 굵기의 흰 선과 안쪽 음영을 그린다. 외곽 위치는 몸 전체로 계산하므로 일부가 가려져도 몸 한가운데에 선이 생기지 않는다. 물 표면의 반사와 광택은 그대로다.
+- Unity 6000.7.0f1, PC 품질, Metal에서 임시 복제 씬으로 재생했다. 1,100×660 카메라 화면 중앙 200×200 영역에서 윤곽선 패스를 켜고 껐을 때 RGB가 달라진 픽셀은 기본 시점에서 0개였다. 왼쪽 또는 오른쪽만 가리면 가려진 쪽에서만 차이가 났고, 완전히 가리면 양쪽 모두에 선이 나타났다. 출발점에서 카메라를 오른쪽으로 112° 돌려 나무 뒤에 놓으면 1,364개, 시점을 초기화하면 0개였다.
+- `script eval`로 확인한 셰이더 진단은 0건이다. `editor status`, `console status`, `console get --level warn --tail 20`에서 작업 전 커서 313 이후 새 오류와 경고는 없었다. 원본 씬을 편집 모드로 복원하고 임시 씬과 검사 코드를 삭제했다. 별도 기기 빌드는 실행하지 않았다.
+- Unity Pipeline 1.0.1에서 참고한 문서는 `connectivity.md`, `editor-lifecycle-and-observability.md`, `scenes.md`, `assets-and-files.md`, `scripts.md`, `runtime.md`, `wait.md`다.
+
 ## 2027-01-01 열대우림 확장과 쭈디 윤곽선
 
 [InGameScene](../Assets/Game/Scenes/InGameScene.unity)에서 재생한다. 출발점에서 마우스 오른쪽 버튼을 누른 채 오른쪽으로 드래그해 카메라를 약 118° 돌리면 쭈디가 이끼 낀 나무 뒤에 들어간다. 줄기와 덩굴이 그대로 보이며 점프나 변신에 맞춰 흰 윤곽선이 움직인다. **R**로 기본 시점에 돌아온다. 기본 시점에서도 코스 좌표 X 7.4m, Z 9.8m 부근에서 오른쪽 카폭나무 뒤의 윤곽선을 확인할 수 있다.
